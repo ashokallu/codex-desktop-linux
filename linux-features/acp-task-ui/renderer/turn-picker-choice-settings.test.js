@@ -638,7 +638,7 @@ test("Antigravity Auth help links each topic and keeps its disclosures and comma
   assert.ok(topics().slice(4).every(topic => topic.open !== true), "a jump leaves disclosures closed");
   for (const button of findAll(help(), node => node.getAttribute?.("data-acp-focus")?.startsWith("agy:copy-"))) button.click();
   await f.settle();
-  const connect = "/opt/codex-desktop/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp agy-connect";
+  const connect = "/opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp agy-connect";
   assert.deepEqual(copied, [connect + " --terminal-login", connect + " --terminal-login --trusted-host", "agy acp --login",
     connect + " --trusted-host", "node scripts/acp/agy-owner-connect.mjs --terminal-login"]);
 });

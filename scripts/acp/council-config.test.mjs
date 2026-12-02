@@ -143,6 +143,54 @@ test("templates remain valid and unavailable; catalog entries are comments only"
   }
 });
 
+test("fresh CLI init writes the canonical project config and example", (t) => {
+  const root = project(t);
+  assert.equal(cli(root, "--init", "--no-catalog").status, 0);
+
+  const council = path.join(root, ".codex-council");
+  const example = fs.readFileSync(path.join(council, "config.jsonc.example"), "utf8");
+  assert.equal(example, renderTemplate());
+  assert.equal(fs.readFileSync(path.join(council, "config.jsonc"), "utf8"), example);
+  assert.equal(parseCouncilConfig(example).ok, true);
+  assert.equal(fs.existsSync(path.join(council, "model-catalog.jsonc")), false);
+});
+
+test("project declaration checks ignore the example and model catalog", (t) => {
+  const root = project(t);
+  assert.equal(initCouncilDirectory(root).ok, true);
+  write(root, "config.jsonc.example", "// Example being edited\n");
+  write(root, "model-catalog.jsonc", "// Catalog being regenerated\n");
+
+  assert.equal(cli(root, "--check").status, 0);
+  assert.equal(fs.readFileSync(path.join(root, ".codex-council", "config.jsonc"), "utf8"), renderTemplate());
+});
+
+test("docs refresh adds a missing config example and preserves project edits", (t) => {
+  const root = project(t);
+  const initialized = initCouncilDirectory(root);
+  assert.equal(initialized.ok, true);
+  const council = initialized.directory;
+  const examplePath = path.join(council, "config.jsonc.example");
+  fs.unlinkSync(examplePath);
+  const projectFiles = {
+    "config.jsonc": `// Shared project preferences\n${initialized.configText}`,
+    "local.jsonc": '// Personal overlay\n{"version": 2, "roles": {}}\n',
+    "model-catalog.jsonc": '// Local inventory\n{"version": 1, "agents": []}\n',
+  };
+  for (const [name, content] of Object.entries(projectFiles)) write(root, name, content);
+
+  assert.equal(cli(root, "--init", "--refresh-docs").status, 0);
+  assert.equal(fs.readFileSync(examplePath, "utf8"), renderTemplate());
+
+  const editedExample = "// Project notes for this example\n";
+  fs.writeFileSync(examplePath, editedExample);
+  assert.equal(cli(root, "--init", "--refresh-docs").status, 0);
+  assert.equal(fs.readFileSync(examplePath, "utf8"), editedExample);
+  for (const [name, content] of Object.entries(projectFiles)) {
+    assert.equal(fs.readFileSync(path.join(council, name), "utf8"), content);
+  }
+});
+
 test("init writes complete briefs and base once without overwriting project choices", (t) => {
   const root = project(t);
   const result = initCouncilDirectory(root);
@@ -265,10 +313,11 @@ test("an invalid Main template fails initialization before creating project file
   assert.equal(fs.existsSync(path.join(root, ".codex-council")), false);
 });
 
-test("checked-in council guidance matches the new-project template", () => {
-  const checkedIn = fs.readFileSync(fileURLToPath(new URL("../../.codex-council/config.jsonc", import.meta.url)), "utf8");
-  const header = (value) => value.slice(0, /^\{/m.exec(value).index);
-  assert.equal(header(checkedIn), header(renderTemplate()));
+test("template mode emits the packaged project config example byte-for-byte", (t) => {
+  const source = new URL("../../plugins/openai-bundled/plugins/acp-client/skills/acp-client-orchestration/briefs/config.jsonc.example", import.meta.url);
+  const result = cli(project(t), "--template");
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, fs.readFileSync(source, "utf8"));
 });
 
 test("directory load preserves comments and replaces whole roles from local overlay", (t) => {

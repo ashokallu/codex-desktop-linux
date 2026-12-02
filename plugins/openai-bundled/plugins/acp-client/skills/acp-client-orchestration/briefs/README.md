@@ -9,6 +9,7 @@ ordinary workflows for non-council work; loss of tools after selection is held.
 ## Project-owned documents
 
 - [Install ACP agents](ACP-INSTALL.md): adapters, CLIs, versions and eligibility retry.
+- [Project config example](config.jsonc.example): starting point for the shared `config.jsonc`.
 - `local.jsonc.example`: copy to the gitignored `local.jsonc` for whole-role overrides.
 - [Investigator](investigator.md): evidence and diagnosis.
 - [Planner](planner.md): independent executable plans and author-owned repairs.
@@ -35,7 +36,7 @@ The initializer leaves seats empty and grants no effects. Role files are fully
 editable project instructions; generated comments and the current checker retain limitations; unsupported
 routes remain held. Source documentation alone is not installed adoption.
 
-## Install and select ACP agents
+## 1. Install or update ACP agents
 
 Install the agents you want with their vendor's instructions, and make their
 commands available to Rosterloom on the desktop session's `PATH`. Common
@@ -60,9 +61,22 @@ older installed versions can be tried and version differences are shown there.
 | Mistral Vibe | `vibe-acp` | [Mistral Vibe](https://docs.mistral.ai/getting-started/quickstarts/vibe-code/install-cli). |
 
 See [ACP-INSTALL.md](ACP-INSTALL.md) for install commands and tested versions.
-A new council lists every agent as `disabled`.
 
-From a project that has `.codex-council/`, run:
+## 2. Initialize the project council
+
+From the project root, run:
+
+```bash
+/opt/codex-desktop/resources/cua_node/bin/node \
+  /opt/codex-desktop/resources/plugins/openai-bundled/plugins/acp-client/skills/acp-client-orchestration/scripts/council-config.mjs \
+  --init --no-catalog "$PWD"
+```
+
+The initializer creates `.codex-council/` with the project config, example,
+and role briefs. A new council starts with empty seats and every agent listed
+as `disabled` in `agents.json`. Enable the agents you want to use there.
+
+To check which agent executables are available to the desktop session, run:
 
 ```bash
 /opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp \
@@ -78,19 +92,23 @@ Presence alone does not prove that the adapter, sign-in or session is ready;
 the Control Panel reports those results. Edit the tracked file to choose different
 project settings; use **Refresh council** to apply them.
 
-To refresh the project's local model and effort reference, run:
+## 3. Generate the model catalog
+
+After enabling your chosen agents, run:
 
 ```bash
 /opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp \
   council-catalog --project-root "$PWD"
 ```
 
-The command reads `agents.json`, checks only enabled agents, and prints each
+The command writes `model-catalog.jsonc`, the local model and effort reference.
+It reads `agents.json`, checks only enabled agents, and prints each
 check and the paused, disabled or omitted agents it skips. Paused agents stay
 in the catalog as paused entries without discovery. The refresh may query
 provider metadata but sends no inference prompts. It updates only the local
 model catalog, not the project's agent or role choices. `council-catalog` needs `agents.json` to select its checks; without that file,
-ordinary ACP use still offers available agents.
+ordinary ACP use still offers available agents. Use the catalog's exact
+agent, model, and effort IDs to fill seats in `config.jsonc`.
 
 ## Authority and customization
 
@@ -106,8 +124,9 @@ whole-role override. Catalog files are local references, not admission proofs.
 Run the loaded skill's `scripts/council-config.mjs --check <project-root>` after
 an intentional edit; declaration validation is not live runtime acceptance.
 
-These files are copied once by `--init`. Plugin/package updates never overwrite
-an existing project council. The owner may edit role instructions and their
+Plugin and package updates leave the project council in place. For an existing
+council, follow the [documented refresh command](ACP-INSTALL.md#tested-versions)
+to add a missing `config.jsonc.example`. The refresh preserves your configs
+and any existing example. The owner may edit role instructions and their
 frontmatter freely. Agents use the project files; they never read packaged role
-templates or compare project files with them. Do not rerun initialization over
-an existing directory.
+templates or compare project files with them.

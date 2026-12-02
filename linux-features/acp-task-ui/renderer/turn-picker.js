@@ -220,11 +220,29 @@ function acpTurnPickerFactory() {
   var COUNCIL_ACP_COMMAND = "/opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp";
   var COUNCIL_INIT_COMMAND = COUNCIL_CONFIG_COMMAND + ' --init "$PWD"';
   var ACP_INSTALL_GUIDE_PATH = "/opt/rosterloom/resources/plugins/openai-bundled/plugins/acp-client/skills/acp-client-orchestration/briefs/ACP-INSTALL.md";
+  var ACP_SETUP_PROMPT = "Set up ACP agents on this system for the first time. Follow the packaged install guide at " + ACP_INSTALL_GUIDE_PATH + ". " +
+    "If this app is installed elsewhere, find the same guide under its app root and replace /opt/rosterloom in the guide's commands with that root. " +
+    "List every supported ACP tool and whether its CLI and any required adapter are installed. " +
+    "Install the missing supported CLI and adapter components in my user environment by following the guide. " +
+    "Keep installed components, project settings, and version pins unchanged. " +
+    "Guide me through any required login or subscription, and let me enter credentials and approve purchases myself. " +
+    "Verify that each newly installed ACP runtime starts and responds over ACP without sending a provider prompt. " +
+    "Report the tools that are ready, any missing prerequisites, skipped tools, and failures.";
   var ACP_UPDATE_PROMPT = "Use the packaged install guide to identify supported ACP adapters and CLIs already installed on this system. " +
     "Update only installed components that are out of date to the latest compatible releases. Skip missing components and report which ones were skipped. " +
     "Verify the installed version of each updated adapter and CLI, and check that each ACP runtime starts and responds over ACP. " +
     "Report the versions that pass and any failures. " +
     "Edit tested version pins and source install guides only if I separately request those edits and name the source checkout. Limit those edits to verified versions.";
+  // Each jump names the Help topic it opens.
+  var FIRST_TIME_SETUP_STEPS = [
+    ["Install or update all supported ACP agents", "Copy a request from these topics and send it to your agent. These are messages, not terminal commands.",
+      ["Set up ACP agents", "Update ACP agents"]],
+    ["Initialize .codex-council", "Run this terminal command once from the project folder. It creates the project council and does not install agents. " +
+      "The project config is config.jsonc. A config.jsonc.example ships for reference.",
+      ["Set up a project council"]],
+    ["Generate model-catalog.jsonc", "Enable your agents in .codex-council/agents.json, then run this terminal command from the project folder.",
+      ["Refresh the model catalog"]]
+  ];
   var COUNCIL_COMMAND_HELP = [
     ["Set up a project council", COUNCIL_INIT_COMMAND,
       "Creates .codex-council, the install guide, and the first model catalog. Run once in a project without a council."],
@@ -2236,40 +2254,128 @@ function acpTurnPickerFactory() {
     return feedback;
   }
 
-  function createCouncilCommandHelp() {
+  function createCouncilCommandHelp(state) {
     var content = el("div");
     content.setAttribute("data-acp-council-command-help", "");
+    var firstTime = el("section");
+    firstTime.setAttribute("data-acp-help-first-time", "");
+    firstTime.appendChild(el("h4", "First-time setup"));
+    var steps = el("ol");
+    steps.setAttribute("data-acp-help-steps", "");
+    FIRST_TIME_SETUP_STEPS.forEach(function (entry, index) {
+      var step = el("li");
+      step.append(el("strong", entry[0]), el("p", entry[1]));
+      var links = el("div");
+      links.setAttribute("data-acp-help-jump-list", "");
+      entry[2].forEach(function (title, linkIndex) {
+        var link = el("button", title);
+        link.type = "button";
+        link.setAttribute("data-acp-help-step-jump", "");
+        link.setAttribute("data-acp-focus", "council-help-step-" + index + "-" + linkIndex);
+        link.setAttribute("aria-label", "Go to " + title);
+        link.addEventListener("click", function () {
+          openTopic(topics.find(function (topic) { return topic.title === title; }));
+        });
+        links.appendChild(link);
+      });
+      step.appendChild(links);
+      steps.appendChild(step);
+    });
+    firstTime.appendChild(steps);
+    content.appendChild(firstTime);
+    var nav = el("nav");
+    nav.setAttribute("data-acp-help-jump-rail", "");
+    nav.setAttribute("aria-label", "Help topics navigation");
+    var navLabel = el("span", "Help topics");
+    navLabel.setAttribute("data-acp-help-jump-label", "");
+    var navList = el("div");
+    navList.setAttribute("data-acp-help-jump-list", "");
+    nav.append(navLabel, navList);
+    content.appendChild(nav);
+    var topics = [];
+    function selectTopic(id) {
+      topics.forEach(function (topic) {
+        var selected = topic.id === id ? "true" : "false";
+        topic.jump.setAttribute("aria-current", selected);
+        topic.section.setAttribute("data-acp-help-selected", selected);
+      });
+    }
+    function openTopic(topic) {
+      state.activeHelpTopic = topic.id;
+      selectTopic(topic.id);
+      scrollToJumpTarget(helpScroller(topic.section), topic.section);
+      // The jump buttons scroll away with Help, so Tab continues from the topic.
+      topic.heading.focus({ preventScroll: true });
+    }
+    function addTopic(id, title) {
+      var section = el("section");
+      section.setAttribute("data-acp-help-topic", id);
+      var heading = el("h4", title);
+      heading.setAttribute("tabindex", "-1");
+      heading.setAttribute("data-acp-focus", "council-help-topic-" + id);
+      section.appendChild(heading);
+      var jump = el("button", title);
+      jump.type = "button";
+      jump.setAttribute("data-acp-help-jump", id);
+      jump.setAttribute("data-acp-focus", "council-help-jump-" + id);
+      var topic = { id: id, title: title, jump: jump, section: section, heading: heading };
+      jump.addEventListener("click", function () { openTopic(topic); });
+      navList.appendChild(jump);
+      topics.push(topic);
+      content.appendChild(section);
+      return section;
+    }
+    function addCopyRow(section, tagName, value, label, focusId, ariaLabel) {
+      var row = el("div");
+      row.setAttribute("data-acp-council-setup-command", "");
+      row.append(el(tagName, value), createHelpCopyButton(value, label, focusId, ariaLabel));
+      section.appendChild(row);
+    }
 
-    var update = el("section");
+    var setup = addTopic("setup", "Set up ACP agents");
+    setup.appendChild(el("p", "New to ACP agents? Start with the packaged install guide. It lists the supported tools and how to install them."));
+    addCopyRow(setup, "code", ACP_INSTALL_GUIDE_PATH, "Copy guide path", "council-help-copy-setup-guide", "Copy guide path for first-time setup");
+    setup.appendChild(el("p", "Send this message to your agent to install missing ACP tools and check that they start."));
+    addCopyRow(setup, "p", ACP_SETUP_PROMPT, "Copy setup request", "council-help-copy-setup");
+
+    var update = addTopic("update", "Update ACP agents");
     update.setAttribute("data-acp-update-help", "");
-    update.appendChild(el("h4", "Update ACP agents"));
     update.appendChild(el("p", "Check the packaged install guide for the CLI and adapter versions tested with this build."));
-    var guide = el("div");
-    guide.setAttribute("data-acp-council-setup-command", "");
-    guide.append(el("code", ACP_INSTALL_GUIDE_PATH), createHelpCopyButton(ACP_INSTALL_GUIDE_PATH, "Copy guide path", "council-help-copy-guide"));
-    update.appendChild(guide);
+    addCopyRow(update, "code", ACP_INSTALL_GUIDE_PATH, "Copy guide path", "council-help-copy-guide");
     update.appendChild(el("p", "Send this message to your agent to update the ACP tools already installed on this system."));
-    var prompt = el("div");
-    prompt.setAttribute("data-acp-council-setup-command", "");
-    var promptText = el("p", ACP_UPDATE_PROMPT);
-    prompt.append(promptText, createHelpCopyButton(ACP_UPDATE_PROMPT, "Copy update request", "council-help-copy-update"));
-    update.appendChild(prompt);
-    content.appendChild(update);
+    addCopyRow(update, "p", ACP_UPDATE_PROMPT, "Copy update request", "council-help-copy-update");
 
     content.appendChild(el("p", "Run these commands from the project folder in a terminal."));
     COUNCIL_COMMAND_HELP.forEach(function (entry, index) {
-      var row = el("section");
-      row.appendChild(el("h4", entry[0]));
-      row.appendChild(el("p", entry[2]));
-      var command = el("div");
-      command.setAttribute("data-acp-council-setup-command", "");
-      command.appendChild(el("code", entry[1]));
-      command.appendChild(createHelpCopyButton(entry[1], "Copy command", "council-help-copy-" + index,
-        "Copy command for " + entry[0].toLowerCase()));
-      row.appendChild(command);
-      content.appendChild(row);
+      var section = addTopic("command-" + index, entry[0]);
+      section.appendChild(el("p", entry[2]));
+      addCopyRow(section, "code", entry[1], "Copy command", "council-help-copy-" + index,
+        "Copy command for " + entry[0].toLowerCase());
     });
+    selectTopic(state.activeHelpTopic || "setup");
     return content;
+  }
+  // Classic scrolls its details element, New its section list, and the
+  // Workbench copy its host pane. Never scroll anything further out.
+  function helpScroller(node) {
+    var mount = node.closest?.("[data-codex-acp-turn-picker]");
+    var limit = mount && mount.parentElement;
+    for (var parent = node.parentElement; parent; parent = parent.parentElement) {
+      var overflow = globalThis.getComputedStyle?.(parent)?.overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && parent.scrollHeight > parent.clientHeight) return parent;
+      if (parent === limit) return null;
+    }
+    return null;
+  }
+  function scrollToJumpTarget(scrollBody, targetNode) {
+    if (!targetNode?.getBoundingClientRect || !scrollBody?.getBoundingClientRect) return;
+    var viewportTop = scrollBody.getBoundingClientRect().top;
+    var sectionGap = Number.parseFloat(globalThis.getComputedStyle?.(scrollBody)?.scrollPaddingBlockStart) || 12;
+    // Client rectangles include CSS zoom, but scroll offsets and padding do not.
+    var zoom = scrollBody.currentCSSZoom || 1;
+    var offset = (targetNode.getBoundingClientRect().top - viewportTop) / zoom - (scrollBody.clientTop || 0) - sectionGap;
+    // A fractional pixel can remain after the browser quantizes scrollTop.
+    if (Math.abs(offset) >= 1) scrollBody.scrollTop += offset;
   }
   function createEligibilityErrors(errors) {
     if (!errors.length) return el("p", "No eligibility errors.");
@@ -6315,14 +6421,7 @@ function acpTurnPickerFactory() {
         state.ledgerJumpTargets = state.ledgerJumpTargets || new WeakMap();
         state.ledgerJumpTargets.set(node, sectionId);
         fitLedgerJumpRoom(scrollBody, targetNode);
-        if (!targetNode?.getBoundingClientRect || !scrollBody.getBoundingClientRect) return;
-        var viewportTop = scrollBody.getBoundingClientRect().top;
-        var sectionGap = Number.parseFloat(globalThis.getComputedStyle?.(scrollBody)?.scrollPaddingBlockStart) || 12;
-        // Client rectangles include CSS zoom, but scroll offsets and padding do not.
-        var zoom = scrollBody.currentCSSZoom || 1;
-        var offset = (targetNode.getBoundingClientRect().top - viewportTop) / zoom - (scrollBody.clientTop || 0) - sectionGap;
-        // A fractional pixel can remain after the browser quantizes scrollTop.
-        if (Math.abs(offset) >= 1) scrollBody.scrollTop += offset;
+        scrollToJumpTarget(scrollBody, targetNode);
       });
       jumpEntries.push({ id: sectionId, btn: jumpBtn, target: targetNode, advancedOnly: !!advancedOnly });
     }
@@ -6673,7 +6772,7 @@ function acpTurnPickerFactory() {
     scrollBody.appendChild(shortcutsCard.section);
     registerJump("shortcuts", "Manage council", shortcutsCard.section, false, shortcutsCard.expandInPlace);
     var helpCard = makeSectionCard("help", "Help", null, [], [], false, false);
-    helpCard.body.appendChild(createCouncilCommandHelp());
+    helpCard.body.appendChild(createCouncilCommandHelp(state));
     scrollBody.appendChild(helpCard.section);
     registerJump("help", "Help", helpCard.section, false, helpCard.expandInPlace);
     var errorsCard = makeSectionCard("errors", "Errors", null, [], [], false, false);
@@ -7399,10 +7498,24 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] [data-acp-help-copy-feedback] output{font-size:.85em}" +
     "[data-codex-acp-turn-picker] [data-acp-council-command-help]{display:grid;gap:12px;min-width:0}" +
     "[data-codex-acp-turn-picker] [data-acp-council-command-help] h4,[data-codex-acp-turn-picker] [data-acp-council-command-help] p{margin:0}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help]>section{display:grid;gap:6px;padding-block-start:10px;border-top:1px solid color-mix(in srgb,CanvasText 14%,transparent)}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help]>section{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:12px 14px;border:1px solid var(--acp-overview-subborder);border-radius:10px;background:var(--acp-overview-subbg)}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help]>section[data-acp-help-selected=true]{border-color:light-dark(#6e4c0e,#e8cf86)}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help]>section>h4{font-size:.9rem;font-weight:700;line-height:1.35;color:var(--acp-accent);overflow-wrap:anywhere}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] code{direction:ltr;text-align:left}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] p{unicode-bidi:plaintext}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-jump-rail]{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:9px 11px;border:1px solid light-dark(#abc5e2,#496788);border-radius:12px;background:light-dark(#eaf2fa,#1d2836)}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-steps]{display:grid;gap:12px;min-width:0;margin:0;padding-inline-start:1.5rem;list-style:decimal}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-steps]>li>*{margin-block-end:6px}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-steps]>li>[data-acp-help-jump-list]{margin-block-end:0}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-jump-label]{padding-bottom:6px;border-bottom:1px solid light-dark(#dbe2ec,rgba(238,242,246,.14));font-size:13.5px;font-weight:700;line-height:1.3;color:light-dark(#111827,#eef2f6)}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-jump-list]{display:flex;flex-wrap:wrap;align-items:center;gap:5px;min-width:0}" +
+    // Outranks the New view's generic section-button rule.
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] :is([data-acp-help-jump-rail],[data-acp-help-steps]) [data-acp-help-jump-list] :is([data-acp-help-jump],[data-acp-help-step-jump]){display:inline-flex;align-items:center;max-width:100%;min-height:28px;padding:3px 11px;border:1.2px solid var(--acp-overview-subborder);border-radius:999px;background:var(--acp-overview-subbg);color:var(--acp-muted);font-size:11.5px;font-weight:600;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-jump-rail] [data-acp-help-jump-list] [data-acp-help-jump][aria-current=true]{border-color:light-dark(#a47b27,#9b7c32);background:light-dark(#fcf5e2,rgba(214,173,99,.14));color:light-dark(#6e4c0e,#e8cf86);font-weight:700}" +
+    "[data-codex-acp-turn-picker] [data-acp-council-command-help] :is([data-acp-help-jump],[data-acp-help-step-jump],h4):focus-visible{outline:2px solid light-dark(#1d4ed8,#7dd3fc);outline-offset:2px}" +
       "[data-codex-acp-turn-picker] [data-acp-council-setup-command]>code{overflow-wrap:anywhere;user-select:text;flex:1 1 24rem;min-width:0;padding:6px 8px;background:light-dark(#f0eadc,#2b2417);border-radius:6px;color:CanvasText}" +
       "[data-codex-acp-turn-picker] [data-acp-agy-auth-content] [data-acp-council-setup-command]>code{color:var(--acp-accent)}" +
-      "[data-codex-acp-turn-picker] [data-acp-update-help] [data-acp-council-setup-command]>p{overflow-wrap:anywhere;user-select:text;flex:1 1 24rem;min-width:0;padding:6px 8px;background:var(--acp-control);border-radius:6px}" +
+      "[data-codex-acp-turn-picker] [data-acp-help-topic] [data-acp-council-setup-command]>p{overflow-wrap:anywhere;user-select:text;flex:1 1 24rem;min-width:0;padding:6px 8px;background:var(--acp-control);border-radius:6px}" +
       "[data-codex-acp-turn-picker] [data-acp-eligibility-error-list]{display:grid;gap:8px;list-style:none;margin:0;padding:0}" +
       "[data-codex-acp-turn-picker] [data-acp-eligibility-error-list]>li{display:grid;gap:4px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--acp-status-error) 55%,var(--acp-border));border-radius:8px;overflow-wrap:anywhere}" +
       "[data-codex-acp-turn-picker] [data-acp-eligibility-error-list] h4,[data-codex-acp-turn-picker] [data-acp-eligibility-error-list] p{margin:0}" +
@@ -10535,7 +10648,7 @@ function acpTurnPickerFactory() {
         title: "Help",
         toggleFocusId: "council-help-toggle",
         expanded: state.councilCommandHelpOpen === true,
-        bodyNode: createCouncilCommandHelp(),
+        bodyNode: createCouncilCommandHelp(state),
         onToggle: function (open) { state.councilCommandHelpOpen = open; render(key, null, true); }
       });
       var errorSection = createCollapsibleSection({

@@ -2,9 +2,14 @@
 
 Rosterloom ships its own integration code. It does not install any
 provider's CLI or separately distributed adapter. Install only the agents this
-project needs. A new council lists all 13 kinds as `disabled` in `agents.json`,
+project needs. A new council lists every agent as `disabled` in `agents.json`,
 so no provider loads until you enable one. Reading this file grants no authority
 to install software, sign in or call a provider.
+
+Install or update your agents first, initialize `.codex-council/` for the project,
+then [generate `model-catalog.jsonc`](#retry-eligibility).
+Use the [project config example](config.jsonc.example) to fill seats in
+`config.jsonc` with exact IDs from the catalog.
 
 ## How these instructions were checked
 
@@ -29,8 +34,9 @@ vendor only offers a rolling installer, check the installed version against
 the listed value before checking eligibility.
 
 After updating Desktop, run this from the project root to replace this guide
-with the version shipped by the installed build. Your council settings, role
-briefs and model catalog stay intact. If you track the guide in Git, review the
+with the version shipped by the installed build and add `config.jsonc.example`
+if it is missing. The refresh preserves any existing example, council settings,
+role briefs, and model catalog. If you track these files in Git, review the
 resulting diff.
 
 ```bash

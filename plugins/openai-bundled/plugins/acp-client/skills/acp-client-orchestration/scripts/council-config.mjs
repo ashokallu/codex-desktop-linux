@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // Declarations express preferences, never runtime eligibility or authority.
 export const COUNCIL_DIRECTORY = ".codex-council";
 export const CONFIG_BASENAME = "config.jsonc";
+const CONFIG_EXAMPLE = `${CONFIG_BASENAME}.example`;
 export const LEGACY_BASENAME = ".codex-council.jsonc";
 export const MIGRATION_HINT = "Migrate .codex-council.jsonc to .codex-council/config.jsonc "
   + "(version: 2, roles): use one seat per role with quorum: 1 and width: 1; "
@@ -175,94 +176,10 @@ export function renderAgentConfigTemplate() {
 }
 
 export function renderTemplate(catalog = {}) {
-  const roles = Object.fromEntries(ROLE_NAMES.map((name) => [name, {
-    quorum: name === "architect" ? 0 : 1,
-    width: { investigator: 1, planner: 3, critic: 2, architect: 2, workhorse: 4, "code-reviewer": 2 }[name], seats: [],
-  }]));
-  const lines = [
-    "// Project ACP council configuration (JSONC: // comments are allowed).",
-    "//",
-    "// CREATING A COUNCIL (installed Rosterloom with acp-task-ui)",
-    "// Run this from the project root only when the project has no .codex-council/",
-    "// directory. It refuses to overwrite one, so it is not an update or repair step:",
-    ...INSTALLED_INIT_COMMAND.split("\n").map((line) => `//   ${line}`),
-    "// A first successful run also runs codex-desktop-acp council-catalog for the",
-    "// project. Append --no-catalog to skip it. Every agent starts disabled in",
-    "// agents.json, so that first catalog checks no provider. To install agents,",
-    "// enable them and refresh, follow ACP-INSTALL.md.",
-    "//",
-    "// HOW TO EDIT",
-    "// 1. Pick the role below, then edit its seats and dispatch limits.",
-    "// 2. Copy exact agent/model/reasoning-effort IDs from model-catalog.jsonc or",
-    "//    the live ACP picker. Labels and guessed IDs are not interchangeable.",
-    "// 3. Run node <council-skill-dir>/scripts/council-config.mjs --check",
-    "//    <project-root>. This validates declarations, not installed agents or live admission.",
-    "// 4. In Codex Desktop, use \"Load project council\", review every choice,",
-    "//    then Send to grant this turn access. Loading or editing this file alone",
-    "//    grants no access.",
-    "//",
-    "// BASE VS LOCAL",
-    "// config.jsonc is the tracked project default. Optional, gitignored local.jsonc",
-    "// replaces COMPLETE role blocks, not individual seats or fields. If a role is",
-    "// present there, changing that role here will not change the effective council",
-    "// until you update or remove its local override. Keep both files at version 2.",
-    "//",
-    "// ROLE FIELDS",
-    "// quorum: minimum selected, eligible seats needed to use this role. It does not",
-    "//   allow skipping results from other dispatched seats. Architect quorum 0",
-    "//   disables architecture; quorum 0 does NOT disable the other roles.",
-    "//   Below quorum, diagnose unavailable capability and use bounded fallback.",
-    "// width: maximum ranked eligible candidates considered for this role. It is",
-    "//   neither the required seat count nor the number to dispatch simultaneously.",
-    "//   Workhorse width also bounds independently owned slices selected together.",
-    "// parallel-agents: maximum seats dispatched together, between 1 and width.",
-    "//   quorum must not exceed this value. Remaining candidates are standbys.",
-    "//   If omitted, width is the default, except bounded planning uses at most one.",
-    "//   Explicit parallel-agents overrides that heuristic; quorum is never lowered.",
-    "// seats: exact agent/model/effort choices available to this role. Empty seats",
-    "//   are valid declarations but provide no specialist capability.",
-    "// auto-writes: optional workhorse-only boolean. true loads project defaults",
-    "//   automatically and selects admitted isolated writers for each Send.",
-    "//   Missing/false keeps manual one-turn write selection. It admits no route.",
-    "//",
-    "// reuse-from: optional other read-only producer roles allowed to reuse a healthy",
-    "//   session on entry to this role. Only investigator/planner/architect qualify.",
-    "//   Destination ranks still apply; this never changes permissions or allows a",
-    "//   producer to review itself. Omit or use [] to require fresh cross-role sessions.",
-    "//",
-    "// SEAT FIELDS",
-    "// agent: harness ID from the supported list:",
-    `//   ${AGENT_KINDS.slice(0, 4).join(", ")},`,
-    `//   ${AGENT_KINDS.slice(4).join(", ")}. This identifies the harness, not the model provider.`,
-    "// model: exact model ID, including any provider prefix or suffix (for example",
-    "//   openai/gpt-6-astra or opus). Preserve it exactly as the host offers it.",
-    "// reasoning-effort: exact offered effort ID. high, medium, low, none, default,",
-    "//   acp-effort-unavailable and \"\" are distinct values; null is not valid.",
-    "// rank: positive integer priority; lower wins. Equal ranks use seat order.",
-    "//   Omitted ranks sort last. Ranks express owner preference, not measured health.",
-    "//",
-    "// EXAMPLE: width 4 and parallel-agents 2 consider the best four eligible seats",
-    "// and dispatch the top two. Others are standbys if bounded recovery is needed.",
-    "// Only exact current-turn grants and admitted routes are eligible. No match",
-    "// triggers the documented recovery/fallback workflow, never broader authority.",
-    "//",
-    "// MULTIPLE MODELS AND SESSIONS",
-    "// A harness may have different models or efforts across roles, or distinct",
-    "// pairs within one role. Do not duplicate the same exact tuple within a role.",
-    "// Load project council deduplicates identical tuples across roles and retains",
-    "// distinct pairs. Each dispatched child gets its own session. The orchestrator",
-    "// must name the exact granted pair when more than one exists for a harness.",
-    "// Follow-ups and replacements retain the child's original model and effort.",
-    "// The picker supports up to four pairs per agent. It rejects a larger project",
-    "// council import without changing the current draft. The host's total remains 64.",
-    "//",
-    "// SAFETY AND DEPENDENCIES",
-    "// These preferences do not authorize provider use, repository writes, commits,",
-    "// builds or installs. Workhorse writes require a separately admitted write route.",
-    "// Independent sessions may run together; dependent phases wait for complete",
-    "// producer results and their required reviews. A reviewer sign-off is not commit",
-    "// authority. Parent fallback and self-review must be reported honestly."
-  ];
+  const template = readRegular(path.join(DEFAULT_BRIEFS, CONFIG_EXAMPLE));
+  const { ok, errors } = parseCouncilConfig(template);
+  if (!ok) throw new Error(`${CONFIG_EXAMPLE}: ${errors.join("\n")}`);
+  const lines = [];
   for (const agent of AGENT_KINDS) {
     for (const model of Array.isArray(catalog[agent]) ? catalog[agent] : []) {
       if (typeof model?.id !== "string" || !model.id.trim()) continue;
@@ -271,7 +188,7 @@ export function renderTemplate(catalog = {}) {
       }
     }
   }
-  return lines.join("\n") + "\n" + JSON.stringify({ version: CONFIG_VERSION, roles }, null, 2) + "\n";
+  return lines.length ? `${template}\n${lines.join("\n")}\n` : template;
 }
 
 // Project role files are owner-authored instructions, not a copy of a template.
@@ -366,6 +283,7 @@ const ROLE_GUIDANCE_FILES = [
 
 function readCouncilTemplates(names) {
   return names.map((name) => {
+    if (name === CONFIG_EXAMPLE) return [name, renderTemplate()];
     const file = path.join(DEFAULT_BRIEFS, name);
     const text = name === "orchestrator.md" ? readMainPolicy(file).text : readRegular(file);
     if (!text.trim()) throw new Error(`${name}: council template must be nonempty`);
@@ -405,6 +323,7 @@ function refreshCouncilTemplates(directory, names) {
 
   for (const template of templates) {
     const { name, text, previous } = template;
+    if (name === CONFIG_EXAMPLE && previous !== null) continue;
     if (ROLE_GUIDANCE_FILES.includes(name)) {
       const incoming = templateDigest(text);
       const local = previous === null ? null : templateDigest(previous);
@@ -459,7 +378,8 @@ export function initCouncilDirectory(projectRoot = process.cwd()) {
   if (fs.lstatSync(directory, { throwIfNoEntry: false })) throw new Error(`refusing to overwrite existing ${directory}`);
   // Validate every source before creating anything in the project.
   const roleTemplates = readCouncilTemplates(ROLE_GUIDANCE_FILES);
-  const files = [[CONFIG_BASENAME, renderTemplate()],
+  const config = renderTemplate();
+  const files = [[CONFIG_BASENAME, config], [CONFIG_EXAMPLE, config],
     ["agents.json", renderAgentConfigTemplate()],
     [".gitignore", "/local.jsonc\n/model-catalog.json\n/model-catalog.jsonc\n"],
     ...readCouncilTemplates(["README.md", INSTALL_GUIDE, "local.jsonc.example"]),
@@ -590,7 +510,7 @@ export function runCouncilConfigCli(args = process.argv.slice(2)) {
         : null;
       const existing = directory !== null && fs.existsSync(directory);
       const names = [
-        ...(flags.has("--refresh-docs") ? [INSTALL_GUIDE] : []),
+        ...(flags.has("--refresh-docs") ? [INSTALL_GUIDE, CONFIG_EXAMPLE] : []),
         ...(flags.has("--refresh-briefs") ? ROLE_GUIDANCE_FILES : []),
       ];
       if (existing && names.length) {
@@ -619,7 +539,7 @@ export function runCouncilConfigCli(args = process.argv.slice(2)) {
       if (mode === "--init") {
         if (existing) {
           if (!names.length) {
-            process.stdout.write("Council already initialized. Use --refresh-docs for the install guide or --refresh-briefs for role guidance.\n");
+            process.stdout.write("Council already initialized. Use --refresh-docs for the install guide and missing config example, or --refresh-briefs for role guidance.\n");
           }
         } else {
           process.stdout.write(`All agents start disabled. See ${path.join(result.directory, "ACP-INSTALL.md")} to install and enable them.\n`);

@@ -573,6 +573,47 @@ test("complete choices place the preview before the controls in one header row",
     "a leading preview shares its row and wraps only when the controls no longer fit");
 });
 
+test("Help starts with first-time setup and links every topic", async () => {
+  const copied = [];
+  const f = fixture({ clipboard: { writeText: async text => { copied.push(text); } } });
+  await f.settle();
+  const help = () => find(f.mount, hasAttr("data-acp-council-command-help"));
+  const topics = () => findAll(help(), hasAttr("data-acp-help-topic"));
+  const jumps = () => findAll(help(), hasAttr("data-acp-help-jump"));
+  const button = focus => find(help(), node => node.getAttribute?.("data-acp-focus") === focus);
+  const titles = topics().map(topic => topic.children[0].textContent);
+  assert.deepEqual(titles.slice(0, 3), ["Set up ACP agents", "Update ACP agents", "Set up a project council"]);
+  assert.deepEqual(jumps().map(jump => jump.textContent), titles, "every topic has a jump button in reading order");
+  const current = () => jumps().filter(jump => jump.getAttribute("aria-current") === "true").map(jump => jump.textContent);
+  assert.deepEqual(current(), ["Set up ACP agents"]);
+  jumps()[1].click();
+  await f.settle();
+  assert.deepEqual(current(), ["Update ACP agents"]);
+  const steps = findAll(help(), node => node.tagName === "LI" && node.parentNode?.getAttribute?.("data-acp-help-steps") === "");
+  const links = step => findAll(step, hasAttr("data-acp-help-step-jump")).map(link => link.textContent);
+  assert.deepEqual(steps.map(step => [step.children[0].textContent, links(step)]), [
+    ["Install or update all supported ACP agents", ["Set up ACP agents", "Update ACP agents"]],
+    ["Initialize .codex-council", ["Set up a project council"]],
+    ["Generate model-catalog.jsonc", ["Refresh the model catalog"]],
+  ]);
+  for (const focus of ["0-0", "0-1", "1-0", "2-0"]) {
+    const link = button("council-help-step-" + focus);
+    link.click();
+    await f.settle();
+    assert.deepEqual(current(), [link.textContent], "each setup link opens the topic it names");
+  }
+  const initCommands = findAll(help(), node => node.tagName === "CODE" && / --init "\$PWD"$/.test(node.textContent));
+  assert.equal(initCommands.length, 1, "the init command appears only in its own topic");
+  button("council-help-copy-setup").click();
+  button("council-help-copy-update").click();
+  await f.settle();
+  assert.equal(copied.length, 2);
+  assert.match(copied[0], /briefs\/ACP-INSTALL\.md/);
+  assert.match(copied[0], /under its app root/);
+  assert.match(copied[0], /Keep installed components, project settings, and version pins unchanged/);
+  assert.match(copied[1], /^Use the packaged install guide to identify supported ACP adapters and CLIs already installed/);
+});
+
 test("the expanded card hides the collapsed summary through CSS", async () => {
   const f = fixture();
   await f.settle();

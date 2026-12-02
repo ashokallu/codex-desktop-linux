@@ -1,6 +1,7 @@
 import { prepareSessionHome, sessionHomeIdentity, removeDisposableProbeHome } from "./host-session-home.mjs";
 import { createCredentialCleanupObligations } from "./host-credential-cleanup.mjs";
 import { validateProjectRoot, attestProjectMount, assignedReadOnlyMountProvider } from "./host-project-context.mjs";
+import { openCodeEffortControl, OPENCODE_DEFAULT_EFFORT_OPTION } from './host-opencode-adapter.mjs';
 // Independently source-bound current OpenCode OAuth route. The existing three
 // Legacy admission revisions do not hash this additive runtime or launcher.
 
@@ -56,7 +57,7 @@ const SOURCE_FILES = Object.freeze([
   "host-opencode-oauth-credential-store.mjs",
   "host-opencode-oauth-launcher.mjs",
   "host-opencode-oauth-runtime.mjs", "host-credential-cleanup.mjs", "child-task-journal.mjs", "host-session-home.mjs", "host-project-context.mjs",
-  "host-opencode-oauth-adapter.mjs",
+  "host-opencode-oauth-adapter.mjs", "host-opencode-adapter.mjs",
   "host-codex-connect-proxy.mjs",
   // The OAuth candidate reaches the shared OpenCode candidate through a
   // literal dynamic import and the OpenCode adapter reaches the core tool
@@ -76,13 +77,7 @@ const SOURCE_FILES = Object.freeze([
 
 // Config discovery is prompt-free. Every offered tuple is observed after
 // selecting that model; another model's reasoning controls are not evidence.
-export const OPENCODE_STEP_5_MODEL_ID = 'opencode-go/step-5';
-
-export function openCodeOAuthEffortControl(job, modelId) {
-  // OpenCode can retain the generic effort selector from another model.
-  if (modelId === OPENCODE_STEP_5_MODEL_ID) return null;
-  return job.configSelections.find((entry) => entry.id === "effort") ?? null;
-}
+export { OPENCODE_STEP_5_MODEL_ID, openCodeEffortControl as openCodeOAuthEffortControl } from './host-opencode-adapter.mjs';
 
 export async function collectOAuthModelOptions(core, initialJob, modelIds) {
   let job = initialJob;
@@ -103,7 +98,7 @@ export async function collectOAuthModelOptions(core, initialJob, modelIds) {
         !job.configSelections.some((entry) => entry.id === "mode" && entry.currentValue === "readonly-contributor")) {
       throw new Error("OpenCode OAuth model probe changed model or restricted mode unexpectedly");
     }
-    const effort = openCodeOAuthEffortControl(job, id);
+    const effort = openCodeEffortControl(job, id);
     if (effort && (effort.type !== "select" || !Array.isArray(effort.options) ||
         effort.options.length === 0 || effort.options.length > 32 ||
         !effort.options.every((entry) => typeof entry.value === "string" && entry.value.length > 0 &&
@@ -112,7 +107,7 @@ export async function collectOAuthModelOptions(core, initialJob, modelIds) {
     }
     modelOptions.push({ id, label: selected.name,
       effortOptions: (effort ? effort.options.map((entry) => ({ id: entry.value, label: entry.name })) :
-        [{ id: "default", label: "Provider default (no ACP effort control)" }]) });
+        [OPENCODE_DEFAULT_EFFORT_OPTION]) });
   }
   return { job, modelOptions };
 }

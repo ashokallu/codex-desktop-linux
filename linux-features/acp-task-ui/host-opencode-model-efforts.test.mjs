@@ -1,6 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { collectOAuthModelOptions, assertPromptFreeProbeEvidence, openCodeOAuthEffortControl } from "./host-opencode-oauth-runtime.mjs";
+import { collectOpenCodeModelOptions } from "./host-opencode-runtime.mjs";
+
+test('ordinary OpenCode discovery ignores the retained effort selector only for Step 5', async () => {
+  const models = [
+    { value: 'opencode-go/step-5', name: 'Step 5' },
+    { value: 'opencode-go/step-5-variant', name: 'Variant-capable sibling' },
+  ];
+  const mode = { id: 'mode', currentValue: 'readonly-contributor' };
+  const model = { id: 'model', type: 'select', currentValue: models[1].value, options: models };
+  const variants = [
+    { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' },
+    { value: 'high', name: 'High' }, { value: 'default', name: 'Default' },
+  ];
+  const effort = { id: 'effort', type: 'select', currentValue: 'high', options: variants };
+  const job = { jobId: 'config-probe', configSelections: [mode, model, effort] };
+  const selected = [];
+  const core = { async setConfigOption(_jobId, id, value) {
+    assert.equal(id, model.id);
+    selected.push(value);
+    return { ...job, configSelections: [mode, { ...model, currentValue: value }, effort] };
+  } };
+  assert.deepEqual(await collectOpenCodeModelOptions(core, job, mode, model, models), [
+    { id: models[0].value, label: models[0].name,
+      effortOptions: [{ id: 'default', label: 'Provider default (no ACP effort control)' }] },
+    { id: models[1].value, label: models[1].name,
+      effortOptions: variants.map(({ value, name }) => ({ id: value, label: name })) },
+  ]);
+  assert.deepEqual(selected, models.map(entry => entry.value));
+});
 
 test('Step 5 stays provider-default when OpenCode retains another model’s effort selector', async () => {
   const step5 = 'opencode-go/step-5';

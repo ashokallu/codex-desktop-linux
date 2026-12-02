@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { createInMemoryTransportPair } from '../../scripts/acp/in-memory-transport.mjs';
 import { ScriptedAgent } from '../../scripts/acp/lab/scripted-agent.mjs';
 
-test('OpenCode trusted-host sessions use the exact native route and retain honest cleanup scope', async t => {
+async function exerciseTrustedHostSession(t, modelId, effortId) {
+  const hasEffortControl = effortId !== 'default';
   const root = await mkdtemp(path.join(os.tmpdir(), 'opencode-host-fixture-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const featureDir = path.join(root, 'feature');
@@ -20,8 +21,8 @@ test('OpenCode trusted-host sessions use the exact native route and retain hones
   }
   const { createOpenCodeReadOnlyAdapter } = await import(pathToFileURL(path.join(featureDir, 'host-opencode-adapter.mjs')).href);
   const { createTrustedHostSelection } = await import(pathToFileURL(path.join(featureDir, 'host-trusted-host-access.mjs')).href);
-  const revision = 'a'.repeat(64), digest = 'b'.repeat(64), modelId = 'opencode-go/test-model';
-  const config = { kind: 'opencode', modelId, effortId: 'max' };
+  const revision = 'a'.repeat(64), digest = 'b'.repeat(64);
+  const config = { kind: 'opencode', modelId, effortId };
   const selected = createTrustedHostSelection({
     currentGrant: () => ({ active: true, taskId: 'task', turnId: 'turn', ownerEpoch: 1, agentConfigs: [config] }),
     route: { routeId: 'opencode-trusted-host', kind: 'opencode', accessModes: ['trusted-full-host'],
@@ -33,7 +34,7 @@ test('OpenCode trusted-host sessions use the exact native route and retain hones
   const options = () => [
     { id: 'mode', name: 'Mode', type: 'select', currentValue: 'build', options: [{ value: 'build', name: 'Build' }] },
     { id: 'model', name: 'Model', type: 'select', currentValue: modelId, options: [{ value: modelId, name: modelId }] },
-    { id: 'effort', name: 'Effort', type: 'select', currentValue: 'max', options: [{ value: 'max', name: 'Max' }] },
+    { id: 'effort', name: 'Effort', type: 'select', currentValue: 'max', options: [{ value: 'max', name: 'Max' }, { value: 'default', name: 'Default' }] },
   ];
   const adapter = await createOpenCodeReadOnlyAdapter({ featureDir, modelId,
     connectAuthority: 'opencode.ai:443', runtimeRevision: revision,
@@ -41,7 +42,8 @@ test('OpenCode trusted-host sessions use the exact native route and retain hones
       runtimeIdentityVerified: true, confinementVerified: true, providerEgressVerified: true, runtimeRevision: revision };
     },
     probeModelOptions: async () => ({ runtimeRevision: revision, modelOptions: [{ id: modelId, label: modelId,
-      effortOptions: [{ id: 'max', label: 'Max' }] }], modelDiscovery: { source: 'acp-session-config', observedAt: new Date().toISOString() } }),
+      effortOptions: [{ id: 'max', label: 'Max' }, { id: 'default', label: 'Default' }] }],
+      modelDiscovery: { source: 'acp-session-config', observedAt: new Date().toISOString() } }),
     resolveReadOnlyTarget: async () => '/workspace', createConfinedInstance: async () => { confined++; throw Error('unexpected sandbox'); },
     createConfinedWriter: async () => { confined++; throw Error('unexpected sandbox'); },
     drainRetainedInstances: async () => ({ confirmedEmpty: true }),
@@ -65,10 +67,21 @@ test('OpenCode trusted-host sessions use the exact native route and retain hones
   assert.equal(adapter.trustedHost, true);
   assert.equal((await adapter.discoverModelOptions()).refreshed, true);
   const ready = await adapter.readinessCheck();
-  const selection = { modelId, effortId: 'max', catalogRevision: ready.catalogRevision, runtimeRevision: revision };
+  assert.deepEqual(ready.modelOptions[0].effortOptions, hasEffortControl
+    ? [{ id: 'max', label: 'Max' }, { id: 'default', label: 'Default' }]
+    : [{ id: 'default', label: 'Provider default (no ACP effort control)' }]);
+  const selection = { modelId, effortId, catalogRevision: ready.catalogRevision, runtimeRevision: revision };
+  if (!hasEffortControl) {
+    await assert.rejects(adapter.createSession({ childId: 'unsupported-effort', projectRoot: project,
+      targetMode: 'read-only', target: '/workspace', selection: { ...selection, effortId: 'max' },
+      trustedHost: { selection: selected.selection } }), /runtime or model catalog changed/);
+    assert.equal(launches, 0);
+  }
   const opened = await adapter.createSession({ childId: 'child-one', parentTaskId: 'task', projectRoot: project,
     targetMode: 'read-only', target: '/workspace', selection, trustedHost: { selection: selected.selection } });
   assert.equal(launches, 1); assert.equal(confined, 0);
+  assert.deepEqual(lastAgent.received.filter(frame => frame.method === 'session/set_config_option')
+    .map(frame => frame.params.configId), hasEffortControl ? ['mode', 'model', 'effort'] : ['mode', 'model']);
   assert.equal(lastAgent.received.filter(frame => frame.method === 'session/prompt').length, 0);
   const checksAtOpen = proofChecks;
   const sent = await adapter.sendMessage({ childId: 'child-one', sessionId: opened.sessionId, jobId: opened.jobId, text: 'fixture' });
@@ -98,7 +111,13 @@ test('OpenCode trusted-host sessions use the exact native route and retain hones
   const again = await adapter.shutdown();
   assert.equal(again.confirmedEmpty, false, 'a second drain cannot erase the unconfirmed host scope');
   assert.deepEqual(new Set(again.unconfirmedChildIds), new Set(['child-one', 'child-writer', 'child-resumed']));
-});
+}
+
+test('OpenCode trusted-host sessions use the exact native route and retain honest cleanup scope', t =>
+  exerciseTrustedHostSession(t, 'opencode-go/test-model', 'max'));
+
+test('Step 5 trusted-host dispatch rejects cached variants and skips the effort write', t =>
+  exerciseTrustedHostSession(t, 'opencode-go/step-5', 'default'));
 
 test('a failed trusted-host OpenCode turn publishes the store its own session measured', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opencode-host-usage-'));

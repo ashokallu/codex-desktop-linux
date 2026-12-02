@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { createCatalogLease, catalogSelectionRefused } from './host-catalog-lease.mjs';
-import { openCodeOAuthEffortControl } from './host-opencode-oauth-runtime.mjs';
+import { normalizeOpenCodeModelEfforts, openCodeEffortControl } from './host-opencode-adapter.mjs';
 import { pathToFileURL } from "node:url";
 
 const CATALOG_TTL_MS = 24 * 60 * 60_000;
@@ -128,7 +128,7 @@ export async function createOpenCodeOauthReadOnlyAdapter({ featureDir,
           entry.effortOptions.length > 32)) {
       return { refreshed: false, reason: "OpenCode OAuth ACP catalog is not fresh or exact" };
     }
-    const modelOptions = options.map(model => ({ ...model,
+    const modelOptions = options.map(model => normalizeOpenCodeModelEfforts({ ...model,
       effortOptions: model.effortOptions.map(effort => ({ ...effort })) }));
     cached = { modelOptions, modelDiscovery: observed.modelDiscovery,
       catalogRevision: createHash("sha256").update(JSON.stringify(modelOptions)).digest("hex"),
@@ -275,7 +275,7 @@ export async function createOpenCodeOauthReadOnlyAdapter({ featureDir,
       if (currentCheckout) await instance.attestFileOperations();
       const model = option(job, "model", selection.modelId);
       job = await core.setConfigOption(job.jobId, model.id, selection.modelId);
-      const effort = openCodeOAuthEffortControl(job, selection.modelId)
+      const effort = openCodeEffortControl(job, selection.modelId)
         ? option(job, "effort", selection.effortId) : null;
       if (!effort && selection.effortId !== "default")
         throw new Error("OpenCode OAuth ACP did not advertise selected effort");

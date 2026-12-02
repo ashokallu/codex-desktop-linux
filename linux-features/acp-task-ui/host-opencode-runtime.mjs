@@ -2,6 +2,7 @@ import { prepareSessionHome, sessionHomeIdentity, removeDisposableProbeHome } fr
 import { createCredentialCleanupObligations } from "./host-credential-cleanup.mjs";
 import { validateProjectRoot, attestProjectMount, assignedReadOnlyMountProvider } from "./host-project-context.mjs";
 import { observedSystemPackageVersion, resolveSystemExecutable, systemFileDigest, TESTED_ACP_VERSIONS } from './host-system-runtime.mjs';
+import { openCodeEffortControl, OPENCODE_DEFAULT_EFFORT_OPTION } from './host-opencode-adapter.mjs';
 // OpenCode runtimes for configured provider routes.
 
 import { createHash, randomUUID } from "node:crypto";
@@ -557,6 +558,27 @@ function exactContainment(value, authority, projectRoot = null) {
     value.providerEgress?.overflow === false;
 }
 
+export async function collectOpenCodeModelOptions(core, initialJob, mode, model, candidates) {
+  let job = initialJob;
+  const modelOptions = [];
+  for (const candidate of candidates) {
+    if (typeof candidate.name !== "string" || !candidate.name.trim() || candidate.name.length > 256) continue;
+    job = await core.setConfigOption(job.jobId, model.id, candidate.value);
+    if (!job.configSelections.some((entry) => entry.id === mode.id && entry.currentValue === "readonly-contributor") ||
+        !job.configSelections.some((entry) => entry.id === model.id && entry.currentValue === candidate.value)) {
+      throw new Error("OpenCode ACP did not echo the selected mode and model");
+    }
+    const effort = openCodeEffortControl(job, candidate.value);
+    const effortOptions = effort?.type === "select" && effort.options?.length > 0 && effort.options.length <= 32 &&
+      effort.options.every((entry) => typeof entry.value === "string" && entry.value.length > 0 &&
+        entry.value.length <= 256 && typeof entry.name === "string" && entry.name.trim() &&
+        entry.name.length <= 256)
+      ? effort.options.map((entry) => ({ id: entry.value, label: entry.name })) : [OPENCODE_DEFAULT_EFFORT_OPTION];
+    modelOptions.push({ id: candidate.value, label: candidate.name, effortOptions });
+  }
+  return modelOptions;
+}
+
 export function createOpenCode2012RouteRuntime({ featureDir, modelId,
   listedModelIds = null, getListedModelIds = null, rootDir = null, home = os.homedir(),
   route: routeOverride = null } = {}) {
@@ -1001,23 +1023,7 @@ export function createOpenCode2012RouteRuntime({ featureDir, modelId,
       const availableModels = route.credential === "direct-key"
         ? model.options.filter(entry => isProviderModel(entry.value) && (listed === null || listed.has(entry.value)))
         : [selectedModel];
-      const modelOptions = [];
-      for (const candidate of availableModels) {
-        if (typeof candidate.name !== "string" || !candidate.name.trim() || candidate.name.length > 256) continue;
-        job = await core.setConfigOption(job.jobId, model.id, candidate.value);
-        if (!job.configSelections.some((entry) => entry.id === mode.id && entry.currentValue === "readonly-contributor") ||
-            !job.configSelections.some((entry) => entry.id === model.id && entry.currentValue === candidate.value)) {
-          throw new Error("OpenCode ACP did not echo the selected mode and model");
-        }
-        const effort = job.configSelections.find((entry) => entry.id === "effort" && entry.type === "select");
-        const effortOptions = effort?.options?.length > 0 && effort.options.length <= 32 &&
-          effort.options.every((entry) => typeof entry.value === "string" && entry.value.length > 0 &&
-            entry.value.length <= 256 && typeof entry.name === "string" && entry.name.trim() &&
-            entry.name.length <= 256)
-          ? effort.options.map((entry) => ({ id: entry.value, label: entry.name })) : [];
-        if (effortOptions.length === 0) effortOptions.push({ id: "default", label: "Provider default (no ACP effort control)" });
-        modelOptions.push({ id: candidate.value, label: candidate.name, effortOptions });
-      }
+      const modelOptions = await collectOpenCodeModelOptions(core, job, mode, model, availableModels);
       const released = await core.release(job.jobId);
       job = null;
       core.shutdown();

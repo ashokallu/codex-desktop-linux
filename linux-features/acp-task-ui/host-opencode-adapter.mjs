@@ -16,6 +16,23 @@ const EXPECTED_VERSION = "2.4.1";
 const CATALOG_TTL_MS = 24 * 60 * 60_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
 const WRITE_OBSERVATION_GRACE_MS = 1_000;
+export const OPENCODE_STEP_5_MODEL_ID = "opencode-go/step-5";
+export const OPENCODE_DEFAULT_EFFORT_OPTION = Object.freeze({
+  id: "default", label: "Provider default (no ACP effort control)",
+});
+
+export function openCodeEffortControl(job, modelId) {
+  // Step 5 has no variants. ACP can retain another model's effort selector.
+  if (modelId === OPENCODE_STEP_5_MODEL_ID) return null;
+  return job.configSelections.find((entry) => entry.id === "effort") ?? null;
+}
+
+export function normalizeOpenCodeModelEfforts(model) {
+  return model.id === OPENCODE_STEP_5_MODEL_ID
+    ? { ...model, effortOptions: [OPENCODE_DEFAULT_EFFORT_OPTION] }
+    : model;
+}
+
 // Presentation labels only. The installed OpenCode CLI and the ACP routes it
 // admits decide which providers exist; this map is never an allowlist.
 const PROVIDER_LABELS = Object.freeze({
@@ -87,7 +104,7 @@ function catalog(value) {
       efforts.add(effort.id);
       effortOptions.push({ id: effort.id, label: effort.label });
     }
-    result.push({ id: model.id, label: model.label, effortOptions });
+    result.push(normalizeOpenCodeModelEfforts({ id: model.id, label: model.label, effortOptions }));
   }
   return result;
 }
@@ -686,7 +703,7 @@ export async function createOpenCodeReadOnlyAdapter(options = {}) {
       setupStep = 'model';
       job = await core.setConfigOption(job.jobId, model.id, selection.modelId, { settleTimeoutMs: 1000 });
       const effort = selection.effortId === "default" &&
-        !job.configSelections.some((entry) => entry.id === "effort") ? null :
+        !openCodeEffortControl(job, selection.modelId) ? null :
         option(job, "effort", selection.effortId);
       setupStep = 'effort';
       if (effort) job = await core.setConfigOption(job.jobId, effort.id, selection.effortId, { settleTimeoutMs: 1000 });

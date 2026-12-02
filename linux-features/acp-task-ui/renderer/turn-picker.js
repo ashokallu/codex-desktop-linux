@@ -3965,10 +3965,8 @@ function acpTurnPickerFactory() {
       text(heading, "No model chosen");
       heading.setAttribute("data-acp-model-empty", "");
     }
-    if (!display.hasEffort) header.appendChild(heading);
     var actions = el("div");
     actions.setAttribute("data-acp-model-choice-actions", "");
-    header.appendChild(actions);
     var summary = el("small");
     var access = el("span");
     access.setAttribute("data-acp-choice-summary-access", "");
@@ -3982,7 +3980,10 @@ function acpTurnPickerFactory() {
     var settingsSummary = choiceSettingsSummary(agent, tuple);
     if (settingsSummary) summary.appendChild(settingsSummary);
     summary.setAttribute("data-acp-model-choice-summary", "");
-    header.appendChild(summary);
+    // A complete choice leads with its preview beside the controls; an
+    // incomplete one keeps its heading there and has no preview.
+    if (display.hasEffort) header.append(summary, actions);
+    else header.append(heading, actions, summary);
     if (canCollapse) {
       var toggle = el("button", collapsed ? "Expand" : "Collapse");
       toggle.type = "button";
@@ -7257,6 +7258,9 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-summary] > span:first-child:not([data-acp-choice-access-workspace],[data-acp-choice-settings-summary]){padding-top:2px}" +
       "[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]){box-sizing:border-box;width:50%;min-width:min(100%,15rem);padding:8px 12px;border:1px solid var(--acp-border);border-radius:8px}" +
       "@container (max-width:620px){[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]){width:100%}}" +
+      "[data-codex-acp-turn-picker] [data-acp-model-choice-header] > [data-acp-model-choice-summary]:first-child{flex:1 1 15rem}" +
+      "[data-codex-acp-turn-picker] [data-acp-model-choice-summary] > [data-acp-choice-access-workspace]{width:100%;max-width:26rem}" +
+      "@container (max-width:620px){[data-codex-acp-turn-picker] [data-acp-model-choice-summary] > [data-acp-choice-access-workspace]{max-width:none}}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-summary] > [data-acp-choice-settings-summary]{box-sizing:border-box;width:fit-content;max-width:100%;padding:9px 12px;border:1px solid var(--acp-border);border-radius:8px}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-settings-label]{color:var(--acp-muted);margin-inline-end:3px}" +
       "[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]) > span{display:block;padding:3px 0}" +

@@ -548,6 +548,31 @@ test("the Workbench copy shows the same collapsed summaries as the composer", as
   assert.equal(chip(copy, "auto-compact")?.text, "Auto-compact Off");
 });
 
+test("complete choices place the preview before the controls in one header row", async () => {
+  const f = fixture();
+  await f.settle();
+  await selectCodexModel(f, "gpt-fast");
+  const header = card => find(card, hasAttr("data-acp-model-choice-header"));
+  const parts = card => header(card).children.map(node =>
+    ["data-acp-choice-heading", "data-acp-model-choice-summary", "data-acp-model-choice-actions"]
+      .find(name => hasAttr(name)(node)));
+  const complete = ["data-acp-model-choice-summary", "data-acp-model-choice-actions"];
+  const empty = ["data-acp-choice-heading", "data-acp-model-choice-actions", "data-acp-model-choice-summary"];
+  const button = focus => find(f.mount, node => node.getAttribute?.("data-acp-focus") === focus);
+  button("codex-acp:add-choice").click();
+  await f.settle();
+  assert.deepEqual(cardsIn(f.mount).map(parts), [complete, empty]);
+  const preview = find(header(cardsIn(f.mount)[0]), hasAttr("data-acp-choice-access-workspace"));
+  assert.ok(hasAttr("data-acp-choice-heading")(preview.children[0]), "the model title is the first preview row");
+  // Removing the first choice promotes the empty one, which keeps its heading beside the controls.
+  button("codex-acp:choice:0:remove").click();
+  await f.settle();
+  assert.deepEqual(cardsIn(f.mount).map(parts), [empty]);
+  const style = find(f.mount, node => node.tagName === "STYLE");
+  assert.match(style.textContent, /\[data-acp-model-choice-header\] > \[data-acp-model-choice-summary\]:first-child\{flex:1 1 15rem\}/,
+    "a leading preview shares its row and wraps only when the controls no longer fit");
+});
+
 test("the expanded card hides the collapsed summary through CSS", async () => {
   const f = fixture();
   await f.settle();

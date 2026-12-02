@@ -297,7 +297,7 @@ test("real launcher canonicalizes symlinked state before invoking wrapper", () =
       "community-profile-isolation",
       "codex-cli-wrapper.sh",
     );
-    const launcher = path.join(app, "codex-desktop");
+    const launcher = path.join(app, "rosterloom");
 
     fs.mkdirSync(home, { recursive: true });
     fs.mkdirSync(physical, { recursive: true });
@@ -339,8 +339,8 @@ test("real launcher canonicalizes symlinked state before invoking wrapper", () =
         ...process.env,
         HOME: home,
         PATH: "/usr/bin:/bin",
-        CODEX_LINUX_APP_ID: "codex-desktop",
-        CODEX_LINUX_APP_DISPLAY_NAME: "ChatGPT Community",
+        CODEX_LINUX_APP_ID: "rosterloom",
+        CODEX_LINUX_APP_DISPLAY_NAME: "Rosterloom",
         CODEX_LINUX_DISABLE_USAGE_REPORTING: "1",
         XDG_SESSION_TYPE: "x11",
       },

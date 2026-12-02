@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-negative-terminal-operation
+name: Negative - ordinary task-terminal operation
+description: Using already available exact terminals belongs to the active coordination workflow.
+tags: [trigger, negative]
+inputs:
+  prompt: "Create two integrated terminals in this task, run two already configured command-line tools, and read both replies."
+expected:
+  should_trigger: false
+graders:
+  - name: should_not_trigger_terminal_operation
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: negative
+      threshold: 0.75

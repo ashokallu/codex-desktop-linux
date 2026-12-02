@@ -1,7 +1,6 @@
-use crate::command_runner;
 use crate::diagnostics::hydrate_session_bus_env;
 use crate::identity;
-use crate::windowing::backends::gnome::list_extension_windows;
+use crate::windowing::backends::gnome::{extension_activity_state, list_extension_windows};
 use crate::windows::{window_permission_hint, WindowInfo};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -9,15 +8,36 @@ use std::{
     collections::HashMap,
     env,
     ffi::OsString,
-    fs, io,
+    fs,
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 
 pub const UUID: &str = identity::GNOME_EXTENSION_UUID;
+pub const EXTENSION_CONTRACT_VERSION: &str = "computer-use-gnome-alpha118-resume-shortcut-v1";
+/// Earlier authenticated policies remain usable for the lease purposes and
+/// native decisions they support while the new generation is staged.
+pub const COMPATIBLE_EXTENSION_CONTRACT_VERSIONS: &[&str] = &[
+    EXTENSION_CONTRACT_VERSION,
+    "computer-use-gnome-alpha106-recovery-v1",
+    "computer-use-gnome-alpha105-bulk-text-v1",
+    "computer-use-gnome-alpha104-pause-v2",
+];
+
+pub fn extension_contract_compatible(observed: &str) -> bool {
+    COMPATIBLE_EXTENSION_CONTRACT_VERSIONS.contains(&observed)
+}
+
+fn extension_contract_current(observed: &str) -> bool {
+    observed == EXTENSION_CONTRACT_VERSION
+}
 const METADATA_JSON: &str = include_str!("../gnome-shell-extension/metadata.json");
 const EXTENSION_JS: &str = include_str!("../gnome-shell-extension/extension.js");
+const ACTIVITY_POLICY_MJS: &str = include_str!("../gnome-shell-extension/activity-policy.mjs");
+const PAUSE_STORE_MJS: &str = include_str!("../gnome-shell-extension/pause-store.mjs");
 const SYSTEM_EXTENSIONS_DIR: &str = "/usr/share/gnome-shell/extensions";
 /// metadata.json fields whose values GNOME Shell only displays. The Shell
 /// reads metadata.json when it loads an extension and imports extension.js
@@ -47,55 +67,321 @@ pub struct SetupCommandReport {
     pub detail: String,
 }
 
-pub async fn setup_window_targeting_report() -> WindowTargetingSetupReport {
-    hydrate_session_bus_env();
+#[derive(Debug, Clone, Serialize)]
+pub struct PrelaunchSyncReport {
+    pub ok: bool,
+    pub status: String,
+    pub changed_files: bool,
+    pub requires_shell_reload: bool,
+    pub expected_contract: String,
+    pub observed_contract: Option<String>,
+}
 
-    // A per-user copy GNOME Shell loaded names the Shell's own user
-    // extension dir. The host may set XDG_DATA_HOME differently, so this
-    // process's value is only the fallback.
-    let loaded = loaded_extension().await;
-    let user_dir = loaded
-        .as_ref()
-        .filter(|extension| extension.per_user)
-        .map(|extension| extension.path.clone())
-        .unwrap_or_else(extension_dir);
-    let system_dir = Path::new(SYSTEM_EXTENSIONS_DIR).join(UUID);
-    let system_installed = system_dir.join("metadata.json").is_file();
-    let extension_dir = if system_installed {
-        system_dir
-    } else {
-        user_dir.clone()
+pub async fn prelaunch_sync_report() -> PrelaunchSyncReport {
+    hydrate_session_bus_env();
+    let extension_dir = match selected_extension_dir() {
+        Ok(path) => path,
+        Err(status) => return quarantined_report(status, false, None),
     };
-    let extension_was_enabled = gnome_extension_enabled();
-    let mut wrote_files = false;
-    let mut changed_files = false;
-    let mut display_metadata_changed = false;
-    let mut file_error = None;
-    let mut removed_user_copy = false;
-    if system_installed {
-        // A user copy shadows the packaged system extension.
-        match remove_user_copy(&user_dir) {
-            Ok(removed) => removed_user_copy = removed,
-            Err(error) => file_error = Some(error),
+    let changed_files = extension_files_changed(&extension_dir);
+    let _maintenance = match crate::ui_lease::try_acquire_maintenance_guard() {
+        Ok(Some(guard)) => guard,
+        Ok(None) => return quarantined_report("maintenance_busy", changed_files, None),
+        Err(_) => return quarantined_report("maintenance_lock_failed", changed_files, None),
+    };
+    let enabled = gnome_extension_enabled();
+    let before = extension_activity_state().await.ok();
+    let busy = before.as_ref().is_some_and(|state| {
+        state.active_lease_id.is_some() || state.takeover_latched || state.pause_id.is_some()
+    });
+    let loaded_current = before
+        .as_ref()
+        .is_some_and(|state| extension_contract_current(&state.extension_contract_version))
+        && loaded_extension_path().await.as_deref() == Some(extension_dir.as_path());
+    match prelaunch_gate(
+        enabled,
+        before.is_some(),
+        busy,
+        changed_files,
+        loaded_current,
+    ) {
+        "activity_state_unavailable" => {
+            return quarantined_report("activity_state_unavailable", changed_files, None);
         }
-    } else {
-        match write_extension_files(&user_dir) {
-            Ok(report) => {
-                wrote_files = report.wrote_files;
-                changed_files = report.changed_files;
-                display_metadata_changed = report.display_metadata_changed;
+        "lease_or_pause_active" => {
+            // A paused Shell must retain its latch and notification. Staging
+            // files does not reload its already imported ES modules, and lets
+            // the next login load the new policy instead of requiring another
+            // app launch/logout cycle. Never replace files during a live lease.
+            if can_stage_paused_generation(
+                changed_files,
+                before
+                    .as_ref()
+                    .is_some_and(|state| state.active_lease_id.is_some()),
+            ) {
+                let report = stage_paused_generation(
+                    &extension_dir,
+                    before.map(|state| state.extension_contract_version),
+                );
+                let _ = write_quarantine(&report);
+                return report;
             }
-            Err(error) => file_error = Some(error),
+            return quarantined_report(
+                "lease_or_pause_active",
+                changed_files,
+                before.map(|state| state.extension_contract_version),
+            );
+        }
+        "already_current" => {
+            clear_quarantine();
+            return PrelaunchSyncReport {
+                ok: true,
+                status: "already_current".to_string(),
+                changed_files: false,
+                requires_shell_reload: false,
+                expected_contract: EXTENSION_CONTRACT_VERSION.to_string(),
+                observed_contract: before.map(|state| state.extension_contract_version),
+            };
+        }
+        "activate" => {}
+        _ => unreachable!("closed prelaunch disposition"),
+    }
+    let old_session = before.as_ref().map(|state| state.session_marker.clone());
+    if before.is_some() {
+        let disabled = run_gnome_extensions_action("disable");
+        if !disabled.ok || !wait_for_extension_owner_loss().await {
+            return quarantined_report(
+                "safe_disable_failed",
+                changed_files,
+                before.map(|state| state.extension_contract_version),
+            );
         }
     }
-
-    let enable_command = if let Some(error) = &file_error {
-        SetupCommandReport {
-            ok: false,
-            detail: format!("extension file setup failed: {error}"),
+    let write_report = match write_extension_files(&extension_dir) {
+        Ok(report) if report.wrote_files => report,
+        Ok(_) | Err(_) => {
+            return quarantined_report("atomic_generation_failed", changed_files, None);
         }
+    };
+    let enabled_report = run_gnome_extensions_enable();
+    if !enabled_report.ok {
+        return quarantined_report("enable_failed", changed_files, None);
+    }
+    let after = wait_for_expected_contract(old_session.as_deref()).await;
+    let Some(after) = after else {
+        return quarantined_report("loaded_identity_mismatch", changed_files, None);
+    };
+    if loaded_extension_path().await.as_deref() != Some(extension_dir.as_path()) {
+        return quarantined_report(
+            "loaded_extension_path_mismatch",
+            changed_files,
+            Some(after.extension_contract_version),
+        );
+    }
+    clear_quarantine();
+    PrelaunchSyncReport {
+        ok: true,
+        status: "generation_activated".to_string(),
+        changed_files: write_report.changed_files,
+        requires_shell_reload: false,
+        expected_contract: EXTENSION_CONTRACT_VERSION.to_string(),
+        observed_contract: Some(after.extension_contract_version),
+    }
+}
+
+fn can_stage_paused_generation(changed_files: bool, active_lease: bool) -> bool {
+    changed_files && !active_lease
+}
+
+fn stage_paused_generation(
+    extension_dir: &Path,
+    observed_contract: Option<String>,
+) -> PrelaunchSyncReport {
+    let (status, changed_files) = match write_extension_files(extension_dir) {
+        Ok(report) if report.wrote_files => (
+            "generation_staged_shell_reload_required",
+            report.changed_files,
+        ),
+        Ok(_) | Err(_) => ("atomic_generation_failed", true),
+    };
+    PrelaunchSyncReport {
+        ok: false,
+        status: status.to_string(),
+        changed_files,
+        requires_shell_reload: true,
+        expected_contract: EXTENSION_CONTRACT_VERSION.to_string(),
+        observed_contract,
+    }
+}
+
+fn prelaunch_gate(
+    enabled: bool,
+    activity_available: bool,
+    busy: bool,
+    changed_files: bool,
+    loaded_current: bool,
+) -> &'static str {
+    if enabled && !activity_available {
+        "activity_state_unavailable"
+    } else if busy {
+        "lease_or_pause_active"
+    } else if !changed_files && loaded_current {
+        "already_current"
     } else {
-        run_gnome_extensions_enable()
+        "activate"
+    }
+}
+
+async fn wait_for_extension_owner_loss() -> bool {
+    for _ in 0..20 {
+        if extension_activity_state().await.is_err() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn wait_for_expected_contract(
+    old_session: Option<&str>,
+) -> Option<crate::windowing::backends::gnome::ExtensionActivityState> {
+    for _ in 0..30 {
+        if let Ok(state) = extension_activity_state().await {
+            let session_changed = old_session.is_none_or(|old| state.session_marker != old);
+            if session_changed
+                && extension_contract_current(&state.extension_contract_version)
+                && state.input_monitor_scope == "pointer_and_focus_only"
+                && state.active_lease_id.is_none()
+                && !state.takeover_latched
+                && state.pause_id.is_none()
+            {
+                return Some(state);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    None
+}
+
+fn quarantined_report(
+    status: &str,
+    changed_files: bool,
+    observed_contract: Option<String>,
+) -> PrelaunchSyncReport {
+    let report = PrelaunchSyncReport {
+        ok: false,
+        status: status.to_string(),
+        changed_files,
+        requires_shell_reload: true,
+        expected_contract: EXTENSION_CONTRACT_VERSION.to_string(),
+        observed_contract,
+    };
+    let _ = write_quarantine(&report);
+    report
+}
+
+pub fn quarantine_reason() -> Option<String> {
+    let path = quarantine_path()?;
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some("unsafe_quarantine_state".to_string()),
+    };
+    if !metadata.file_type().is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Some("unsafe_quarantine_state".to_string());
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => return Some("unsafe_quarantine_state".to_string()),
+    };
+    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => return Some("unsafe_quarantine_state".to_string()),
+    };
+    match value.get("status").and_then(serde_json::Value::as_str) {
+        Some(status)
+            if status.len() <= 64
+                && status.chars().all(|character| {
+                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+                }) =>
+        {
+            Some(status.to_string())
+        }
+        _ => Some("unsafe_quarantine_state".to_string()),
+    }
+}
+
+fn write_quarantine(report: &PrelaunchSyncReport) -> Result<(), String> {
+    let path = quarantine_path().ok_or_else(|| "state directory unavailable".to_string())?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "quarantine parent unavailable".to_string())?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("failed to create quarantine directory: {error}"))?;
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("failed to secure quarantine directory: {error}"))?;
+    let temporary = parent.join(format!(
+        ".gnome-extension-quarantine.{}.tmp",
+        std::process::id()
+    ));
+    let bytes = serde_json::to_vec(report).map_err(|error| error.to_string())?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(|error| format!("failed to open quarantine temp file: {error}"))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("failed to write quarantine state: {error}"))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("failed to secure quarantine state: {error}"))?;
+    fs::rename(&temporary, &path)
+        .map_err(|error| format!("failed to commit quarantine state: {error}"))?;
+    Ok(())
+}
+
+fn clear_quarantine() {
+    if let Some(path) = quarantine_path() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn quarantine_path() -> Option<PathBuf> {
+    let state = env::var("CODEX_LINUX_APP_STATE_DIR")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            env::var("CODEX_LINUX_STATE_DIR")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var("XDG_STATE_HOME")
+                .ok()
+                .map(|value| PathBuf::from(value).join("codex-desktop"))
+        })
+        .or_else(|| {
+            env::var("HOME")
+                .ok()
+                .map(|value| PathBuf::from(value).join(".local/state/codex-desktop"))
+        })?;
+    state
+        .is_absolute()
+        .then(|| state.join("computer-use/gnome-extension-quarantine.json"))
+}
+
+pub async fn setup_window_targeting_report() -> WindowTargetingSetupReport {
+    let extension_dir = selected_extension_dir().unwrap_or_else(|_| extension_dir());
+    let sync = prelaunch_sync_report().await;
+    let enable_command = SetupCommandReport {
+        ok: sync.ok,
+        detail: sync.status.clone(),
     };
 
     let (windows, windows_error, permissions_hint) = match list_extension_windows().await {
@@ -107,45 +393,27 @@ pub async fn setup_window_targeting_report() -> WindowTargetingSetupReport {
         }
     };
 
-    // Enabling an extension does not replace the object cached by GNOME Shell.
-    let system_reload_pending = if system_installed {
-        system_extension_requires_shell_reload(
-            removed_user_copy,
-            loaded.as_ref().map(|extension| extension.path.as_path()),
-            &extension_dir,
+    let requires_shell_reload = sync.requires_shell_reload || windows_error.is_some();
+    let message = if sync.ok && windows_error.is_none() {
+        "Codex GNOME Shell extension is active and window targeting is available.".to_string()
+    } else if matches!(
+        sync.status.as_str(),
+        "system_extension_generation_mismatch" | "user_extension_shadows_system"
+    ) {
+        format!(
+            "Computer Use extension setup is quarantined ({}). Reconcile the packaged system and user extension generations before reloading GNOME Shell; no extension copy was removed.",
+            sync.status
         )
     } else {
-        false
-    };
-    let requires_shell_reload = system_reload_pending
-        || setup_requires_shell_reload(
-            windows_error.as_ref(),
-            extension_was_enabled,
-            changed_files,
-        );
-    let message = if file_error.is_some() {
-        "Could not set up the Codex GNOME Shell extension files.".to_string()
-    } else if !enable_command.ok {
-        "Codex GNOME Shell extension files are available, but enabling the extension failed. Enable it with gnome-extensions after GNOME Shell sees the new extension."
-            .to_string()
-    } else if system_reload_pending {
-        "GNOME Shell must reload before the Codex GNOME Shell extension is active. Log out and back in so that GNOME Shell loads the system extension."
-            .to_string()
-    } else if windows_error.is_none() && requires_shell_reload {
-        shell_reload_message(extension_was_enabled).to_string()
-    } else if windows_error.is_none() && display_metadata_changed {
-        "Codex GNOME Shell extension is active and window targeting is available. Only its display metadata changed, which needs no reload."
-            .to_string()
-    } else if windows_error.is_none() {
-        "Codex GNOME Shell extension is active and window targeting is available.".to_string()
-    } else {
-        "Codex GNOME Shell extension files are available and enable was requested, but GNOME Shell is not serving the window-control DBus API yet. Log out and back in, then retry setup_window_targeting."
-            .to_string()
+        format!(
+            "Computer Use extension maintenance is quarantined ({}). ChatGPT remains available; log out or reboot before retrying Computer Use.",
+            sync.status
+        )
     };
 
     WindowTargetingSetupReport {
         extension_dir: extension_dir.display().to_string(),
-        wrote_files,
+        wrote_files: sync.ok,
         enable_command,
         windows,
         windows_error,
@@ -157,73 +425,122 @@ pub async fn setup_window_targeting_report() -> WindowTargetingSetupReport {
 
 struct ExtensionWriteReport {
     wrote_files: bool,
-    /// extension.js changed, or a metadata.json field GNOME Shell acts on.
-    /// The running Shell keeps the old copy until it loads the extension again.
     changed_files: bool,
-    /// metadata.json changed in display-only fields and nothing else did.
-    display_metadata_changed: bool,
+}
+
+fn extension_files_changed(extension_dir: &Path) -> bool {
+    file_content_changed(
+        &extension_dir.join("metadata.json"),
+        &render_extension_asset(METADATA_JSON),
+    ) || file_content_changed(
+        &extension_dir.join("extension.js"),
+        &render_extension_asset(EXTENSION_JS),
+    ) || file_content_changed(
+        &extension_dir.join("activity-policy.mjs"),
+        &render_extension_asset(ACTIVITY_POLICY_MJS),
+    ) || file_content_changed(
+        &extension_dir.join("pause-store.mjs"),
+        &render_extension_asset(PAUSE_STORE_MJS),
+    )
 }
 
 fn write_extension_files(extension_dir: &Path) -> Result<ExtensionWriteReport, String> {
-    fs::create_dir_all(extension_dir)
-        .map_err(|error| format!("failed to create {}: {error}", extension_dir.display()))?;
+    let parent = extension_dir.parent().ok_or_else(|| {
+        format!(
+            "extension directory {} has no parent",
+            extension_dir.display()
+        )
+    })?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
     let metadata_json = render_extension_asset(METADATA_JSON);
     let extension_js = render_extension_asset(EXTENSION_JS);
-    let installed_metadata = fs::read_to_string(extension_dir.join("metadata.json")).ok();
-    let metadata_changed = installed_metadata.as_deref() != Some(metadata_json.as_str());
-    let changed_files = file_content_changed(&extension_dir.join("extension.js"), &extension_js)
-        || (metadata_changed
-            && installed_metadata
-                .as_deref()
-                .is_none_or(|installed| metadata_needs_reload(installed, &metadata_json)));
-    let display_metadata_changed = metadata_changed && !changed_files;
+    let activity_policy_mjs = render_extension_asset(ACTIVITY_POLICY_MJS);
+    let pause_store_mjs = render_extension_asset(PAUSE_STORE_MJS);
+    let changed_files = extension_files_changed(extension_dir);
 
-    fs::write(extension_dir.join("metadata.json"), metadata_json).map_err(|error| {
-        format!(
-            "failed to write {}: {error}",
-            extension_dir.join("metadata.json").display()
-        )
-    })?;
-    fs::write(extension_dir.join("extension.js"), extension_js).map_err(|error| {
-        format!(
-            "failed to write {}: {error}",
-            extension_dir.join("extension.js").display()
-        )
-    })?;
+    if !changed_files {
+        return Ok(ExtensionWriteReport {
+            wrote_files: true,
+            changed_files: false,
+        });
+    }
+    let stage = parent.join(format!(".{UUID}.stage-{}", std::process::id()));
+    let backup = parent.join(format!(".{UUID}.backup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    let _ = fs::remove_dir_all(&backup);
+    fs::create_dir(&stage)
+        .map_err(|error| format!("failed to create {}: {error}", stage.display()))?;
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("failed to secure {}: {error}", stage.display()))?;
+    for (name, contents) in [
+        ("metadata.json", metadata_json.as_str()),
+        ("extension.js", extension_js.as_str()),
+        ("activity-policy.mjs", activity_policy_mjs.as_str()),
+        ("pause-store.mjs", pause_store_mjs.as_str()),
+    ] {
+        let path = stage.join(name);
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|error| format!("failed to create {}: {error}", path.display()))?;
+        file.write_all(contents.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
+            .map_err(|error| format!("failed to set mode on {}: {error}", path.display()))?;
+    }
+    let had_previous = extension_dir.exists();
+    if had_previous {
+        fs::rename(extension_dir, &backup).map_err(|error| {
+            format!(
+                "failed to stage existing {}: {error}",
+                extension_dir.display()
+            )
+        })?;
+    }
+    if let Err(error) = fs::rename(&stage, extension_dir) {
+        if had_previous {
+            let _ = fs::rename(&backup, extension_dir);
+        }
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!(
+            "failed to commit extension generation {}: {error}",
+            extension_dir.display()
+        ));
+    }
+    if had_previous {
+        fs::remove_dir_all(&backup)
+            .map_err(|error| format!("failed to remove {}: {error}", backup.display()))?;
+    }
     Ok(ExtensionWriteReport {
         wrote_files: true,
         changed_files,
-        display_metadata_changed,
     })
 }
 
-/// Whether two metadata.json texts differ outside the display-only fields.
-/// Text that is not a JSON object counts as a change.
-fn metadata_needs_reload(installed: &str, expected: &str) -> bool {
-    let load_fields = |text: &str| match serde_json::from_str(text) {
-        Ok(serde_json::Value::Object(mut fields)) => {
-            for field in DISPLAY_ONLY_METADATA {
-                fields.remove(*field);
-            }
-            Some(fields)
-        }
-        _ => None,
-    };
-    match (load_fields(installed), load_fields(expected)) {
-        (Some(installed), Some(expected)) => installed != expected,
-        _ => true,
-    }
+fn selected_extension_dir() -> Result<PathBuf, &'static str> {
+    select_extension_dir(
+        &extension_dir(),
+        &Path::new(SYSTEM_EXTENSIONS_DIR).join(UUID),
+    )
 }
 
-fn remove_user_copy(extension_dir: &Path) -> Result<bool, String> {
-    match fs::remove_dir_all(extension_dir) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!(
-            "failed to remove {}: {error}",
-            extension_dir.display()
-        )),
+fn select_extension_dir(user_dir: &Path, system_dir: &Path) -> Result<PathBuf, &'static str> {
+    if !system_dir.join("metadata.json").exists() {
+        return Ok(user_dir.to_path_buf());
     }
+    if extension_files_changed(system_dir) {
+        return Err("system_extension_generation_mismatch");
+    }
+    // Never remove a shadowing generation while it may own a lease or pause.
+    // System/user migration requires separate custody and reload verification.
+    if user_dir.exists() {
+        return Err("user_extension_shadows_system");
+    }
+    Ok(system_dir.to_path_buf())
 }
 
 /// The copy of the extension GNOME Shell loaded.
@@ -251,6 +568,19 @@ async fn loaded_extension() -> Option<LoadedExtension> {
     .flatten()
 }
 
+async fn loaded_extension_path() -> Option<PathBuf> {
+    loaded_extension().await.map(|extension| extension.path)
+}
+
+#[cfg(test)]
+async fn loaded_extension_path_on_connection(
+    connection: &zbus::Connection,
+) -> Result<Option<PathBuf>, zbus::Error> {
+    Ok(loaded_extension_on_connection(connection)
+        .await?
+        .map(|extension| extension.path))
+}
+
 async fn loaded_extension_on_connection(
     connection: &zbus::Connection,
 ) -> Result<Option<LoadedExtension>, zbus::Error> {
@@ -274,34 +604,10 @@ async fn loaded_extension_on_connection(
         }))
 }
 
-fn system_extension_requires_shell_reload(
-    removed_user_copy: bool,
-    loaded_path: Option<&Path>,
-    system_dir: &Path,
-) -> bool {
-    removed_user_copy || loaded_path.is_some_and(|path| path != system_dir)
-}
-
 fn file_content_changed(path: &Path, expected: &str) -> bool {
     match fs::read_to_string(path) {
         Ok(current) => current != expected,
         Err(_) => true,
-    }
-}
-
-fn setup_requires_shell_reload(
-    windows_error: Option<&String>,
-    extension_was_enabled: Option<bool>,
-    changed_files: bool,
-) -> bool {
-    windows_error.is_some() || extension_was_enabled != Some(false) && changed_files
-}
-
-fn shell_reload_message(extension_was_enabled: Option<bool>) -> &'static str {
-    if extension_was_enabled == Some(true) {
-        "Codex GNOME Shell extension files changed while the extension was already active. Window targeting is available, but GNOME Shell must reload before newly installed DBus methods are served."
-    } else {
-        "Codex GNOME Shell extension files changed, but the previous extension state could not be determined. GNOME Shell must reload before newly installed DBus methods can be relied on."
     }
 }
 
@@ -319,16 +625,7 @@ fn render_extension_asset(asset: &str) -> String {
 }
 
 fn run_gnome_extensions_enable() -> SetupCommandReport {
-    let mut command = Command::new("gnome-extensions");
-    command.args(["enable", UUID]);
-
-    let primary = match run_session_command(&mut command, "enable the GNOME Shell extension") {
-        Ok(output) => SetupCommandReport {
-            ok: true,
-            detail: output_detail(&output.stdout, &output.stderr, "gnome-extensions enable ok"),
-        },
-        Err(detail) => SetupCommandReport { ok: false, detail },
-    };
+    let primary = run_gnome_extensions_action("enable");
     if primary.ok {
         return primary;
     }
@@ -354,10 +651,55 @@ fn run_gnome_extensions_enable() -> SetupCommandReport {
     }
 }
 
+fn run_gnome_extensions_action(action: &str) -> SetupCommandReport {
+    let mut command = Command::new("gnome-extensions");
+    command.args([action, UUID]);
+    add_session_env(&mut command);
+
+    match command.output() {
+        Ok(output) if output.status.success() => SetupCommandReport {
+            ok: true,
+            detail: output_detail(
+                &output.stdout,
+                &output.stderr,
+                &format!("gnome-extensions {action} ok"),
+            ),
+        },
+        Ok(output) => SetupCommandReport {
+            ok: false,
+            detail: output_detail(
+                &output.stdout,
+                &output.stderr,
+                &format!("gnome-extensions {action} exited with {}", output.status),
+            ),
+        },
+        Err(error) => SetupCommandReport {
+            ok: false,
+            detail: format!("failed to run gnome-extensions {action}: {error}"),
+        },
+    }
+}
+
 fn run_gsettings_enable_fallback() -> SetupCommandReport {
-    let current = match enabled_extensions_value() {
-        Ok(current) => current,
-        Err(detail) => return SetupCommandReport { ok: false, detail },
+    let mut get_command = Command::new("gsettings");
+    get_command.args(["get", "org.gnome.shell", "enabled-extensions"]);
+    add_session_env(&mut get_command);
+    let current = match get_command.output() {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+        Ok(output) => {
+            return SetupCommandReport {
+                ok: false,
+                detail: output_detail(&output.stdout, &output.stderr, "gsettings get failed"),
+            }
+        }
+        Err(error) => {
+            return SetupCommandReport {
+                ok: false,
+                detail: format!("failed to run gsettings get: {error}"),
+            }
+        }
     };
 
     let Some(updated) = enabled_extensions_literal(&current) else {
@@ -375,31 +717,37 @@ fn run_gsettings_enable_fallback() -> SetupCommandReport {
 
     let mut set_command = Command::new("gsettings");
     set_command.args(["set", "org.gnome.shell", "enabled-extensions", &updated]);
-    match run_session_command(
-        &mut set_command,
-        "update org.gnome.shell enabled-extensions",
-    ) {
-        Ok(_) => SetupCommandReport {
+    add_session_env(&mut set_command);
+    match set_command.output() {
+        Ok(output) if output.status.success() => SetupCommandReport {
             ok: true,
             detail: format!(
                 "added {UUID} to org.gnome.shell enabled-extensions for the next GNOME Shell load"
             ),
         },
-        Err(detail) => SetupCommandReport { ok: false, detail },
+        Ok(output) => SetupCommandReport {
+            ok: false,
+            detail: output_detail(&output.stdout, &output.stderr, "gsettings set failed"),
+        },
+        Err(error) => SetupCommandReport {
+            ok: false,
+            detail: format!("failed to run gsettings set: {error}"),
+        },
     }
 }
 
-fn gnome_extension_enabled() -> Option<bool> {
-    enabled_extensions_value()
-        .ok()
-        .map(|current| enabled_extensions_contains_uuid(&current))
-}
-
-fn enabled_extensions_value() -> Result<String, String> {
+fn gnome_extension_enabled() -> bool {
     let mut command = Command::new("gsettings");
     command.args(["get", "org.gnome.shell", "enabled-extensions"]);
-    let output = run_session_command(&mut command, "read org.gnome.shell enabled-extensions")?;
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    add_session_env(&mut command);
+    let Ok(output) = command.output() else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let current = String::from_utf8_lossy(&output.stdout);
+    enabled_extensions_contains_uuid(&current)
 }
 
 fn enabled_extensions_contains_uuid(current: &str) -> bool {
@@ -414,6 +762,7 @@ fn enabled_extensions_literal(current: &str) -> Option<String> {
     }
 
     let quoted = format!("'{UUID}'");
+
     let list = if trimmed == "@as []" { "[]" } else { trimmed };
     if list == "[]" {
         return Some(format!("[{quoted}]"));
@@ -435,24 +784,6 @@ fn add_session_env(command: &mut Command) {
         .filter(|value| !value.trim().is_empty())
     {
         command.env("XDG_RUNTIME_DIR", runtime);
-    }
-}
-
-fn run_session_command(
-    command: &mut Command,
-    action: &str,
-) -> Result<std::process::Output, String> {
-    add_session_env(command);
-    let output =
-        command_runner::output_blocking(command, action).map_err(|error| format!("{error:#}"))?;
-    if output.status.success() {
-        Ok(output)
-    } else {
-        Err(output_detail(
-            &output.stdout,
-            &output.stderr,
-            &format!("{action} failed with {}", output.status),
-        ))
     }
 }
 
@@ -489,25 +820,6 @@ fn user_extension_dir(data_home: Option<OsString>, home: Option<OsString>) -> Pa
 mod tests {
     use super::*;
 
-    struct TestExtensionDirectory(PathBuf);
-
-    impl TestExtensionDirectory {
-        fn new() -> Self {
-            let path = env::temp_dir().join(format!(
-                "computer-use-linux-extension-test-{}-{}",
-                std::process::id(),
-                getrandom::u64().unwrap()
-            ));
-            Self(path)
-        }
-    }
-
-    impl Drop for TestExtensionDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn enabled_extensions_literal_adds_uuid_to_existing_list() {
         assert_eq!(
@@ -542,102 +854,63 @@ mod tests {
     }
 
     #[test]
-    fn session_command_failure_reports_command_stderr() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "printf 'settings rejected' >&2; exit 23"]);
+    fn write_extension_files_reports_changed_assets() {
+        let extension_dir =
+            env::temp_dir().join(format!("codex-gnome-extension-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&extension_dir);
 
-        let error = run_session_command(&mut command, "update GNOME settings").unwrap_err();
-
-        assert_eq!(error, "settings rejected");
-    }
-
-    #[test]
-    fn extension_file_write_reports_content_changes() {
-        let extension_dir = TestExtensionDirectory::new();
-
-        let first = write_extension_files(&extension_dir.0).unwrap();
+        let first = write_extension_files(&extension_dir).unwrap();
         assert!(first.wrote_files);
         assert!(first.changed_files);
+        assert_eq!(
+            fs::read_to_string(extension_dir.join("activity-policy.mjs")).unwrap(),
+            render_extension_asset(ACTIVITY_POLICY_MJS)
+        );
+        assert_eq!(
+            fs::read_to_string(extension_dir.join("pause-store.mjs")).unwrap(),
+            render_extension_asset(PAUSE_STORE_MJS)
+        );
 
-        let second = write_extension_files(&extension_dir.0).unwrap();
+        let second = write_extension_files(&extension_dir).unwrap();
         assert!(second.wrote_files);
         assert!(!second.changed_files);
 
-        fs::write(extension_dir.0.join("extension.js"), "// stale extension").unwrap();
-        let third = write_extension_files(&extension_dir.0).unwrap();
+        fs::write(extension_dir.join("extension.js"), "// stale extension").unwrap();
+        let third = write_extension_files(&extension_dir).unwrap();
         assert!(third.wrote_files);
         assert!(third.changed_files);
-        assert!(!third.display_metadata_changed);
+
+        let _ = fs::remove_dir_all(&extension_dir);
     }
 
     #[test]
-    fn only_display_metadata_changes_skip_the_reload() {
-        let expected = render_extension_asset(METADATA_JSON);
-        let fields: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(&expected).unwrap();
-        let with = |edit: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
-            let mut edited = fields.clone();
-            edit(&mut edited);
-            serde_json::to_string(&edited).unwrap()
-        };
-        // 0.7.43 had no url; key order and layout do not matter either.
-        assert!(!metadata_needs_reload(
-            &with(&|m| {
-                m.remove("url");
-            }),
-            &expected
-        ));
-        assert!(!metadata_needs_reload(
-            &with(&|m| {
-                m.insert("name".into(), "Old name".into());
-                m.insert("description".into(), "Old text".into());
-                m.insert("version-name".into(), "0.1".into());
-            }),
-            &expected
-        ));
-        assert!(metadata_needs_reload(
-            &with(&|m| {
-                m.insert("shell-version".into(), serde_json::json!(["45"]));
-            }),
-            &expected
-        ));
-        assert!(metadata_needs_reload(
-            &with(&|m| {
-                m.insert("session-modes".into(), serde_json::json!(["user"]));
-            }),
-            &expected
-        ));
-        assert!(metadata_needs_reload(
-            &with(&|m| {
-                m.insert("version".into(), 2.into());
-            }),
-            &expected
-        ));
-        assert!(metadata_needs_reload("{", &expected));
-        assert!(metadata_needs_reload("[]", &expected));
-    }
+    fn system_generation_requires_all_custom_assets_and_never_deletes_shadowing_copy() {
+        let root = env::temp_dir().join(format!("gnome-system-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let user = root.join("user");
+        let system = root.join("system");
+        assert_eq!(select_extension_dir(&user, &system), Ok(user.clone()));
 
-    #[test]
-    fn extension_reads_no_display_metadata() {
-        // DISPLAY_ONLY_METADATA holds only while extension.js reads no
-        // metadata itself and never logs through getLogger, whose prefix is
-        // the name.
-        for reader in ["metadata", "getLogger"] {
-            assert!(
-                !EXTENSION_JS.contains(reader),
-                "extension.js uses {reader}; check DISPLAY_ONLY_METADATA"
-            );
-        }
-    }
+        write_extension_files(&system).unwrap();
+        assert_eq!(select_extension_dir(&user, &system), Ok(system.clone()));
+        fs::write(system.join("pause-store.mjs"), "// stale pause policy").unwrap();
+        assert_eq!(
+            select_extension_dir(&user, &system),
+            Err("system_extension_generation_mismatch")
+        );
 
-    #[test]
-    fn user_copy_removal_reports_whether_a_copy_existed() {
-        let extension_dir = TestExtensionDirectory::new();
-        write_extension_files(&extension_dir.0).unwrap();
-
-        assert!(remove_user_copy(&extension_dir.0).unwrap());
-        assert!(!extension_dir.0.exists());
-        assert!(!remove_user_copy(&extension_dir.0).unwrap());
+        write_extension_files(&system).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        fs::write(user.join("owner-evidence"), "preserve").unwrap();
+        assert_eq!(
+            select_extension_dir(&user, &system),
+            Err("user_extension_shadows_system")
+        );
+        assert_eq!(
+            fs::read_to_string(user.join("owner-evidence")).unwrap(),
+            "preserve"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -670,12 +943,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn system_migration_keeps_reload_warning_until_shell_changes_loaded_path() {
+    async fn loaded_path_remains_old_until_shell_reports_the_new_generation() {
         let bus = crate::test_sockets::PrivateBus::start("cul-ext-bus");
-        let user_dir = TestExtensionDirectory::new();
-        write_extension_files(&user_dir.0).unwrap();
-        let system_dir = Path::new(SYSTEM_EXTENSIONS_DIR).join(UUID);
-        let path = std::sync::Arc::new(std::sync::Mutex::new(user_dir.0.clone()));
+        let old_path = PathBuf::from("/old/extension");
+        let new_path = PathBuf::from("/new/extension");
+        let path = std::sync::Arc::new(std::sync::Mutex::new(old_path.clone()));
         let _service = zbus::connection::Builder::address(bus.address())
             .unwrap()
             .name("org.gnome.Shell")
@@ -693,60 +965,92 @@ mod tests {
             .build()
             .await
             .unwrap();
-
-        let removed = remove_user_copy(&user_dir.0).unwrap();
-        let loaded = loaded_extension_on_connection(&client)
-            .await
-            .unwrap()
-            .map(|extension| extension.path);
-        assert_eq!(loaded.as_deref(), Some(user_dir.0.as_path()));
-        assert!(system_extension_requires_shell_reload(
-            removed,
-            loaded.as_deref(),
-            &system_dir
-        ));
-
-        let removed = remove_user_copy(&user_dir.0).unwrap();
-        assert!(!removed);
-        let loaded = loaded_extension_on_connection(&client)
-            .await
-            .unwrap()
-            .map(|extension| extension.path);
-        assert!(
-            system_extension_requires_shell_reload(removed, loaded.as_deref(), &system_dir),
-            "a second setup before Shell restarts must retain the reload warning"
-        );
-
-        *path.lock().unwrap() = system_dir.clone();
-        let loaded = loaded_extension_on_connection(&client)
-            .await
-            .unwrap()
-            .map(|extension| extension.path);
-        assert!(!system_extension_requires_shell_reload(
-            false,
-            loaded.as_deref(),
-            &system_dir
-        ));
-    }
-
-    #[test]
-    fn enabled_stale_extension_requires_shell_reload() {
-        assert!(setup_requires_shell_reload(None, Some(true), true));
-        assert!(setup_requires_shell_reload(
-            Some(&"window API unavailable".to_string()),
-            Some(false),
-            false
-        ));
-        assert!(!setup_requires_shell_reload(None, Some(true), false));
-        assert!(!setup_requires_shell_reload(None, Some(false), true));
-        assert!(setup_requires_shell_reload(None, None, true));
-    }
-
-    #[test]
-    fn unknown_extension_state_uses_neutral_reload_guidance() {
+        for _ in 0..2 {
+            assert_eq!(
+                loaded_extension_path_on_connection(&client).await.unwrap(),
+                Some(old_path.clone())
+            );
+        }
+        *path.lock().unwrap() = new_path.clone();
         assert_eq!(
-            shell_reload_message(None),
-            "Codex GNOME Shell extension files changed, but the previous extension state could not be determined. GNOME Shell must reload before newly installed DBus methods can be relied on."
+            loaded_extension_path_on_connection(&client).await.unwrap(),
+            Some(new_path)
+        );
+    }
+
+    #[test]
+    fn paused_generation_stages_new_files_without_claiming_live_activation() {
+        let root = env::temp_dir().join(format!(
+            "codex-gnome-paused-stage-test-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let extension_dir = root.join("extension");
+        fs::create_dir_all(&extension_dir).unwrap();
+        fs::write(extension_dir.join("extension.js"), "// old generation").unwrap();
+        let pause = root.join("pause.json");
+        fs::write(&pause, "owner pause fixture").unwrap();
+        let report = stage_paused_generation(&extension_dir, Some("previous-contract".to_string()));
+        assert!(!report.ok);
+        assert_eq!(report.status, "generation_staged_shell_reload_required");
+        assert!(report.changed_files);
+        assert!(report.requires_shell_reload);
+        assert_eq!(
+            report.observed_contract.as_deref(),
+            Some("previous-contract")
+        );
+        assert!(!extension_files_changed(&extension_dir));
+        assert_eq!(fs::read_to_string(pause).unwrap(), "owner pause fixture");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prelaunch_gate_never_mutates_unknown_or_busy_live_extension() {
+        assert_eq!(
+            prelaunch_gate(true, false, false, true, false),
+            "activity_state_unavailable"
+        );
+        for changed in [false, true] {
+            for current in [false, true] {
+                assert_eq!(
+                    prelaunch_gate(true, true, true, changed, current),
+                    "lease_or_pause_active"
+                );
+            }
+        }
+        assert_eq!(
+            prelaunch_gate(true, true, false, false, true),
+            "already_current"
+        );
+        assert_eq!(prelaunch_gate(false, false, false, true, false), "activate");
+        assert!(can_stage_paused_generation(true, false));
+        assert!(!can_stage_paused_generation(true, true));
+        assert!(!can_stage_paused_generation(false, false));
+    }
+
+    #[test]
+    fn explicit_setup_reuses_the_same_maintenance_guarded_sync_path() {
+        let source = include_str!("gnome_extension.rs");
+        let start = source
+            .find("pub async fn setup_window_targeting_report")
+            .unwrap();
+        let end = source[start..]
+            .find("struct ExtensionWriteReport")
+            .map(|offset| start + offset)
+            .unwrap();
+        let setup = &source[start..end];
+        assert!(setup.contains("prelaunch_sync_report().await"));
+        assert!(!setup.contains("write_extension_files("));
+        let prelaunch_start = source.find("pub async fn prelaunch_sync_report").unwrap();
+        let prelaunch_end = source[prelaunch_start..]
+            .find("fn prelaunch_gate")
+            .map(|offset| prelaunch_start + offset)
+            .unwrap();
+        let prelaunch = &source[prelaunch_start..prelaunch_end];
+        assert!(prelaunch.contains("try_acquire_maintenance_guard"));
+        assert!(
+            prelaunch.find("try_acquire_maintenance_guard").unwrap()
+                < prelaunch.find("gnome_extension_enabled()").unwrap()
         );
     }
 
@@ -777,6 +1081,46 @@ mod tests {
 
         assert!(rendered.contains("<method name=\"CaptureScreenshot\">"));
         assert!(rendered.contains("CaptureScreenshotAsync"));
+    }
+
+    #[test]
+    fn previous_pause_contract_is_compatible_only_without_bulk_lease_support() {
+        assert!(extension_contract_compatible(EXTENSION_CONTRACT_VERSION));
+        assert!(extension_contract_compatible("computer-use-gnome-alpha106-recovery-v1"));
+        assert!(!extension_contract_current("computer-use-gnome-alpha106-recovery-v1"));
+        assert!(extension_contract_compatible("computer-use-gnome-alpha105-bulk-text-v1"));
+        assert!(extension_contract_compatible("computer-use-gnome-alpha104-pause-v2"));
+        assert!(!extension_contract_compatible("unknown-contract"));
+
+        for previous in ["computer-use-gnome-alpha105-bulk-text-v1", "computer-use-gnome-alpha104-pause-v2"] {
+            assert_eq!(prelaunch_gate(true, true, false, false, extension_contract_current(previous)), "activate");
+            assert_eq!(prelaunch_gate(true, true, true, false, extension_contract_current(previous)), "lease_or_pause_active");
+        }
+        assert_eq!(prelaunch_gate(true, true, false, false, extension_contract_current(EXTENSION_CONTRACT_VERSION)), "already_current");
+    }
+
+    #[test]
+    fn rendered_extension_exposes_user_only_human_control_contract() {
+        let rendered = render_extension_asset(EXTENSION_JS);
+
+        for method in [
+            "GetActivityState",
+            "BeginInputLease",
+            "EndInputLease",
+            "ArmExpectedPointerSequence",
+            "CancelExpectedPointerSequence",
+            "AuthorizeSyntheticScroll",
+            "ConfirmSyntheticScroll",
+            "NotifyDiscreteScroll",
+            "NotifyAbsoluteMotion",
+            "PresentHumanControlNotification",
+            "RecoverHumanControlNotification",
+            "ConsumeHumanControlDecision",
+        ] {
+            assert!(rendered.contains(&format!("<method name=\"{method}\">")));
+        }
+        assert!(!rendered.contains("SetHumanControlDecision"));
+        assert!(!rendered.contains("AcknowledgeHumanControl"));
     }
 
     #[test]

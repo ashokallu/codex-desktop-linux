@@ -258,8 +258,7 @@ test("signed resolution verifies local packages without downloading their bodies
             assert.match(error.message, scenario.mismatch
               ? /Local package does not match the current signed stable release/
               : /Could not fetch or verify the signed stable index/);
-            assert.match(error.message, /intentional unverified local build/);
-            assert.match(error.message, /--skip-oai-official-sig-verification/);
+            assert.doesNotMatch(error.message, /--skip-oai-official-sig-verification/);
             assert.ok(error.cause instanceof Error);
             assert.match(error.cause.message, scenario.error);
           }
@@ -329,7 +328,7 @@ test("signed resolution verifies local packages without downloading their bodies
   }
 });
 
-test("local-package CLI explains unavailable signed metadata and the explicit unverified option", async (t) => {
+test("local-package CLI reports unavailable signed metadata without offering a bypass", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-local-verification-message-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = makeDeb(path.join(root, "package"));
@@ -358,8 +357,7 @@ test("local-package CLI explains unavailable signed metadata and the explicit un
   assert.match(stderr, /Could not fetch or verify the signed stable index/);
   assert.doesNotMatch(stderr, /\[INFO\]|waiting for response|MiB\/s/);
   assert.match(stderr, /Download failed \(503\)/);
-  assert.match(stderr, /--skip-oai-official-sig-verification/);
-  assert.match(stderr, /intentional unverified local build/);
+  assert.doesNotMatch(stderr, /--skip-oai-official-sig-verification/);
   assert.deepEqual(requested, ["/dists/stable/InRelease"]);
   assert.equal(fs.existsSync(metadataPath), false);
 });

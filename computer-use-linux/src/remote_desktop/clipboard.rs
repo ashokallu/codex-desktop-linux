@@ -60,8 +60,7 @@ async fn read_nonblocking_fd_bounded(
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
     set_nonblocking(&fd).context("failed to set clipboard read pipe non-blocking")?;
-    // SAFETY: `fd` is an exclusively owned valid file descriptor kept alive by `AsyncFd`.
-    let async_fd = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }
+    let async_fd = AsyncFd::with_interest(fd, Interest::READABLE)
         .context("failed to register clipboard read pipe with tokio reactor")?;
     let mut payload = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -104,8 +103,7 @@ async fn read_nonblocking_fd_bounded(
 
 async fn write_nonblocking_fd(fd: std::os::fd::OwnedFd, data: &[u8]) -> io::Result<()> {
     set_nonblocking(&fd)?;
-    // SAFETY: `fd` is an exclusively owned valid file descriptor kept alive by `AsyncFd`.
-    let async_fd = unsafe { AsyncFd::register_with_interest(fd, Interest::WRITABLE) }?;
+    let async_fd = AsyncFd::with_interest(fd, Interest::WRITABLE)?;
     let mut offset = 0usize;
     while offset < data.len() {
         let mut guard = async_fd.writable().await?;
@@ -645,7 +643,7 @@ async fn start_portal_keyboard_clipboard_session_on(
     .context("Clipboard RequestClipboard call failed")?;
 
     let (devices, _, restore_token, clipboard_enabled) =
-        start_remote_desktop_session(&connection, &session_handle).await?;
+        start_remote_desktop_session(&connection, &session_handle, "").await?;
 
     let granted = devices & DEVICE_KEYBOARD != 0 && clipboard_enabled;
     let restore_token = restore_token_to_keep(granted, restore_token);

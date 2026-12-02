@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-thread-history-recovery
+name: Positive - recover missing Desktop task history
+description: A proved durable-rollout versus projected-history divergence belongs to guarded custom Desktop recovery.
+tags: [trigger, positive, diagnosis, recovery]
+inputs:
+  prompt: "This ChatGPT Community task still has its messages in the durable rollout, but the UI history projection is missing them. Prepare a guarded offline repair and rollback workflow."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_thread_history_recovery
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

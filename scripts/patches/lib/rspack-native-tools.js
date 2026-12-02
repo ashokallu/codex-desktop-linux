@@ -1,0 +1,159 @@
+"use strict";
+
+const path = require("node:path");
+const { createWebviewAssetEdits, listWebviewScriptAssets, stageCodexRequestWebviewAsset } = require("./assets.js");
+const { findRspackTerminalExports } = require("./rspack-terminal.js");
+const { rspackModules, validateChunkSyntax } = require("./rspack-modules.js");
+const { braceDepthAt, findMatchingBrace } = require("./minified-js.js");
+
+const ID = "[A-Za-z_$][\\w$]*";
+const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const all = (source, pattern) => [...source.matchAll(pattern)];
+const count = (source, needle) => source.split(needle).length - 1;
+
+function patchRspackNativeTools(extractedDir, api) {
+  const definitionsFn = api.definitionsFn ?? "codexLinuxAcpToolDefinitions";
+  const namesFn = api.namesFn ?? "codexLinuxAcpToolNames";
+  if (!/^codexLinux[A-Za-z0-9_$]+ToolDefinitions$/.test(definitionsFn) ||
+      !/^codexLinux[A-Za-z0-9_$]+ToolNames$/.test(namesFn))
+    return { matched: 0, changed: 0, reason: "native tool runtime names invalid" };
+  const root = path.join(extractedDir, "webview", "assets");
+  const pending = createWebviewAssetEdits(root);
+  const assets = listWebviewScriptAssets(extractedDir).map(name => ({ name, source: pending.read(name) }))
+    .filter(asset => asset.source.includes("Read the current app terminal output") ||
+      asset.source.includes("executeDynamicToolCallRequest:"));
+  if (!assets.length) return null;
+  let request;
+  if (api.TOOL_ACTIONS.length > 0) {
+    try { request = stageCodexRequestWebviewAsset(root, pending); }
+    catch { return { matched: 0, changed: 0, reason: "host request module not isolated" }; }
+    const shared = assets.find(asset => asset.name === request.assetName);
+    if (shared) shared.source = pending.read(shared.name);
+  }
+  const modules = assets.flatMap(asset => rspackModules(asset.source).map(module => ({ ...module, asset })));
+  const terminals = modules.filter(module => module.body.includes('"read_thread_terminal"') &&
+    module.body.includes("Read the current app terminal output"));
+  const executions = modules.filter(module => /executeDynamicToolCallRequest:\(\)=>/.test(module.body));
+  if (terminals.length !== 1 || executions.length !== 1)
+    return { matched: 0, changed: 0, reason: "native terminal or dispatcher module not unique" };
+  const terminal = terminals[0], execution = executions[0];
+  const terminalExports = findRspackTerminalExports(terminal);
+  if (!terminalExports) return { matched: 0, changed: 0, reason: "native terminal exports unavailable" };
+  const { schemaExport, nameExport } = terminalExports;
+  const importFor = module => module.params[2] ? all(module.body,
+    new RegExp(`(?<![\\w$])(${ID})=${escape(module.params[2])}\\(${JSON.stringify(terminal.id)}\\)`, "g")) : [];
+  const initialCandidates = modules.flatMap(module => importFor(module).filter(match =>
+    module.body.includes(`,${match[1]}.${schemaExport},...`)).map(match => ({ module, alias: match[1] })));
+  const execImports = importFor(execution);
+  if (initialCandidates.length !== 1 || execImports.length !== 1)
+    return { matched: 0, changed: 0, reason: "native terminal imports not unique" };
+  const { module: initial, alias: initialAlias } = initialCandidates[0], execAlias = execImports[0][1];
+  const already = [initial, execution].map(module => module.body.includes(api.PATCH_MARKER));
+  if (already.some(Boolean) && !already.every(Boolean))
+    return { matched: 0, changed: 0, reason: "partial native agent tools patch" };
+  const initialRef = `${initialAlias}.${schemaExport}`, terminalRef = `${execAlias}.${nameExport}`;
+  const eager = all(initial.body, /([A-Za-z_$][\w$]*)=new Set\(\[([^\]]{0,8000})\]\)/g)
+    .filter(match => match[2].split(",").includes(`${initialRef}.name`));
+  const allow = all(execution.body, /([A-Za-z_$][\w$]*)=new Set\(\[([^\]]{0,8000})\]\)/g)
+    .filter(match => match[2].split(",").includes(terminalRef));
+  // The dispatcher used to destructure the tool name next to the thread id.
+  // Upstream now reads the tool off the request params, so the tool binding
+  // is optional and the dispatch switch is identified by the terminal tool
+  // case it contains instead of by the variable it switches on.
+  const dispatcher = all(execution.body, /async function (?<name>[A-Za-z_$][\w$]*)\(\{scope:(?<scope>[A-Za-z_$][\w$]*),serverRequest:(?<request>[A-Za-z_$][\w$]*),hostId:(?<host>[A-Za-z_$][\w$]*),queryClient:[A-Za-z_$][\w$]*,signal:(?<signal>[A-Za-z_$][\w$]*),transport:[A-Za-z_$][\w$]*(?:,callerSource:[A-Za-z_$][\w$]*=["`][^"`]+["`])?\}(?:,\{[^{}()]{0,600}\})?\)\{let (?:[A-Za-z_$][\w$]*,)*\{id:[A-Za-z_$][\w$]*,params:(?<params>[A-Za-z_$][\w$]*)\}=\k<request>,\{threadId:(?<thread>[A-Za-z_$][\w$]*)(?:,tool:[A-Za-z_$][\w$]*)?\}=\k<params>[,;]/g);
+  const cases = all(execution.body, new RegExp(`case ${escape(terminalRef)}:\\{(?:var ${ID}(?:,${ID})*;)?let ${ID}=\\(0,${ID}\\.${ID}\\)\\((${ID})\\);(${ID})=await`, "g"));
+  if (eager.length !== 1 || allow.length !== 1 || dispatcher.length !== 1 || cases.length !== 1 ||
+      cases[0][1] !== dispatcher[0].groups.thread ||
+      !execution.body.includes(`executeDynamicToolCallRequest:()=>${dispatcher[0].groups.name}`))
+    return { matched: 0, changed: 0, reason: "native dispatcher anchors unavailable" };
+  const dispatchOpen = dispatcher[0].index + dispatcher[0][0].lastIndexOf("{let ");
+  const dispatchEnd = findMatchingBrace(execution.body, dispatchOpen);
+  // The dispatch switch is the one the terminal tool case sits directly in,
+  // so the case proves the switch instead of the switched variable.
+  const switches = all(execution.body, new RegExp(`switch\\((?<expression>${ID}(?:\\.${ID})?)\\)\\{`, "g"))
+    .filter(match => {
+      const open = match.index + match[0].length - 1, end = findMatchingBrace(execution.body, open);
+      return match.index > dispatchOpen && match.index < dispatchEnd && end > cases[0].index && end < dispatchEnd &&
+        braceDepthAt(execution.body, dispatchOpen, match.index) > 0 &&
+        braceDepthAt(execution.body, open, cases[0].index) === 1;
+    });
+  if (switches.length !== 1)
+    return { matched: 0, changed: 0, reason: "native dispatcher switch unavailable" };
+  const switchOpen = switches[0].index + switches[0][0].length - 1;
+  const claims = modules.flatMap(module => all(module.body, /tryClaimExecution\(\{callId:([A-Za-z_$][\w$]*)\.callId,hostId:([A-Za-z_$][\w$]*),threadId:([A-Za-z_$][\w$]*),turnId:\1\.turnId\}\)/g)
+    .map(match => ({ module, match })));
+  if (claims.length !== 1 || !claims[0].module.body.slice(claims[0].match.index, claims[0].match.index + 6000)
+      .includes(`${claims[0].module.params[2]}.bind(${claims[0].module.params[2]},${JSON.stringify(execution.id)})`))
+    return { matched: 0, changed: 0, reason: "native dispatcher claim unavailable" };
+  let requestExportName, requestBinding, requestLoader;
+  if (request) {
+    const loader = execution.params[2];
+    const bindings = all(execution.body, new RegExp(`(?<![\\w$])(${ID})=${escape(loader)}\\(${JSON.stringify(request.moduleId)}\\)`, "g"));
+    requestExportName = request.exportName;
+    if (bindings.length === 1) requestBinding = bindings[0][1];
+    else if (bindings.length === 0 && request.ipcAdapter) {
+      requestLoader = `${loader}.e(${request.chunkId}).then(()=>${loader}(${JSON.stringify(request.moduleId)}))`;
+    } else return { matched: 0, changed: 0, reason: "host request binding unavailable" };
+  }
+  const routes = Object.fromEntries(api.TOOL_ACTIONS.map(action => [action, api.ROUTES[action]]));
+  if (Object.values(routes).some(route => typeof route !== "string")) return { matched: 0, changed: 0, reason: "host routes unavailable" };
+  const dispatch = dispatcher[0].groups;
+  const context = `{threadId:${dispatch.thread},turnId:${dispatch.params}.turnId,hostId:${dispatch.host},callId:${dispatch.params}.callId,signal:${dispatch.signal}}`;
+  const definitions = api.toolRuntimeSource({ routes, parts: "definitions" });
+  const runtime = api.toolRuntimeSource({ routes, parts: "dispatch", requestBinding, requestExportName, requestLoader });
+  const injected = api.injectedToolCases(cases[0][2], dispatch.params, context);
+  const snippets = injected.split(/(?=case `)/).filter(Boolean);
+  const labels = [...injected.matchAll(/case `([^`]+)`:/g)].map(match => match[1]);
+  const advertised = api.toolNames ?? [...definitions.matchAll(/\{name:"(acp_[a-z_]+)",description:/g)].map(match => match[1]);
+  if (!Array.isArray(advertised) || !advertised.length || labels.length !== advertised.length ||
+      snippets.length !== labels.length || new Set(labels).size !== labels.length ||
+      labels.some(label => !advertised.includes(label) || !/^[a-z][a-z0-9_]*$/.test(label) ||
+        count(definitions, `{name:"${label}",description:`) !== 1))
+    return { matched: 0, changed: 0, reason: "native tool definitions and cases disagree" };
+  const listAnchor = `,${initialRef},...`;
+  const contributions = () => {
+    const at = initial.body.indexOf(listAnchor);
+    if (at < 0 || count(initial.body, listAnchor) !== 1) return null;
+    return /^(?:codexLinux[A-Za-z0-9_$]+ToolDefinitions\(\),\.\.\.)*/.exec(initial.body.slice(at + listAnchor.length))[0];
+  };
+  if (already.every(Boolean)) {
+    const list = contributions();
+    const complete = count(initial.body, api.PATCH_MARKER) === 1 && count(execution.body, api.PATCH_MARKER) === 1 &&
+      count(initial.body, definitions) === 1 && count(execution.body, runtime) === 1 &&
+      list !== null && count(list, `${definitionsFn}(),...`) === 1 &&
+      count(eager[0][2], `...${definitionsFn}().map(x=>x.name)`) === 1 &&
+      count(allow[0][2], `...${namesFn}()`) === 1 &&
+      snippets.every(snippet => count(execution.body, snippet) === 1 &&
+        braceDepthAt(execution.body, switchOpen, execution.body.indexOf(snippet)) === 1) &&
+      labels.every(label => count(execution.body, `case \`${label}\`:`) === 1);
+    return complete ? { matched: 2, changed: pending.commit() } :
+      { matched: 0, changed: 0, reason: "incomplete native agent tools patch" };
+  }
+  const list = contributions();
+  if (list === null || labels.some(label => count(execution.body, `case \`${label}\`:`) !== 0) ||
+      count(initial.body, `${definitionsFn}(`) || count(execution.body, `${namesFn}(`))
+    return { matched: 0, changed: 0, reason: "native tool contribution conflicts with existing code" };
+  const retained = api.appendAfterExisting === true ? list : "";
+  let initialBody = initial.body.replace(listAnchor + retained, () => listAnchor + retained + `${definitionsFn}(),...`);
+  initialBody = initialBody.replace(eager[0][0], () => `${eager[0][1]}=new Set([${eager[0][2]},...${definitionsFn}().map(x=>x.name)])`);
+  initialBody = initialBody.slice(0, -1) + ";" + definitions + "}";
+  let executionBody = execution.body.replace(allow[0][0], () => `${allow[0][1]}=new Set([${allow[0][2]},...${namesFn}()])`);
+  executionBody = executionBody.replace(`case ${terminalRef}:`, () => injected + `case ${terminalRef}:`);
+  executionBody = executionBody.slice(0, -1) + ";" + runtime + "}";
+  const grouped = new Map();
+  for (const [module, body] of [[initial, initialBody], [execution, executionBody]]) {
+    if (!grouped.has(module.asset.name)) grouped.set(module.asset.name, { ...module.asset, edits: [] });
+    grouped.get(module.asset.name).edits.push({ start: module.start, end: module.end, body });
+  }
+  const writes = [...grouped.values()];
+  for (const asset of writes) {
+    asset.next = asset.source;
+    for (const edit of asset.edits.sort((a, b) => b.start - a.start))
+      asset.next = asset.next.slice(0, edit.start) + edit.body + asset.next.slice(edit.end);
+    validateChunkSyntax(asset.next, asset.name);
+    pending.stage(asset.name, asset.source, asset.next);
+  }
+  return { matched: 2, changed: pending.commit() };
+}
+
+module.exports = { patchRspackNativeTools };

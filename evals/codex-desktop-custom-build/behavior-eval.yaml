@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/eval.schema.json
+name: codex-desktop-custom-build-behavior-eval
+description: Cold-agent custom Desktop policy, phase-boundary, fresh-task, smoke, diagnosis, and cleanup checks.
+skill: codex-desktop-custom-build
+version: "0.1"
+
+config:
+  trials_per_task: 1
+  timeout_seconds: 180
+  parallel: false
+  executor: copilot-sdk
+  model: auto
+  skill_directories:
+    - ../../.codex/skills
+
+metrics:
+  - name: custom_build_behavior
+    weight: 1
+    threshold: 1
+    description:
+      The skill must discover volatile state live, separate rapid-alpha and strict-final
+      policy, preserve phase and authority boundaries, require fresh-task exhaustive
+      final acceptance, and clean only proved generated resources.
+
+tasks:
+  - behavior-tasks/*.yaml

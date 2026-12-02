@@ -51,35 +51,8 @@ removes the section. It creates no user data and needs no cleanup.
 
 ### Gentoo
 
-Gentoo uses the existing `make bootstrap-native` / `make install-native` path
-with `PACKAGE_WITH_UPDATER=0`. This feature adds no bootstrap, Portage build,
-runtime or merge dependencies, no launcher hook, and no OpenRC/systemd service.
-Its Node.js code runs only in the regular-user builder, which already needs
-Node.js for ASAR patching; the installed view runs inside upstream Electron.
-
-The catalog is embedded in `resources/app.asar` and Portage installs that accepted
-ASAR unchanged. Gentoo has no minimal update-builder, so the deb/RPM/pacman
-snapshot hook is deliberately **not** registered for `ebuild`. It would have
-nothing to preserve and does not justify a Node.js runtime dependency.
-`make update-native` fast-forwards the source checkout and rebuilds the catalog
-from that checkout's manifests and current feature configuration before
-repackaging/reinstalling through Portage. No catalog snapshot or feature source
-needs to be persisted outside the ASAR for this manual update path. This differs
-from the updater's partial source tree described below.
-
-Validation on amd64 OpenRC includes a signed official-bundle build with this
-feature alone, plus a real Portage installation and same-version remerge in an
-isolated ROOT. The second full-source build enabled UI Tweaks and its custom-font
-subfeature; the installed ASAR remained byte-identical to the accepted build and
-the embedded catalog reflected the new selection. The empty test ROOT used
-`--nodeps`, so its expected unresolved-soname warnings are not a dependency-closure
-audit or evidence of a fresh Gentoo installation working.
-
-A temporary native Wayland launch of the rebuilt application was checked by the
-user in Settings → General: the catalog, installed states and font subfeature
-were visible. This did not replace the host package or local feature choices.
-Keyboard navigation, theme switching, a host-root upgrade, Gentoo ARM64 and
-systemd runtime acceptance are not claimed by these checks.
+Rosterloom does not support Gentoo. The inherited ebuild embeds the catalog in
+the ASAR. The feature has no Portage runtime dependency or update-builder hook.
 
 ## UI and data
 

@@ -7,7 +7,7 @@ const os = require("node:os");
 const cp = require("node:child_process");
 const { validateGentooAtom, gentooFeatureDependencies, DEPENDENCY_PHASES } = require("./gentoo-dependencies.js");
 const { gentooFeaturePlan, validateGentooFeatureSnapshot, restoreGentooFeaturePayloadPermissions, renderGentooEbuild } = require("./gentoo-feature-support.js");
-const { stageEnabledLinuxFeatureInstall, stageEnabledLinuxFeaturePackageResources } = require("./linux-features.js");
+const { registerLinuxFeatureStageOutputs, stageEnabledLinuxFeatureInstall, stageEnabledLinuxFeaturePackageResources } = require("./linux-features.js");
 
 const validAtoms = [
   "sys-apps/util-linux", ">=net-libs/nodejs-22.12.0[npm]", "dev-libs/glib:2",
@@ -117,6 +117,30 @@ test("Gentoo snapshot and package hooks reject symbolic-link escapes", t => {
     id: "fixture", defaultEnabled: false, gentoo: { supported: true }, packageHooks: [{ source: "linked/resource", formats: ["ebuild"] }],
   }));
   assert.throws(() => gentooFeaturePlan(f.options), /links/);
+});
+
+test("Gentoo snapshot requires registered stage outputs and restores their modes", t => {
+  const target = ".codex-linux/features/fixture/generated-tool";
+  const f = fixture(t, { entrypoints: { stageHook: "stage.sh" },
+    stageOutputs: [{ target, mode: "0555" }] });
+  fs.writeFileSync(path.join(f.featureDir, "stage.sh"), "#!/bin/sh\n");
+  f.stage();
+  assert.throws(() => validateGentooFeatureSnapshot(f.app, f.options), /registration is pending/);
+  const file = path.join(f.app, target);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "fixture\n", { mode: 0o555 });
+  fs.chmodSync(file, 0o555);
+  registerLinuxFeatureStageOutputs(f.app, f.options);
+  assert.doesNotThrow(() => validateGentooFeatureSnapshot(f.app, f.options));
+  fs.chmodSync(file, 0o755);
+  assert.throws(() => validateGentooFeatureSnapshot(f.app, f.options), /mode mismatch/);
+  restoreGentooFeaturePayloadPermissions(f.app, f.options);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o555);
+  const stagedPath = path.join(f.app, ".codex-linux/linux-features-staged.json");
+  const staged = JSON.parse(fs.readFileSync(stagedPath));
+  staged.stageOutputs = [];
+  fs.writeFileSync(stagedPath, JSON.stringify(staged));
+  assert.throws(() => validateGentooFeatureSnapshot(f.app, f.options), /snapshot.*match/);
 });
 
 for (const mode of ["0640", "0644", "0750", "0770"]) {

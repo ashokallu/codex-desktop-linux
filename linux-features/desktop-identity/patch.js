@@ -4,21 +4,14 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { extractedAppPatch } = require("../../scripts/patches/descriptor.js");
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
 
 // The signed official package identifies itself as the upstream ChatGPT entry.
 // Electron copies this value into CHROME_DESKTOP during startup, replacing the
 // launcher's value, and Linux notifications send it as their desktop-entry.
 const UPSTREAM_DESKTOP_NAME = "chatgpt.desktop";
-const APP_ID_PATTERN = /^[A-Za-z0-9._-]+$/u;
+const { resolveDesktopName } = require("../../scripts/patches/lib/desktop-name.js");
 const DESKTOP_NAME_FIELD = /("desktopName"\s*:\s*)"((?:[^"\\]|\\.)*)"/gu;
-
-function resolveDesktopName(env = process.env) {
-  const appId = env.CODEX_APP_ID || "codex-desktop";
-  if (!APP_ID_PATTERN.test(appId)) {
-    throw new Error("CODEX_APP_ID must contain only letters, numbers, dots, underscores, and hyphens");
-  }
-  return `${appId}.desktop`;
-}
 
 function sameExceptDesktopName(original, patched) {
   const { desktopName: _originalName, ...originalRest } = original;
@@ -70,11 +63,13 @@ function patchDesktopNameSource(source, desktopName) {
 function patchPackageDesktopName(extractedDir, env = process.env) {
   const packageJsonPath = path.join(extractedDir, "package.json");
   if (!fs.existsSync(packageJsonPath)) {
+    recordStrategy("package-desktop-name", "none");
     return { matched: 0, changed: 0, reason: "app package.json is missing" };
   }
   const desktopName = resolveDesktopName(env);
   const source = fs.readFileSync(packageJsonPath, "utf8");
   const result = patchDesktopNameSource(source, desktopName);
+  recordStrategy("package-desktop-name", result.matched !== 1 ? "none" : result.changed ? "upstream" : "already-applied");
   if (result.changed === 1) {
     fs.writeFileSync(packageJsonPath, result.source, "utf8");
   }

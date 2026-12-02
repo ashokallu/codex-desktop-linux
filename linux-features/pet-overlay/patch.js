@@ -511,7 +511,11 @@ function codexPetOverlayHyprlandPlace(window, client) {
     if (error || this.window !== window || window.isDestroyed?.()) return;
     let monitors;
     try { monitors = JSON.parse(String(output)); } catch { return; }
-    const monitor = this.codexPetOverlayHyprlandOutputForWindow(monitors, client);
+    const settings = this.codexPetOverlaySettings();
+    const saved = this.codexPetOverlayDesiredWindowBounds ?? this.layout?.windowBounds;
+    const restore = initial && !settings.lockPosition && Number.isFinite(saved?.x) && Number.isFinite(saved?.y);
+    const placementClient = restore ? { ...client, at: [saved.x, saved.y] } : client;
+    const monitor = this.codexPetOverlayHyprlandOutputForWindow(monitors, placementClient);
     const scale = Number(monitor?.scale);
     if (!Number.isFinite(scale) || scale <= 0) return;
     const changed = this.codexPetOverlayHyprlandScaleMonitor !== monitor.id ||
@@ -559,11 +563,12 @@ function codexPetOverlayHyprlandPlace(window, client) {
     const x = Number(monitor.x), y = Number(monitor.y);
     const width = Number(monitor.width), height = Number(monitor.height);
     const windowWidth = current.width, windowHeight = current.height;
-    const settings = this.codexPetOverlaySettings(), margin = settings.margin;
+    const margin = settings.margin;
     const pinLeft = settings.lockPosition && settings.gravity.endsWith("-left");
     const pinTop = settings.lockPosition && settings.gravity.startsWith("top-");
-    const targetX = Math.round(x + (pinLeft ? margin : Math.max(0, width / scale - windowWidth - margin)));
-    const targetY = Math.round(y + (pinTop ? margin : Math.max(0, height / scale - windowHeight - margin)));
+    const restored = restore ? this.codexPetOverlayHyprlandReleasedBounds(monitor, placementClient) : null;
+    const targetX = restored?.x ?? Math.round(x + (pinLeft ? margin : Math.max(0, width / scale - windowWidth - margin)));
+    const targetY = restored?.y ?? Math.round(y + (pinTop ? margin : Math.max(0, height / scale - windowHeight - margin)));
     const selector = `address:${client.address}`;
     this.codexPetOverlayHyprlandSurface = {
       window, address: client.address, x: targetX, y: targetY,
@@ -1159,7 +1164,7 @@ function patchCompositorDragLifecycle(source) {
     patched = replaceMethodText(
       patched,
       moveMethod,
-      moveMethod.text.replace(nativeDragBoundary, replacement),
+      moveMethod.text.replace(nativeDragBoundary, () => replacement),
     );
   }
 
@@ -1217,13 +1222,13 @@ function patchCompositorDragLifecycle(source) {
   const gated = endMethod.text.slice(0, start) +
     `if(this.codexPetOverlayDeferKWinEnd(${caller},()=>this.endDrag(${caller},${eventArg},${third},${fourth})))return;` + endMethod.text.slice(start);
   const added = gated.length - endMethod.text.length;
-  const prefix = gated.slice(0, completionStart + added).replace(nativeState,
+  const prefix = gated.slice(0, completionStart + added).replace(nativeState, () =>
     nativeState.replace(`${nativeActive}?${stateFunction}(${stateWindow}):null`,
-      `${nativeActive}?this.codexPetOverlayKWinFinish(${stateWindow},${altArg})??${stateFunction}(${stateWindow}):null`) +
+      () => `${nativeActive}?this.codexPetOverlayKWinFinish(${stateWindow},${altArg})??${stateFunction}(${stateWindow}):null`) +
       `if(${stateVar}?.codexPetOverlayCancelled||${stateVar}?.codexPetOverlayNoMovement)return;`);
   const niriCompletion = completionNeedle.replace(
     "if(this.suppressNextRendererThrow=",
-    `${nativeBoundsVar}=this.codexPetOverlayDesiredWindowBounds??this.codexPetOverlayWindowBounds(${windowVar})??${nativeBoundsVar};if(this.suppressNextRendererThrow=`,
+    () => `${nativeBoundsVar}=this.codexPetOverlayDesiredWindowBounds??this.codexPetOverlayWindowBounds(${windowVar})??${nativeBoundsVar};if(this.suppressNextRendererThrow=`,
   );
   return replaceMethodText(
     patched,
@@ -1249,7 +1254,7 @@ function patchKWinGeometry(source) {
     if (name === "rememberMovedWindow") {
       const boundary = `?this.rememberMovedWindow(${windowArg}):(this.hasDeferredLayout&&`;
       if (text.split(boundary).length !== 2) return source;
-      text = text.replace(boundary, `?this.rememberMovedWindow(${windowArg}):this.codexPetOverlayKWinRefresh(${windowArg})&&(this.hasDeferredLayout&&`);
+      text = text.replace(boundary, () => `?this.rememberMovedWindow(${windowArg}):this.codexPetOverlayKWinRefresh(${windowArg})&&(this.hasDeferredLayout&&`);
     }
     patched = replaceMethodText(patched, method, text);
   }
@@ -1273,7 +1278,7 @@ function patchKWinCoordinateConsumers(source) {
     const [read] = reads ?? [];
     let text = read == null
       ? method.text
-      : method.text.replace(read[0], `(this.codexPetOverlayKWinGeometry(${read[1]})??${read[0]})`);
+      : method.text.replace(read[0], () => `(this.codexPetOverlayKWinGeometry(${read[1]})??${read[0]})`);
     if (name === "updateCssPetControlsProximityTracking") {
       text = method.match[0] + "if(this.codexPetOverlayIsNativeKWin()&&this.codexPetOverlayKWinProximity()){if(this.stopPetControlsProximity!=null){this.stopPetControlsProximity();this.stopPetControlsProximity=null}return;}" + text.slice(method.match[0].length);
     }
@@ -1309,7 +1314,7 @@ function patchKWinDragCleanup(source) {
     console.warn("WARN: Could not identify avatar overlay native drag cleanup - skipping KWin drag cleanup");
     return source;
   }
-  return replaceMethodText(source, method, method.text.replace(needle,
+  return replaceMethodText(source, method, method.text.replace(needle, () =>
     `${needle}this.codexPetOverlayKWinKeyboardRequest=null;this.codexPetOverlayKWinPresentation?.cancel();this.codexPetOverlayKWinPointer?.cancel();this.codexPetOverlayKWinActivation?.cancel();this.codexPetOverlayKWinEpoch=(this.codexPetOverlayKWinEpoch??0)+1;this.codexPetOverlayEndKWinDrag(this.window);this.codexPetOverlayKWinPosition=null;this.codexPetOverlayKWinPendingBounds=null;`));
 }
 
@@ -1367,10 +1372,14 @@ function patchNativeDrawBounds(source) {
   const directReturn = method.text.startsWith(`${method.match[0]}return `);
   if (!display || !anchor || !draw || (!result && !directReturn)) return source;
   const options = call.options.replace(constraint[0], NATIVE_DRAW_CONSTRAINT)
-    .replace(draw[0], `nativeDrawWindowBounds:${PET_LAYOUT_RECEIVER}.codexPetOverlayIsNativeKWin()?${PET_LAYOUT_RECEIVER}.codexPetOverlayKWinDrawBounds(${display},${anchor}):${PET_LAYOUT_RECEIVER}.codexPetOverlayIsNativeHyprland()?${PET_LAYOUT_RECEIVER}.codexPetOverlayHyprlandDrawBounds(${display},${anchor}):${draw[1]},displayBounds:`);
+    .replace(draw[0], () => `nativeDrawWindowBounds:${PET_LAYOUT_RECEIVER}.codexPetOverlayIsNativeKWin()?${PET_LAYOUT_RECEIVER}.codexPetOverlayKWinDrawBounds(${display},${anchor}):${PET_LAYOUT_RECEIVER}.codexPetOverlayIsNativeHyprland()?${PET_LAYOUT_RECEIVER}.codexPetOverlayHyprlandDrawBounds(${display},${anchor}):${draw[1]},displayBounds:`);
+  const trailing = method.text.slice(call.end);
+  const adjustedTrailing = result ? trailing.replace(new RegExp(`return ${escapeRendererRegExp(result)}\\}$`),
+    () => `return this.codexPetOverlayKWinLayout(${display},${result})}`) : trailing;
+  if (result && adjustedTrailing === trailing) return source;
   let text = method.text.slice(0, call.start) +
     `(codexPetOverlayLayout=>codexPetOverlayLayout(${PET_LAYOUT_RECEIVER}.codexPetOverlayKWinLayoutOptions(${options},codexPetOverlayLayout)))(${call.fn})` +
-    method.text.slice(call.end).replace(new RegExp(`return ${result}\\}$`), `return this.codexPetOverlayKWinLayout(${display},${result})}`);
+    adjustedTrailing;
   if (!result) {
     const prefix = `${method.match[0]}return `;
     text = `${prefix}this.codexPetOverlayKWinLayout(${display},${text.slice(prefix.length, -1)})}`;
@@ -1401,7 +1410,7 @@ function patchHiddenQuickChatFocus(source) {
   }
   return replaceMethodText(source, method, method.text.replace(
     "wasHidden:!0",
-    `wasHidden:!0,codexPetOverlayHiddenFocus:${WAYLAND_WINDOW}&&!${windowName}.isVisible()`,
+    () => `wasHidden:!0,codexPetOverlayHiddenFocus:${WAYLAND_WINDOW}&&!${windowName}.isVisible()`,
   ));
 }
 
@@ -1427,10 +1436,10 @@ function patchKWinKeyboardFocus(source) {
   let text = method.text.slice(0, disabledStart) + "(this.codexPetOverlayKWinActivation?.cancel()," +
     method.text.slice(disabledStart, -1) + ")}";
   text = text
-    .replace(onDemand, `${onDemand}&&!this.codexPetOverlayIsNativeKWin()`)
+    .replace(onDemand, () => `${onDemand}&&!this.codexPetOverlayIsNativeKWin()`)
     .replace(/this\.handleQuickChatKeyboardInteraction\(!1,([^;()]+)\)\)\)\}$/,
       "this.handleQuickChatKeyboardInteraction(!1,$1&&!this.codexPetOverlayIsNativeKWin())))}")
-    .replace(focus, `${focus},this.codexPetOverlayActivateKWin(${window}).catch(error=>{this.logger().warning?.(\`Could not activate Mini through KWin\`,{safe:{},sensitive:{error}})})`);
+    .replace(focus, () => `${focus},this.codexPetOverlayActivateKWin(${window}).catch(error=>{this.logger().warning?.(\`Could not activate Mini through KWin\`,{safe:{},sensitive:{error}})})`);
   return replaceMethodText(source, method, text.slice(0, prefix) +
     `return this.codexPetOverlayKWinKeyboard(${window},${enabled},()=>{` + text.slice(prefix, -1) + "})}");
 }
@@ -1451,11 +1460,11 @@ function patchKWinGestureService(source) {
     "let $1={...$2(this.layout),codexPetOverlayNativeDrag:this.codexPetOverlayIsNativeKWin()&&!this.codexPetOverlayShouldLockPosition()},");
   let patched = replaceMethodText(source, method, text);
   const { manager, origin } = apis[0].groups;
-  patched = patched.replace(apis[0][0], apis[0][0] +
+  patched = patched.replace(apis[0][0], () => apis[0][0] +
     `codexPetOverlayCompleteDrag(e,t,n=null){return this.${manager}.codexPetOverlayCompleteRendererDrag(this.${origin}.id,e,t,n)}`);
   const call = calls[0];
-  return patched.replace(route, route.replace(call[0],
-    `${call.groups.event}.codexPetOverlayGestureId=${call.groups.message}.codexPetOverlayGestureId;${call[0]}`));
+  return patched.replace(route, () => route.replace(call[0],
+    () => `${call.groups.event}.codexPetOverlayGestureId=${call.groups.message}.codexPetOverlayGestureId;${call[0]}`));
 }
 
 function patchApplyLayout(source) {
@@ -1480,7 +1489,7 @@ function patchApplyLayout(source) {
   if (currentLayoutMatch != null) {
     const [needle, layoutVar, displayArg] = currentLayoutMatch;
     const replacement = `let ${layoutVar}=this.codexPetOverlayLayoutForDisplay(${displayArg},this.getLayoutForDisplay(${displayArg}),${windowArg});`;
-    return replaceMethodText(source, method, method.text.replace(needle, replacement));
+    return replaceMethodText(source, method, method.text.replace(needle, () => replacement));
   }
 
   console.warn("WARN: Could not identify avatar overlay layout variable - skipping pet overlay layout patch");
@@ -1506,7 +1515,7 @@ function patchShowWindow(source) {
     return source;
   }
   const replacement = `process.platform===\`linux\`?this.codexPetOverlaySyncWindow(${windowArg},!0):${windowArg}.moveTop(),${windowArg}.showInactive(),`;
-  let text = method.text.replace(needle, replacement);
+  let text = method.text.replace(needle, () => replacement);
   const onDemand = '"on-demand"!==this.visibilityMode||null!=this.nativeAppearanceBridge||(';
   if (text.split(onDemand).length !== 2) {
     console.warn("WARN: Could not identify avatar overlay showWindow on-demand focus - skipping pet overlay window sync");
@@ -1823,7 +1832,7 @@ function applyPetOverlayRendererPatch(source) {
   if (actions.length !== 1) throw new Error("Pet overlay Quick Chat focus action was not found uniquely");
   const action = actions[0], needle = `{requestId:${action.id},layoutRevision:null}`;
   if (action.body.split(needle).length !== 2) throw new Error("Pet overlay Quick Chat preparation was not found uniquely");
-  let patched = source.slice(0, action.start) + action.body.replace(needle,
+  let patched = source.slice(0, action.start) + action.body.replace(needle, () =>
     `{requestId:${action.id},layoutRevision:null,codexPetOverlayHiddenFocus:${action.action}.codexPetOverlayHiddenFocus===!0}`) + source.slice(action.end + 1);
   const pattern = new RegExp(
     `let\\{requestId:(?<request>${ident}),layoutRevision:(?<revision>${ident})\\}=(?<preparation>${ident}),(?<timer>${ident})=window\\.requestAnimationFrame\\(\\(\\)=>\\{\\k<timer>=window\\.requestAnimationFrame\\(\\(\\)=>\\{(?<complete>[\\s\\S]{0,500}?\\.completeQuickChatFocus\\([\\s\\S]{0,500}?\\.catch\\(${ident}\\))\\}\\)\\}\\);return\\(\\)=>\\{window\\.cancelAnimationFrame\\(\\k<timer>\\)\\}`,
@@ -1856,7 +1865,10 @@ const descriptors = [
   {
     id: DESCRIPTOR_ID,
     phase: "main-bundle",
-    order: 20_500,
+    // The Thorium chrome plugin owns the same order slot and both write the
+    // main bundle, so the slot has to be split. This stays ahead of that
+    // descriptor, which is where the shared order put it.
+    order: 20_499,
     ciPolicy: "optional",
     apply: applyPetOverlayPatch,
   },

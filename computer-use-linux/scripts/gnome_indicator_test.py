@@ -43,7 +43,7 @@ def stop(proc):
         proc.wait(timeout=5)
 
 
-def rpc(proc, ident, method, params):
+def rpc(proc, ident, method, params, *, allow_error=False):
     proc.stdin.write(json.dumps(dict(jsonrpc='2.0', id=ident, method=method, params=params))+'\n')
     proc.stdin.flush()
     deadline = time.monotonic()+10
@@ -54,6 +54,8 @@ def rpc(proc, ident, method, params):
                 raise RuntimeError('MCP exited')
             response = json.loads(line)
             if response.get('id') == ident:
+                if allow_error and 'error' in response:
+                    return response['error']
                 assert 'error' not in response, response
                 return response['result']
     raise TimeoutError(method)
@@ -252,20 +254,16 @@ def run_private(directory):
             self.wait_for(lambda: self.visible)
             self.assertEqual(self.count('show'), 1, self.events)
 
-        def test_delayed_hide_allows_post_action_screenshot_and_settling(self):
+        def test_unleased_action_is_refused_before_input_or_capture(self):
             self.delay_ms = 150
             with self.mcp() as proc:
                 result = rpc(proc, 2, 'tools/call', dict(name='press_key',
                     arguments=dict(key='Escape', screenshot_after=True)))
             output = result['structuredContent']
-            self.assertTrue(output['ok'], output)
-            self.assertFalse(output.get('screenshot_error'), output)
-            self.assertTrue(any(item['type'] == 'image' for item in result['content']), result)
-            self.assertEqual(self.count('hide'), 1, self.events)
-            self.assertEqual(len(self.input_log.read_text().splitlines()), 1)
-            captured, = map(float, self.capture_log.read_text().splitlines())
-            hidden = next(at for event, at in self.events if event == 'reply')
-            self.assertGreaterEqual(captured-hidden, .120)
+            self.assertFalse(output['ok'], output)
+            self.assertIn('UI lease', output['message'])
+            self.assertFalse(self.input_log.exists())
+            self.assertFalse(self.capture_log.exists())
 
         def test_delayed_hide_allows_an_empty_indicator_screenshot(self):
             self.visible = False
@@ -277,16 +275,15 @@ def run_private(directory):
             self.assertTrue(any(item['type'] == 'image' for item in result['content']), result)
             self.assertEqual(self.count('hide'), 1, self.events)
 
-        def test_unresponsive_renderer_fails_screenshot_without_replaying_action(self):
+        def test_unresponsive_renderer_fails_screenshot_without_input(self):
             self.delay_ms = None
             with self.mcp() as proc:
-                result = rpc(proc, 2, 'tools/call', dict(name='press_key',
-                    arguments=dict(key='Escape', screenshot_after=True)))
-            output = result['structuredContent']
-            self.assertTrue(output['ok'], output)
-            self.assertIn('did not acknowledge hiding', output['screenshot_error'])
+                result = rpc(proc, 2, 'tools/call', dict(name='screenshot', arguments={}), allow_error=True)
+            self.assertTrue(result.get('isError'), result)
+            self.assertTrue(any('did not acknowledge hiding' in item.get('text', '')
+                                for item in result.get('content', [])), result)
             self.assertFalse(self.capture_log.exists())
-            self.assertEqual(len(self.input_log.read_text().splitlines()), 1)
+            self.assertFalse(self.input_log.exists())
             with open(self.path.with_suffix('.capture'), 'a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 

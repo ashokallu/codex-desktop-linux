@@ -301,6 +301,8 @@ window-rule {
 
 The runtime IPC path still applies after launch, so manual unlocked placement
 and locked gravity can continue to sync through the same opt-in feature.
+On Linux, the transparent pet window disables the upstream window shadow on
+all compositors.
 
 ## Testing
 

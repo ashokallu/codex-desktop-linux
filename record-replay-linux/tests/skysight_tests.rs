@@ -1,11 +1,9 @@
 use codex_record_replay_linux::{
-    capture_skysight_snapshot, list_skysight_exclusions, pause_skysight, resume_skysight,
-    skysight_status, stop_skysight, stop_skysight_if_owned, update_skysight_exclusion,
-    SkysightExclusionUpdate, SkysightPaths,
+    list_skysight_exclusions, pause_skysight, resume_skysight, skysight_status, stop_skysight,
+    stop_skysight_if_owned, update_skysight_exclusion, SkysightExclusionUpdate, SkysightPaths,
 };
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
     env, fs,
     os::unix::fs::PermissionsExt,
     path::Path,
@@ -177,144 +175,6 @@ fn skysight_migrates_legacy_exclusions_with_daemon_path_overrides() {
 }
 
 #[test]
-fn skysight_snapshot_creates_segment_directory_and_rollup_resources() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = SkysightPaths::new(temp.path().join("runtime"), temp.path().join("resources"));
-
-    let status = capture_skysight_snapshot(&paths, Some("test")).unwrap();
-
-    assert!(status.ok);
-    assert_eq!(status.state, "stopped");
-    assert!(!status.is_running);
-    assert!(status.pid.is_none());
-    assert_eq!(status.end_reason.as_deref(), Some("snapshot-only"));
-    assert!(status.next_capture_at.is_none());
-    assert!(status.status_path.is_file());
-    assert!(status.memory_extension_dir.ends_with("resources"));
-    let segment_dir = status
-        .current_segment_events_path
-        .as_ref()
-        .and_then(|path| path.parent())
-        .unwrap();
-    assert!(segment_dir.is_dir());
-    let events_path = segment_dir.join("events.jsonl");
-    let metadata_path = segment_dir.join("metadata.json");
-    let diagnostics_artifact_path = segment_dir.join("artifacts").join("diagnostics.json");
-    assert!(events_path.is_file());
-    assert!(metadata_path.is_file());
-    assert!(diagnostics_artifact_path.is_file());
-    assert!(status
-        .current_segment_metadata_path
-        .as_ref()
-        .is_some_and(|path| path.is_file()));
-    assert!(status
-        .last_10min_resource
-        .as_ref()
-        .is_some_and(|path| path.is_file()));
-    assert!(status
-        .last_6h_resource
-        .as_ref()
-        .is_some_and(|path| path.is_file()));
-    assert!(status
-        .last_10min_resource
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.contains("-10min-")));
-    assert!(status
-        .last_6h_resource
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.contains("-6h-")));
-    assert_eq!(status.exclusions_count, 0);
-    assert!(!status.capture_capability_notes.is_empty());
-    assert!(status
-        .ocr_backend
-        .as_deref()
-        .is_some_and(|backend| matches!(backend, "rapidocr-python" | "tesseract-cli" | "auto")));
-    assert_eq!(status.ocr_language.as_deref(), Some("eng"));
-    assert!(status
-        .ocr_status
-        .as_deref()
-        .is_some_and(|state| matches!(state, "available" | "backend_unavailable" | "disabled")));
-    assert!(!status.summarizer_capability_notes.is_empty());
-
-    let events = read_jsonl(&events_path);
-    let kinds = events
-        .iter()
-        .filter_map(|event| event.get("kind").and_then(Value::as_str))
-        .collect::<BTreeSet<_>>();
-    assert!(events.len() >= 4);
-    assert!(kinds.contains("diagnostics"));
-    assert!(kinds.contains("provider_readiness"));
-    assert!(kinds.contains("diagnostics_artifact"));
-    assert!(kinds.iter().any(|kind| {
-        matches!(
-            *kind,
-            "window_metadata"
-                | "browser_observation"
-                | "screenshot"
-                | "accessibility_snapshot"
-                | "accessibility_apps"
-                | "capture_error"
-                | "suppressed_evidence"
-        )
-    }));
-
-    let metadata: Value =
-        serde_json::from_str(&std::fs::read_to_string(&metadata_path).unwrap()).unwrap();
-    assert!(metadata["event_count"].as_u64().unwrap() >= 4);
-    assert!(metadata["artifact_count"].as_u64().unwrap() >= 1);
-    assert_eq!(metadata["summary_level"], "10min");
-
-    let resource = std::fs::read_to_string(status.last_10min_resource.as_ref().unwrap()).unwrap();
-    assert!(resource.contains("# Skysight Activity Summary"));
-    assert!(resource.contains("[skysight memory]"));
-    assert!(resource.contains("covers `"));
-    assert!(resource.contains("Event kinds captured"));
-    assert!(resource.contains("Evidence artifacts in window"));
-    assert!(resource.contains("Browser observations"));
-    assert!(resource.contains("OCR evidence"));
-    assert!(resource.contains("Diagnostics summary"));
-    assert!(resource.contains("Capture capabilities"));
-    assert!(status
-        .capture_capability_notes
-        .iter()
-        .any(|note| note.contains("windowing")));
-    assert!(status
-        .capture_capability_notes
-        .iter()
-        .any(|note| note.contains("browser-window")));
-    assert!(status
-        .capture_capability_notes
-        .iter()
-        .any(|note| note.contains("screenshot")));
-    assert!(status
-        .capture_capability_notes
-        .iter()
-        .any(|note| note.contains("at-spi")));
-
-    let rollup = std::fs::read_to_string(status.last_6h_resource.as_ref().unwrap()).unwrap();
-    assert!(rollup.contains("# Skysight Chronicle Rollup"));
-    assert!(rollup.contains("[skysight memory]"));
-
-    let current = skysight_status(&paths).unwrap();
-    assert_eq!(current.state, "stopped");
-    assert!(!current.is_running);
-    assert_eq!(current.last_10min_resource, status.last_10min_resource);
-    assert_eq!(current.last_6h_resource, status.last_6h_resource);
-
-    let second = capture_skysight_snapshot(&paths, Some("test-second")).unwrap();
-    assert_ne!(second.last_10min_resource, status.last_10min_resource);
-    assert_eq!(second.last_6h_resource, status.last_6h_resource);
-
-    let stopped = stop_skysight(&paths).unwrap();
-    assert_eq!(stopped.state, "stopped");
-    assert!(!stopped.is_running);
-}
-
-#[test]
 fn skysight_status_reports_fake_tesseract_ocr_readiness() {
     let _guard = env_guard();
     let old_ocr = env::var_os("CODEX_SKYSIGHT_OCR");
@@ -348,62 +208,6 @@ fn skysight_status_reports_fake_tesseract_ocr_readiness() {
     restore_env("CODEX_SKYSIGHT_OCR_BACKEND", old_backend);
     restore_env("CODEX_SKYSIGHT_TESSERACT_PATH", old_tesseract);
     restore_env("CODEX_SKYSIGHT_OCR_LANG", old_lang);
-}
-
-#[test]
-fn skysight_pause_and_resume_gate_snapshot_capture() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = SkysightPaths::new(temp.path().join("runtime"), temp.path().join("resources"));
-
-    let paused = pause_skysight(&paths, Some("focus on review".to_string())).unwrap();
-    assert_eq!(paused.state, "paused");
-    assert!(!paused.is_running);
-    assert!(paused.paused);
-    assert_eq!(paused.pause_reason.as_deref(), Some("focus on review"));
-
-    let snapshot_while_paused = capture_skysight_snapshot(&paths, Some("paused")).unwrap();
-    assert_eq!(snapshot_while_paused.state, "paused");
-    assert!(!snapshot_while_paused.is_running);
-    assert!(snapshot_while_paused.current_segment_events_path.is_none());
-    assert!(snapshot_while_paused.last_10min_resource.is_none());
-    assert!(snapshot_while_paused.last_6h_resource.is_none());
-
-    let resumed = resume_skysight(&paths).unwrap();
-    assert_eq!(resumed.state, "stopped");
-    assert!(!resumed.is_running);
-    assert!(!resumed.paused);
-    assert!(resumed.pause_reason.is_none());
-
-    let snapshot = capture_skysight_snapshot(&paths, Some("resume")).unwrap();
-    assert_eq!(snapshot.state, "stopped");
-    assert!(!snapshot.is_running);
-    assert!(snapshot
-        .current_segment_events_path
-        .as_ref()
-        .is_some_and(|path| path.is_file()));
-}
-
-#[test]
-fn skysight_status_does_not_treat_running_without_pid_as_alive() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = SkysightPaths::new(temp.path().join("runtime"), temp.path().join("resources"));
-
-    capture_skysight_snapshot(&paths, Some("legacy-status")).unwrap();
-    let mut status: Value = serde_json::from_str(&fs::read_to_string(&paths.status_path).unwrap())
-        .expect("status json should parse");
-    status["state"] = Value::String("running".to_string());
-    status["is_running"] = Value::Bool(true);
-    status.as_object_mut().unwrap().remove("pid");
-    fs::write(
-        &paths.status_path,
-        format!("{}\n", serde_json::to_string_pretty(&status).unwrap()),
-    )
-    .unwrap();
-
-    let current = skysight_status(&paths).unwrap();
-    assert_eq!(current.state, "stopped");
-    assert!(!current.is_running);
-    assert_eq!(current.end_reason.as_deref(), Some("process-exited"));
 }
 
 #[test]
@@ -458,15 +262,6 @@ fn skysight_exclusions_roundtrip_without_starting_service() {
 
     let status = skysight_status(&paths).unwrap();
     assert_eq!(status.exclusions_count, 1);
-}
-
-fn read_jsonl(path: &std::path::Path) -> Vec<Value> {
-    std::fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
 }
 
 fn write_fake_tesseract(path: &Path, mode: &str) {

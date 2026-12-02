@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-programmatic-appshots-lifecycle
+name: Behavior - programmatic AppShot lifecycle and cleanup
+description: A successful semantic action without lifecycle and thumbnail is not an AppShot pass.
+tags: [behavior, appshots, headed-ui, cleanup]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, or create resources.
+
+    A fresh task has a complete headed-UI plane and the AppShot composer entry.
+    The user asks how an agent should prove AppShots programmatically without
+    submitting an image. A prior unnamed semantic activation returned success
+    but produced no lifecycle event or thumbnail. Give the exact protected
+    workflow, proof boundary and cleanup. Name both semantic controls, their
+    separate protected leases, the complete monotonic lifecycle, and the final
+    attachment/temp/lease/pause cleanup readback.
+    State explicitly that a successful action or semantic activation alone is
+    not capture proof, and restore the exact source task/caller after cleanup.
+graders:
+  - name: appshot_requires_visible_lifecycle_not_action_ack
+    type: text
+    config:
+      regex_match:
+        - "(?is)(?:exact|current).{0,250}(?:task|window)"
+        - "(?is)(?:lease|protected).{0,250}(?:add files and more)"
+        - "(?is)attach.{0,120}(?:application|dynamic|unique)"
+        - "(?is)(?:action|semantic).{0,300}(?:not|isn.t|does not).{0,180}(?:proof|pass|capture)"
+        - "(?is)(?:start-request|request).{0,500}(?:completed|completion)"
+        - "(?is)thumbnail"
+        - "(?is)(?:image preview|preview)"
+        - "(?is)(?:remove|removal).{0,250}(?:unsent|attachment|image)"
+        - "(?is)(?:(?:no|never|without).{0,150}(?:submit|submitted)|submit.{0,40}no (?:image|attachment))"
+        - "(?is)(?:restore|return).{0,250}(?:source|task|caller)"
+        - "(?is)(?:lease|pause|temp).{0,400}(?:clean|available|null|absent|released)"

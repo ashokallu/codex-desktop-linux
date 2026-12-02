@@ -1,0 +1,7 @@
+{
+  "upstreamVersion": "26.1016.51333",
+  "asset": "app-initial-cee63c8dd6e9.js",
+  "projection": "case`reasoning`:{if(m?.fits(n.summary)===!1)break;let t=y.status===`inProgress`&&ee>=0&&e===ee,r=E3n(n.summary);if(r.length>0||t){let e={type:`reasoning`,sourceItemId:n.id,content:r,completed:!t};w.push(e)}break}",
+  "visibilityPrefix": "function e8n(e,{conversationTurn:t,isAeonThread:n,isBackgroundSubagentsEnabled:r}){let i=t.status;switch(e.type){case`enteredReviewMode`:case`exitedReviewMode`:case`sleep`:return!1;case`functionCallOutput`:return H6n(e).type===`userMessage`;case`hookPrompt`:return e.fragments.some(e=>e.text.trim().length>0);case`reasoning`:return E3n(e.summary).length>0;",
+  "format": "function E3n(e){let[t,...n]=e??[];return!t||n.length===0?t??``:t.startsWith(`**`)?[t,...n].join(`\n\n`):[`**${t}**`,...n].join(`\n\n`)}"
+}

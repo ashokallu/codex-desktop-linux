@@ -5,7 +5,7 @@ ChatGPT Community instead of the official ChatGPT entry.
 
 The signed official `app.asar` sets `desktopName` to `chatgpt.desktop` in its
 `package.json`. During startup Electron copies that value into
-`CHROME_DESKTOP`, replacing the `codex-desktop.desktop` value set by the
+`CHROME_DESKTOP`, replacing the `rosterloom.desktop` value set by the
 launcher and desktop entry. Everything that reads the desktop name afterwards
 then points at the official `chatgpt` entry, including:
 
@@ -23,7 +23,7 @@ When ChatGPT Community is installed without the official package, there is no
 are installed, Community notifications are attributed to the official app.
 
 The feature rewrites only that `desktopName` value to `<CODEX_APP_ID>.desktop`
-(`codex-desktop.desktop` by default), matching the installed Community desktop
+(`rosterloom.desktop` by default), matching the installed Community desktop
 entry. The rest of `package.json` keeps its exact bytes. Window classes are not
 affected: the launcher already passes `--class=<CODEX_APP_ID>`.
 
@@ -58,7 +58,7 @@ changing the selection.
 
 To check the result, send a test notification from the app and inspect it with
 `dbus-monitor "interface='org.freedesktop.Notifications'"`: the
-`desktop-entry` hint should be `codex-desktop`.
+`desktop-entry` hint should be `rosterloom`.
 
 ## Validate
 

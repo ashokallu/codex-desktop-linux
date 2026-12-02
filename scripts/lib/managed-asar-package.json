@@ -1,0 +1,11 @@
+{
+  "name": "codex-desktop-managed-asar",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@electron/asar": "4.3.4"
+  }
+}

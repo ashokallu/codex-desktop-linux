@@ -1,0 +1,4 @@
+interface:
+  display_name: "Desktop Task Coordination"
+  short_description: "Plan across tasks, terminals, tools, and desktop UI"
+  default_prompt: "Use $desktop-task-coordination to discover live capabilities and design the strongest safe plan for completing this task."

@@ -1,0 +1,65 @@
+{
+  "id": "desktop-custom-providers",
+  "title": "Desktop Custom Providers",
+  "description": "Choose OpenAI or custom models in the native Desktop picker; route each model to its configured provider while retaining the normal CLI's OpenAI login and configuration defaults.",
+  "defaultEnabled": false,
+  "conflicts": ["community-profile-isolation", "shared-app-server-socket"],
+  "entrypoints": {
+    "patchDescriptors": "./patch.js",
+    "stageHook": "./stage.sh"
+  },
+  "runtimeHooks": {
+    "launcher": {
+      "source": "launcher-hook.sh",
+      "name": "desktop-custom-providers.sh",
+      "mode": "0755"
+    }
+  },
+  "resources": [
+    {
+      "source": "runtime.js",
+      "target": ".codex-linux/features/desktop-custom-providers/runtime.js",
+      "mode": "0644"
+    },
+    {
+      "source": "main-runtime.cjs",
+      "target": ".codex-linux/features/desktop-custom-providers/main-runtime.cjs",
+      "mode": "0644"
+    },
+    {
+      "source": "apps-control.js",
+      "target": ".codex-linux/features/desktop-custom-providers/apps-control.js",
+      "mode": "0644"
+    },
+    {
+      "source": "refresh-model-catalog.mjs",
+      "target": ".codex-linux/features/desktop-custom-providers/refresh-model-catalog.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "session-cache.mjs",
+      "target": ".codex-linux/features/desktop-custom-providers/session-cache.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "session-cache-profiles.js",
+      "target": ".codex-linux/features/desktop-custom-providers/session-cache-profiles.js",
+      "mode": "0644"
+    },
+    {
+      "source": "provider-broker.mjs",
+      "target": ".codex-linux/features/desktop-custom-providers/provider-broker.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "desktop-cli-launch.mjs",
+      "target": ".codex-linux/features/desktop-custom-providers/desktop-cli-launch.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "codex-desktop-provider.sh",
+      "target": ".codex-linux/features/desktop-custom-providers/codex-desktop-provider.sh",
+      "mode": "0755"
+    }
+  ]
+}

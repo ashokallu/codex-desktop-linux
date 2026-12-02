@@ -1,0 +1,227 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const vm = require("node:vm");
+const { applyRoutingPatch, applyReasoningPatch, descriptors } = require("./patch.js");
+const { createDesktopProviderRuntime } = require("./runtime.js");
+const { createDesktopAppsControl } = require("./apps-control.js");
+const { SESSION_CACHE_PROVIDERS } = require("./session-cache-profiles.js");
+const example = require("./desktop-model-providers.example.json");
+
+const source = 'export const __rspack_esm_id=1;export const __webpack_modules__={' +
+  'A(e,t,n){class Client{constructor(host){this.hostId=host;this.dispatchMessage={}}getHostId(){return this.hostId}' +
+  'async sendRequest(e,t,n){if(null==this.dispatchMessage)throw Error("AppServerRequestClient is missing a message dispatcher");return"config/read"===e?this.sendConfigReadRequest(t,n):this.enqueueRequest(e,t,n)}' +
+  'sendAppServerExtensionRequest(...[e,t,n]){if(null==this.dispatchMessage)throw Error("AppServerRequestClient is missing a message dispatcher");if("thread/start"===e){let r={...t.request,daybreakProgramPropagationEnrolled:t.daybreakProgramPropagationEnrolled};return this.enqueueRequest(e,r,n)}return this.enqueueRequest(e,t,n)}' +
+  'async sendConfigReadRequest(){return {config:{},origins:{}}}enqueueRequest(e,t){return {method:e,params:t}}}n.d(t,{Client:()=>Client})},' +
+  'B(e,t,n){var iH=n("prefs");class Prewarm{constructor(host){this.params={requestClient:{hostId:host},prewarmedThreadManager:{hasPrewarmedThread:()=>!1}}}getRequestedThreadHistoryMode(){return "default"}' +
+  'prewarmConversation(e,t){let n=this.getRequestedThreadHistoryMode("default");if(this.params.prewarmedThreadManager.hasPrewarmedThread(e.cwd,e.workspaceRoots,e.serviceName,n))return t[Symbol.dispose]?.(),Promise.resolve(null);return Promise.resolve("upstream")}}' +
+  'function preferences(e){let i=null;function noop(){}return {async writeServiceTier(t,a){let s=i,o=(async()=>(await s?.catch(()=>void 0),noop(),e.sendRequest("config/batchWrite",{edits:[{keyPath:null==a?"service_tier":`profiles.${a}.service_tier`,value:t??"default",mergeStrategy:"upsert"}],filePath:null,expectedVersion:null,reloadUserConfig:!0})))();i=o;try{return await o}finally{i===o&&(i=null,noop())}},writeModel:(t,n,r)=>e.sendRequest("config/batchWrite",(0,iH.pd)(t,n,r))}}n.d(t,{Prewarm:()=>Prewarm,preferences:()=>preferences})},' +
+  'C(e,t,n){var A=n("apps"),S=n("wrapper");async function home(e){if(A.appServices?.executionPaths!=null)return(0,S.P)(A.appServices.executionPaths.readCodexHome(e));throw Error("Execution paths are unavailable")}n.d(t,{home:()=>home})}};';
+
+test("rspack routing preserves local and remote request and preference behavior", async () => {
+  const patched = applyRoutingPatch(source);
+  assert.notEqual(patched, source);
+  assert.equal(applyRoutingPatch(patched), patched);
+  const descriptor = descriptors.find(entry => entry.id === "desktop-provider-routing");
+  assert.equal(descriptor.pattern.test("24191.7b05d5cf83.js"), true);
+  assert.equal(descriptor.assetMatch(source), true);
+  assert.equal(applyRoutingPatch(source.replace("readCodexHome(e)", "readOther(e)")), source.replace("readCodexHome(e)", "readOther(e)"));
+  const context = { window: {}, URL, TextDecoder, Uint8Array, atob, localStorage: { getItem: () => null, setItem() {} } };
+  vm.runInNewContext(patched.replaceAll("export const", "const") + ';globalThis.modules=__webpack_modules__;', context);
+  const calls = [], runtime = context.window.codexLinuxDesktopProviderRuntimeV1;
+  runtime.route = async (method, params, host) => { calls.push(["route", method, host]); return { ...params, routed: true }; };
+  runtime.mergeConfigPreferences = (value, host) => ({ ...value, mergedFor: host });
+  runtime.saveModelPreferences = async (...args) => { calls.push(["model", ...args]); return "model-saved"; };
+  runtime.saveServiceTierPreference = async (...args) => { calls.push(["tier", ...args]); return "tier-saved"; };
+  const dependencies = { prefs: { pd: (...args) => args }, apps: { appServices: { executionPaths: { readCodexHome: async () => "/home/test" } } }, wrapper: { P: value => value } };
+  const requireModule = id => dependencies[id];
+  requireModule.d = (target, entries) => Object.entries(entries).forEach(([key, get]) => Object.defineProperty(target, key, { get }));
+  const load = id => { const exports = {}; context.modules[id]({}, exports, requireModule); return exports; };
+  const { Client } = load("A"), { Prewarm, preferences } = load("B");
+  load("C");
+  assert.equal(await context.window.__codexLinuxDesktopReadHomeV1("local"), "/home/test");
+  const client = new Client("local");
+  assert.equal((await client.sendRequest("config/read", {}, {})).mergedFor, "local");
+  assert.equal((await client.sendRequest("other", {}, {})).params.routed, true);
+  const start = await client.sendAppServerExtensionRequest("thread/start", { request: { model: "custom" }, daybreakProgramPropagationEnrolled: true });
+  assert.equal(start.params.routed, true);
+  assert.equal(start.params.model, "custom");
+  assert.equal(start.params.daybreakProgramPropagationEnrolled, true);
+  assert.equal((await client.sendAppServerExtensionRequest("other", { value: 1 })).params.routed, undefined);
+  let wrappedCalls = 0;
+  const originalEnqueue = client.enqueueRequest.bind(client);
+  runtime.route = async (_method, params, _host, target) => {
+    target.enqueueRequest = (...args) => { wrappedCalls++; return originalEnqueue(...args); };
+    return params;
+  };
+  await client.sendAppServerExtensionRequest("thread/start", { request: { model: "custom" } });
+  assert.equal(wrappedCalls, 1, 'routing can install the enqueue wrapper before dispatch');
+  const writes = preferences(client);
+  assert.equal(await writes.writeModel("model", "high", null), "model-saved");
+  assert.equal(await writes.writeServiceTier("priority", null), "tier-saved");
+  assert.equal(await new Prewarm("local").prewarmConversation({}, () => {}), null);
+  assert.equal(await new Prewarm("remote").prewarmConversation({}, () => {}), "upstream");
+  assert.ok(calls.some(call => call[0] === "model"));
+  const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const realRuntime = createDesktopProviderRuntime({ storage, sessionCacheProviders: SESSION_CACHE_PROVIDERS, rpc: async method => method === "codex-home"
+    ? { codexHome: "/home/test" } : { contents: JSON.stringify(example) } });
+  context.window.codexLinuxDesktopProviderRuntimeV1.route = realRuntime.route;
+  const custom = await client.sendAppServerExtensionRequest("thread/start", {
+    request: { model: "MiniMax-M3.1-Flash", modelProvider: "openai" },
+  });
+  assert.equal(custom.params.modelProvider, "minimax");
+  assert.ok(custom.params.config.model_providers.minimax);
+  await realRuntime.saveModelPreferences("MiniMax-M3.1-Flash", "max");
+  const implicit = await client.sendAppServerExtensionRequest("thread/start", {
+    request: { model: null, modelProvider: null, threadSource: "user" },
+  });
+  assert.equal(implicit.params.model, "MiniMax-M3.1-Flash");
+  assert.equal(implicit.params.modelProvider, "minimax");
+  assert.equal(implicit.params.config.model_reasoning_effort, "max");
+  values.clear();
+  client.sendConfigReadRequest = async () => ({ config: { model: "MiniMax-M3.1-Flash" }, origins: {} });
+  const configuredDefault = await client.sendAppServerExtensionRequest("thread/start", {
+    request: { model: null, modelProvider: null, threadSource: "user", config: {} },
+  });
+  assert.equal(configuredDefault.params.model, "MiniMax-M3.1-Flash");
+  assert.equal(configuredDefault.params.modelProvider, "minimax");
+  assert.ok(configuredDefault.params.config.model_providers.minimax);
+});
+
+test("rspack routing accepts an already-async extension request method", () => {
+  const upstream = source.replace("sendAppServerExtensionRequest(...[", "async sendAppServerExtensionRequest(...[");
+  const patched = applyRoutingPatch(upstream);
+  assert.notEqual(patched, upstream);
+  assert.doesNotMatch(patched, /async async sendAppServerExtensionRequest/);
+  assert.equal(applyRoutingPatch(patched), patched);
+  assert.doesNotThrow(() => new vm.Script(patched.replaceAll("export const", "const")));
+});
+
+test("rspack routing preserves the newer flattened extension request contract", async () => {
+  const oldMethod = 'sendAppServerExtensionRequest(...[e,t,n]){if(null==this.dispatchMessage)throw Error("AppServerRequestClient is missing a message dispatcher");if("thread/start"===e){let r={...t.request,daybreakProgramPropagationEnrolled:t.daybreakProgramPropagationEnrolled};return this.enqueueRequest(e,r,n)}return this.enqueueRequest(e,t,n)}';
+  const newMethod = 'async sendAppServerExtensionRequest(...[e,t,n]){if(null==this.dispatchMessage)throw Error("AppServerRequestClient is missing a message dispatcher");if("turn/addUserMessage"!==e){let{request:r,...i}=t;return this.enqueueRequest(e,{...r,...i},n)}return this.enqueueRequest(e,t,n)}';
+  assert.ok(source.includes(oldMethod));
+  const upstream = source.replace(oldMethod, newMethod), patched = applyRoutingPatch(upstream);
+  assert.notEqual(patched, upstream);
+  assert.equal(applyRoutingPatch(patched), patched);
+  const context = { window: {}, URL, TextDecoder, Uint8Array, console };
+  vm.runInNewContext(patched.replaceAll("export const", "const") + ';globalThis.modules=__webpack_modules__;', context);
+  context.window.codexLinuxDesktopProviderRuntimeV1.route = async (_method, params) => ({ ...params, routed: true });
+  const requireModule = () => ({});
+  requireModule.d = (target, entries) => Object.entries(entries).forEach(([key, get]) => Object.defineProperty(target, key, { get }));
+  const exports = {};
+  context.modules.A({}, exports, requireModule);
+  const client = new exports.Client("local");
+  assert.deepEqual(JSON.parse(JSON.stringify((await client.sendAppServerExtensionRequest("thread/start", { request: { model: "custom" }, extra: 1 })).params)),
+    { model: "custom", extra: 1, routed: true });
+  assert.deepEqual(JSON.parse(JSON.stringify((await client.sendAppServerExtensionRequest("thread/list", { request: { limit: 5 }, extra: 2 })).params)),
+    { limit: 5, extra: 2 });
+  assert.deepEqual(JSON.parse(JSON.stringify((await client.sendAppServerExtensionRequest("turn/addUserMessage", { text: "hello" })).params)),
+    { text: "hello" });
+});
+
+test("rspack reasoning uses visible provider content for both projection and visibility", () => {
+  const source = 'export const __webpack_modules__={R(e,t,n){var Q=n("formatter");' +
+    'function project(item,turn,budget,latest,index){switch(item.type){case"reasoning":{if(budget?.fits(item.summary)===!1)break;' +
+    'let active="inProgress"===turn.status&&latest>=0&&index===latest,result=(0,Q.W)(item.summary);return result}}}' +
+    'let visible=function(item,{conversationTurn:turn,isAeonThread:aeon,isBackgroundSubagentsEnabled:background}){' +
+    'let status=turn.status;switch(item.type){case"reasoning":return(0,Q.W)(item.summary).length>0;default:return false}};' +
+    'n.d(t,{project:()=>project,visible:()=>visible})}};';
+  const patched = applyReasoningPatch(source);
+  assert.notEqual(patched, source);
+  assert.equal(applyReasoningPatch(patched), patched);
+  const context = { window: { codexLinuxDesktopProviderRuntimeV1: { reasoningParts: item => item.content ?? item.summary } } };
+  vm.runInNewContext(patched.replaceAll("export const", "const") + ';globalThis.modules=__webpack_modules__;', context);
+  const exports = {}, requireModule = () => ({ W: value => value });
+  requireModule.d = (target, entries) => Object.entries(entries).forEach(([key, get]) => Object.defineProperty(target, key, { get }));
+  context.modules.R({}, exports, requireModule);
+  const item = { type: "reasoning", summary: [], content: ["thinking"] }, turn = { status: "completed" };
+  let checked;
+  assert.equal(exports.project(item, turn, { fits: value => { checked = value; return true; } }, -1, 0)[0], "thinking");
+  assert.equal(checked[0], "thinking");
+  assert.equal(exports.visible(item, { conversationTurn: turn }), true);
+});
+
+// The header menu entry the owner reads: its action text and its note.
+function menuItem(apps, id) {
+  const jsx = (type, props) => ({ type, props });
+  const items = apps.menuItems([{ id: "archive-thread" }], { id, hostId: "local", surface: "header", jsx });
+  const item = items.find(entry => entry.id === "desktop-apps-toggle");
+  return { item, action: item?.messageValues?.action, status: item?.messageValues?.status };
+}
+
+test("the patched flattened extension client carries the disabled Apps choice for every creation route", async () => {
+  const oldMethod = 'sendAppServerExtensionRequest(...[e,t,n]){if(null==this.dispatchMessage)throw Error("AppServerRequestClient is missing a message dispatcher");if("thread/start"===e){let r={...t.request,daybreakProgramPropagationEnrolled:t.daybreakProgramPropagationEnrolled};return this.enqueueRequest(e,r,n)}return this.enqueueRequest(e,t,n)}';
+  const newMethod = 'async sendAppServerExtensionRequest(...[e,t,n]){if(null==this.dispatchMessage)throw Error("AppServerRequestClient is missing a message dispatcher");if("turn/addUserMessage"!==e){let{request:r,...i}=t;return this.enqueueRequest(e,{...r,...i},n)}return this.enqueueRequest(e,t,n)}';
+  const upstream = source.replace(oldMethod, newMethod), patched = applyRoutingPatch(upstream);
+  assert.notEqual(patched, upstream);
+  assert.equal(applyRoutingPatch(patched), patched);
+
+  const values = new Map();
+  let failing = false;
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => {
+    if (failing) throw Error("denied");
+    values.set(key, value);
+  } };
+  const bridge = {
+    sendMessageFromView: async payload => {
+      queueMicrotask(() => {
+        const reply = { type: "fetch-response", requestId: payload.requestId, responseType: "success",
+          bodyJsonString: "null" };
+        context.window.onmessage?.({ data: reply });
+      });
+      return { ok: true };
+    }
+  };
+  const context = { window: {}, URL, TextDecoder, Uint8Array, atob, console, localStorage: storage, electronBridge: bridge, setTimeout, clearTimeout };
+  context.window.addEventListener = (type, handler) => { if (type === "message") context.window.onmessage = handler; };
+  context.window.dispatchEvent = event => { context.window.onmessage?.(event); };
+  vm.runInNewContext(patched.replaceAll("export const", "const") + ';globalThis.modules=__webpack_modules__;', context);
+  const dependencies = { prefs: { pd: (...args) => args },
+    apps: { appServices: { executionPaths: { readCodexHome: async () => "/home/test" } } }, wrapper: { P: value => value } };
+  const requireModule = id => dependencies[id];
+  requireModule.d = (target, entries) => Object.entries(entries).forEach(([key, get]) => Object.defineProperty(target, key, { get }));
+  const load = id => { const exports = {}; context.modules[id]({}, exports, requireModule); return exports; };
+  const { Client } = load("A");
+  load("C");
+  const client = new Client("local");
+  const dispatched = [];
+  client.enqueueRequest = async (method, params) => {
+    dispatched.push([method, params]);
+    if (method === "fs/readFile") return { dataBase64: Buffer.from(JSON.stringify(example)).toString("base64") };
+    if (method === "thread/loaded/list") return { data: [], nextCursor: null };
+    if (typeof method === "string" && method.startsWith("thread/")) return { thread: { id: "task-1" } };
+    return { method, params };
+  };
+
+  for (const method of ["thread/start", "thread/startAeon"]) {
+    await client.sendAppServerExtensionRequest(method, {
+      request: { model: "MiniMax-M3.1-Flash", modelProvider: "openai", config: {} },
+      daybreakProgramPropagationEnrolled: true,
+    });
+    const [sent, params] = dispatched.at(-1);
+    assert.equal(sent, method, "the request must reach the app server unchanged");
+    assert.equal(params.config.features.apps, false, method + " must send the disabled Apps choice");
+    assert.equal(params.modelProvider, "minimax", method + " must carry the custom provider");
+    assert.ok(params.config.model_providers.minimax, method + " must carry the provider definition");
+    const control = context.window.codexLinuxDesktopAppsUIV2;
+    assert.equal(control.desired("task-1"), false, method + " must record the running state");
+    assert.equal(JSON.parse(storage.getItem("codex-linux-desktop-apps-v1:thread:task-1")).enabled, false,
+      method + " must persist the choice for the task");
+  }
+
+  // A restarted renderer reads the recorded choice back.
+  const restarted = createDesktopAppsControl({ storage });
+  const restored = menuItem(restarted, "task-1");
+  assert.equal(restored.action, "Enable apps", "the restarted renderer must show the recorded state");
+  assert.equal(restored.status, "Not saved yet · reopen to retry");
+
+  // A choice that cannot be saved is reported instead of claimed.
+  values.clear();
+  failing = true;
+  await client.sendAppServerExtensionRequest("thread/startAeon", { request: { model: "gpt-6.1-sol", config: {} } });
+  const failed = menuItem(context.window.codexLinuxDesktopAppsUIV2, "task-1");
+  assert.equal(failed.status, "Cannot save the Desktop Apps setting.");
+  assert.equal(failed.action, "Enable apps", "a failed save never changes the reported state");
+});

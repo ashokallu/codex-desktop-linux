@@ -7,7 +7,6 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { makeDeb } = require("../../tests/lib/upstream-package-fixture.js");
-const { buildInfo } = require("./build-info.js");
 
 const repo = path.resolve(__dirname, "../..");
 const skip = "--skip-oai-official-sig-verification";
@@ -131,46 +130,31 @@ test("failed verification aborts without silently switching to a skip", (t) => {
   assert.equal(fs.existsSync(f.metadata), false);
 });
 
-test("the explicit local skip avoids signed discovery and is recorded in build provenance", (t) => {
+test("the installer refuses an explicit request to skip signed verification", (t) => {
   const f = fixture(t);
   const result = run(f, [skip, f.file]);
-  assert.equal(result.status, 0, result.stderr);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unknown option/);
   assert.equal(fs.existsSync(f.calls), false);
-  assert.match(result.stderr, /Skipping OpenAI official signed-repository verification/);
-  const metadata = JSON.parse(fs.readFileSync(f.metadata));
-  assert.equal(metadata.signatureVerification, "skipped");
-  assert.equal(metadata.repository, null);
-  const featuresRoot = path.join(f.root, "features");
-  fs.mkdirSync(featuresRoot);
-  fs.writeFileSync(path.join(featuresRoot, "features.example.json"), '{"enabled":[]}');
-  const info = buildInfo({
-    repoDir: f.root, upstreamPackagePath: f.file, upstreamMetadata: metadata, featuresRoot,
-    appId: "codex-desktop", appDisplayName: "ChatGPT Community",
-  });
-  assert.equal(info.upstreamLinuxPackage.signatureVerification, "skipped");
-  const verified = buildInfo({ repoDir: f.root, upstreamPackagePath: f.file,
-    upstreamMetadata: { ...metadata, signatureVerification: "verified" }, featuresRoot });
-  assert.equal(verified.upstreamLinuxPackage.signatureVerification, "verified");
+  assert.equal(fs.existsSync(f.metadata), false);
 });
 
-test("a skip requires a local input and retains architecture, control, and payload checks", (t) => {
-  const absent = fixture(t);
-  assert.match(run(absent, [skip]).stderr, /requires a local .deb/);
+test("local input retains architecture, control, and payload checks", (t) => {
   for (const [options, message] of [
     [{ packageName: "other" }, /package name must be 'chatgpt'/],
     [{ architecture: "armv7l" }, /Unsupported architecture/],
     [{ missingPayload: "resources/codex" }, /missing bundled codex/],
   ]) {
     const f = fixture(t, options);
-    const result = run(f, [f.file, skip]);
+    const result = run(f, [f.file]);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, message);
   }
   const wrongArch = fixture(t, { architecture: "arm64" });
-  assert.match(run(wrongArch, [skip, wrongArch.file], { ARCH: "amd64" }).stderr, /architecture is 'arm64', expected 'amd64'/);
+  assert.match(run(wrongArch, [wrongArch.file], { ARCH: "amd64" }).stderr, /architecture is 'arm64', expected 'amd64'/);
 });
 
-test("terminal local builds verify without input and skip only with an explicit flag", (t) => {
+test("terminal local builds verify without input and refuse the skip flag", (t) => {
   for (const fromEnvironment of [false, true]) {
     const f = fixture(t);
     if (fromEnvironment) f.env.UPSTREAM_DEB = f.file;
@@ -182,18 +166,18 @@ test("terminal local builds verify without input and skip only with an explicit 
   }
   const explicit = fixture(t);
   const result = terminal(explicit, [skip, explicit.file]);
-  assert.equal(result.status, 0, result.output);
-  assert.doesNotMatch(result.output, /\[y\/N\]/);
+  assert.notEqual(result.status, 0);
+  assert.match(result.output, /Unknown option/);
   assert.equal(fs.existsSync(explicit.calls), false);
-  assert.equal(JSON.parse(fs.readFileSync(explicit.metadata)).signatureVerification, "skipped");
+  assert.equal(fs.existsSync(explicit.metadata), false);
   const next = terminal(explicit, [explicit.file]);
   assert.equal(next.status, 0, next.output);
   assert.doesNotMatch(next.output, /\[y\/N\]|Skip OpenAI official/);
   assert.equal(JSON.parse(fs.readFileSync(explicit.metadata)).signatureVerification, "verified");
 });
 
-test("real transactional install and rebuild forward explicit verification flags without prompting", (t) => {
-  for (const [entrypoint, explicit] of [["install.sh", false], ["install.sh", true], ["scripts/rebuild-candidate.sh", false], ["scripts/rebuild-candidate.sh", true]]) {
+test("real transactional install and rebuild verify local inputs without prompting", (t) => {
+  for (const entrypoint of ["install.sh", "scripts/rebuild-candidate.sh"]) {
     const f = fixture(t);
     const app = path.join(f.root, "app");
     const features = path.join(f.root, "features");
@@ -220,7 +204,7 @@ test("real transactional install and rebuild forward explicit verification flags
       REBUILD_REPORT_DIR: reports, CODEX_KEEP_REJECTED_CANDIDATE: "0", CODEX_ASAR_BIN: asar,
       CODEX_LINUX_FEATURES_CONFIG: config, CODEX_LINUX_FEATURES_ROOT: features,
       CODEX_INSTALL_TRANSACTION_ACTIVE: "0",
-    } }, explicit ? [skip, f.file] : [f.file]);
+    } }, [f.file]);
     assert.notEqual(result.status, 0, "the fixture forces a later ASAR-tool failure");
     assert.match(result.output, /Extracting a temporary app\.asar copy/);
     assert.doesNotMatch(result.output, /\[y\/N\]/);
@@ -228,14 +212,14 @@ test("real transactional install and rebuild forward explicit verification flags
     assert.equal(fs.existsSync(path.join(app, "ChatGPT")), false);
     const [transaction] = fs.readdirSync(path.join(reports, "transactions"));
     const metadata = JSON.parse(fs.readFileSync(path.join(reports, "transactions", transaction, "upstream-linux-package.json")));
-    assert.equal(metadata.signatureVerification, explicit ? "skipped" : "verified");
-    assert.equal(fs.existsSync(f.calls), !explicit);
+    assert.equal(metadata.signatureVerification, "verified");
+    assert.equal(fs.existsSync(f.calls), true);
   }
 });
 
-test("Nix uses the explicit local exception for its already hash-verified fixed-output input", () => {
+test("Nix and the updater do not request a verification bypass", () => {
   const flake = fs.readFileSync(path.join(repo, "flake.nix"), "utf8");
-  assert.equal((flake.match(/install\.sh[^\n]*--skip-oai-official-sig-verification/g) ?? []).length, 2);
+  assert.ok(!flake.includes(skip));
   assert.match(flake, /upstreamDeb = pkgs\.fetchurl \{\s+inherit \(officialPackage\) url hash;/);
   const builder = fs.readFileSync(path.join(repo, "updater/src/builder.rs"), "utf8");
   assert.ok(!builder.includes(skip), "the native updater must retain signed verification");

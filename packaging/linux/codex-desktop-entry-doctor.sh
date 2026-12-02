@@ -80,7 +80,7 @@ codex_desktop_repair_shadow_entry() {
 }
 
 codex_desktop_repair_system_package_shadow_entries() {
-    codex_desktop_package_name="${1:-codex-desktop}"
+    codex_desktop_package_name="${1:-rosterloom}"
     codex_desktop_target_file="${codex_desktop_package_name}.desktop"
 
     if ! command -v runuser >/dev/null 2>&1 || ! command -v getent >/dev/null 2>&1; then

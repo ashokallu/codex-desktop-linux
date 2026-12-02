@@ -201,6 +201,13 @@ module.exports = {
   descriptors: [{
     id: "chatgpt-dil-markdown-fallback",
     phase: "extracted-app:pre-webview",
+    // A descriptor that does not author an order is placed by the feature
+    // loader at 20_000 + featureIndex * 100 + index * 10, so its slot moved
+    // with the enabled set and could land on a slot another descriptor
+    // authored. This is the slot the loader gave it when it was enabled
+    // first, and it writes the reply renderer, which no other descriptor in
+    // this phase touches.
+    order: 20_000,
     ciPolicy: "opt-in",
     apply: patchDilMarkdownFallback,
   }],

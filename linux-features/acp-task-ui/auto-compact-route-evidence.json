@@ -1,0 +1,242 @@
+{
+  "routes": {
+    "mcode": {
+      "verifiedOccupancySamples": 23,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {
+        "context-occupancy": 23
+      },
+      "verifiedPercent": {
+        "min": 7.8,
+        "median": 42.1,
+        "max": 71.1
+      },
+      "denominatorSizes": {
+        "512000": 23
+      },
+      "estimateSamples": 0,
+      "estimateFreshSamples": 0,
+      "estimatePercent": null,
+      "speedSources": {},
+      "retainedSamples": 47,
+      "distinctModels": 1
+    },
+    "deepseek": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {
+        "last-request-total": 54
+      },
+      "verifiedPercent": null,
+      "denominatorSizes": {
+        "1000000": 35,
+        "1048576": 19
+      },
+      "estimateSamples": 52,
+      "estimateFreshSamples": 23,
+      "estimatePercent": {
+        "min": 8.7,
+        "median": 33.2,
+        "max": 73.8
+      },
+      "speedSources": {
+        "agent-artifact": 52
+      },
+      "retainedSamples": 99,
+      "distinctModels": 7
+    },
+    "claude-code": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {
+        "turn-total": 58
+      },
+      "verifiedPercent": null,
+      "denominatorSizes": {
+        "1000000": 58
+      },
+      "estimateSamples": 34,
+      "estimateFreshSamples": 1,
+      "estimatePercent": {
+        "min": 8.6,
+        "median": 35.5,
+        "max": 95.8
+      },
+      "speedSources": {
+        "agent-artifact": 34
+      },
+      "retainedSamples": 68,
+      "distinctModels": 3
+    },
+    "muse": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {},
+      "verifiedPercent": null,
+      "denominatorSizes": {},
+      "estimateSamples": 0,
+      "estimateFreshSamples": 0,
+      "estimatePercent": null,
+      "speedSources": {},
+      "retainedSamples": 65,
+      "distinctModels": 2
+    },
+    "pi": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {
+        "agent-defined": 10
+      },
+      "verifiedPercent": null,
+      "denominatorSizes": {
+        "1000000": 5,
+        "1048576": 5
+      },
+      "estimateSamples": 4,
+      "estimateFreshSamples": 0,
+      "estimatePercent": {
+        "min": 11.6,
+        "median": 12.4,
+        "max": 41.5
+      },
+      "speedSources": {
+        "agent-artifact": 4
+      },
+      "retainedSamples": 16,
+      "distinctModels": 5
+    },
+    "opencode": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {
+        "session-token-count": 25
+      },
+      "verifiedPercent": null,
+      "denominatorSizes": {
+        "1000000": 16,
+        "1048576": 9
+      },
+      "estimateSamples": 13,
+      "estimateFreshSamples": 1,
+      "estimatePercent": {
+        "min": 7.2,
+        "median": 22.4,
+        "max": 75.6
+      },
+      "speedSources": {
+        "agent-artifact": 13
+      },
+      "retainedSamples": 31,
+      "distinctModels": 9
+    },
+    "codex-acp": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {
+        "last-request-total": 44
+      },
+      "verifiedPercent": null,
+      "denominatorSizes": {
+        "258400": 11,
+        "475000": 33
+      },
+      "estimateSamples": 33,
+      "estimateFreshSamples": 0,
+      "estimatePercent": {
+        "min": 15.6,
+        "median": 47.8,
+        "max": 92.6
+      },
+      "speedSources": {
+        "agent-artifact": 33
+      },
+      "retainedSamples": 51,
+      "distinctModels": 4
+    },
+    "qwen-code": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {},
+      "verifiedPercent": null,
+      "denominatorSizes": {},
+      "estimateSamples": 2,
+      "estimateFreshSamples": 0,
+      "estimatePercent": {
+        "min": 9.3,
+        "median": 9.3,
+        "max": 77.3
+      },
+      "speedSources": {
+        "agent-artifact": 2
+      },
+      "retainedSamples": 10,
+      "distinctModels": 3
+    },
+    "agy": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {
+        "context-delta": 80
+      },
+      "verifiedPercent": null,
+      "denominatorSizes": {
+        "1048576": 80
+      },
+      "estimateSamples": 54,
+      "estimateFreshSamples": 7,
+      "estimatePercent": {
+        "min": 2.9,
+        "median": 25.3,
+        "max": 48.5
+      },
+      "speedSources": {
+        "agent-artifact": 54
+      },
+      "retainedSamples": 84,
+      "distinctModels": 6
+    },
+    "vibe": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {
+        "agent-defined": 7
+      },
+      "verifiedPercent": null,
+      "denominatorSizes": {
+        "256000": 7
+      },
+      "estimateSamples": 0,
+      "estimateFreshSamples": 0,
+      "estimatePercent": null,
+      "speedSources": {},
+      "retainedSamples": 8,
+      "distinctModels": 2
+    },
+    "grok-build": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {},
+      "verifiedPercent": null,
+      "denominatorSizes": {},
+      "estimateSamples": 0,
+      "estimateFreshSamples": 0,
+      "estimatePercent": null,
+      "speedSources": {},
+      "retainedSamples": 14,
+      "distinctModels": 1
+    },
+    "mimo": {
+      "verifiedOccupancySamples": 0,
+      "verifiedFreshSamples": 0,
+      "pairMeanings": {},
+      "verifiedPercent": null,
+      "denominatorSizes": {},
+      "estimateSamples": 0,
+      "estimateFreshSamples": 0,
+      "estimatePercent": null,
+      "speedSources": {},
+      "retainedSamples": 8,
+      "distinctModels": 2
+    }
+  }
+}

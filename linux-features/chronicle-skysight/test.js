@@ -10,7 +10,9 @@ const { execFileSync } = require("node:child_process");
 
 const {
   applyChronicleSkysightMainBridgePatch,
+  applyChronicleSkysightPluginGatePatch,
   chronicleControllerContract,
+  chronicleSkysightBridgeSource,
   descriptors,
   recordReplayRuntimeHelperSource,
 } = require("./patch.js");
@@ -121,11 +123,15 @@ test("chronicle-skysight stages restricted MCP plugin and shared backend", () =>
     const nativeBinary = path.join(installDir, "resources/native/codex-record-replay-linux");
     const pluginDir = path.join(
       installDir,
-      "resources/plugins/openai-bundled/plugins/chronicle-skysight",
+      "resources/plugins/openai-bundled/plugins/computer-history",
+    );
+    const pluginManifest = JSON.parse(
+      fs.readFileSync(path.join(pluginDir, ".codex-plugin/plugin.json"), "utf8"),
     );
     const mcp = JSON.parse(fs.readFileSync(path.join(pluginDir, ".mcp.json"), "utf8"));
     const plugins = JSON.parse(fs.readFileSync(marketplace, "utf8")).plugins;
     assert.equal(fs.statSync(nativeBinary).mode & 0o111 ? true : false, true);
+    assert.equal(pluginManifest.name, "computer-history");
     assert.equal(fs.existsSync(path.join(pluginDir, "bin/codex-record-replay-linux")), true);
     assert.deepEqual(mcp.mcpServers["chronicle-skysight"], {
       command: "./bin/codex-record-replay-linux",
@@ -134,14 +140,65 @@ test("chronicle-skysight stages restricted MCP plugin and shared backend", () =>
     });
     assert.equal(
       plugins.some(
-        (plugin) => plugin.name === "chronicle-skysight"
-          && plugin.source?.path === "./plugins/chronicle-skysight",
+        (plugin) => plugin.name === "computer-history"
+          && plugin.source?.path === "./plugins/computer-history",
       ),
       true,
     );
+    assert.equal(plugins.some((plugin) => plugin.name === "chronicle-skysight"), false);
     assert.equal(plugins.some((plugin) => plugin.name === "record-and-replay"), false);
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test("chronicle-skysight enables current computerHistory plugin descriptors on Linux", () => {
+  for (const registryProperty of ["Ds", "Os"]) {
+    const source = [
+      "var descriptors=[",
+      `{...n.${registryProperty}.recordAndReplay,isAvailable:({features:e,platform:t})=>t===\`darwin\`&&e.recordAndReplay},`,
+      `{...n.${registryProperty}.computerHistory,isAvailable:({features:e,platform:t})=>t===\`darwin\`&&e.skysight},`,
+      `{...n.${registryProperty}.latex,isAvailable:()=>!0}`,
+      "];",
+    ].join("");
+
+    const patched = applyChronicleSkysightPluginGatePatch(source);
+
+    assert.notEqual(patched, source);
+    assert.equal(applyChronicleSkysightPluginGatePatch(patched), patched);
+    assert.match(
+      patched,
+      new RegExp(
+        `\\.${registryProperty}\\.computerHistory,isAvailable:\\(\\{features:e,platform:t\\}\\)=>t===\\\`linux\\\`\\|\\|t===\\\`darwin\\\`&&e\\.skysight`,
+      ),
+    );
+    assert.match(
+      patched,
+      new RegExp(
+        `\\.${registryProperty}\\.recordAndReplay,isAvailable:\\(\\{features:e,platform:t\\}\\)=>t===\\\`darwin\\\`&&e\\.recordAndReplay`,
+      ),
+    );
+  }
+});
+
+test("chronicle-skysight recognizes the current Rspack plugin gate", () => {
+  const source = '{...el.iRL.computerHistory,isAvailable:({features:e,platform:t})=>"darwin"===t&&e.skysight}';
+  const patched = applyChronicleSkysightPluginGatePatch(source);
+  assert.match(patched, /t===`linux`\|\|t===`darwin`&&e\.skysight/);
+  assert.equal(applyChronicleSkysightPluginGatePatch(patched), patched);
+});
+
+test("chronicle-skysight plugin gate fails closed for missing, duplicate, and mixed contracts", () => {
+  const current = "{...n.Os.computerHistory,isAvailable:({features:e,platform:t})=>t===`darwin`&&e.skysight}";
+  const patched = "{...n.Os.computerHistory,isAvailable:({features:e,platform:t})=>t===`linux`||t===`darwin`&&e.skysight}";
+
+  for (const source of [
+    "var descriptors=[];",
+    `${current},${current}`,
+    `${current},${patched}`,
+    `${patched},${patched}`,
+  ]) {
+    assert.equal(applyChronicleSkysightPluginGatePatch(source), source);
   }
 });
 
@@ -179,12 +236,23 @@ test("chronicle-skysight owns the activity-memory bridge", () => {
 
   const patched = applyChronicleSkysightMainBridgePatch(source);
 
-  assert.equal(descriptors.length, 1);
-  assert.equal(descriptors[0].id, "linux-chronicle-skysight-main-bridge");
+  assert.deepEqual(descriptors.map(({ id }) => id), [
+    "linux-chronicle-skysight-plugin-gate",
+    "linux-chronicle-skysight-main-bridge",
+  ]);
   assert.equal(chronicleControllerContract(source), "current");
   assert.notEqual(patched, source);
   assert.equal(chronicleControllerContract(patched), "patched");
   assert.equal(applyChronicleSkysightMainBridgePatch(patched), patched);
+  const withLaterHandlers = patched.replace(
+    ',"get-global-state":async({key:',
+    ',"unrelated-handler":async()=>!0,"get-global-state":async({key:',
+  );
+  assert.equal(chronicleControllerContract(withLaterHandlers), "patched");
+  assert.deepEqual(captureWarns(() => applyChronicleSkysightMainBridgePatch(withLaterHandlers)), {
+    value: withLaterHandlers,
+    warnings: [],
+  });
   assert.match(patched, /"chronicle-permissions":async/);
   assert.match(patched, /"linux-record-replay-skysight-start":async/);
   assert.match(patched, /const codexLinuxChronicleBridgeHandlers=\{/);
@@ -225,6 +293,31 @@ test("chronicle-skysight patches exactly one signed main-process chunk", { skip:
     assert.doesNotThrow(() => new (require("node:vm").Script)(patched, { filename: name }), name);
   }
   assert.equal(patchedChunks.length, 1, patchedChunks.join(","));
+});
+
+test("chronicle-skysight binds an inlined archive callback to its controller", () => {
+  const fixture = currentChronicleMainFixture();
+  const original = 'null!=await archive({codexHome:V.codexHome,reason:"skysight_gate_enabled"})';
+  const inlined = 'null!=await async function({codexHome:e,reason:t}){' +
+    'let nested={value:`literal } ${1+1}`};' + "void nested;".repeat(35) +
+    'return archive({codexHome:e,reason:t})}({codexHome:V.codexHome,reason:"skysight_gate_enabled"})';
+  const source = fixture.replace(original, inlined);
+  assert.notEqual(source, fixture);
+  assert.equal(chronicleControllerContract(source), "current");
+  const patched = applyChronicleSkysightMainBridgePatch(source);
+  assert.notEqual(patched, source);
+  assert.equal(chronicleControllerContract(patched), "patched");
+  assert.equal(applyChronicleSkysightMainBridgePatch(patched), patched);
+  assert.doesNotThrow(() => new (require("node:vm").Script)(patched));
+
+  const outside = source.replace('reason:"skysight_gate_enabled"', 'reason:"other"') +
+    ';var unrelated={reason:"skysight_gate_enabled"};';
+  const unrelatedCallback = source.replace('reason:"skysight_gate_enabled"', 'reason:"other"') +
+    ';var unrelated={archiveLegacyChronicleSkill:async()=>{await archive({reason:"skysight_gate_enabled"})}};';
+  for (const drifted of [outside, unrelatedCallback]) {
+    assert.equal(chronicleControllerContract(drifted), "drifted");
+    assert.equal(applyChronicleSkysightMainBridgePatch(drifted), drifted);
+  }
 });
 
 test("chronicle-skysight fails closed for missing duplicate ambiguous mixed and partial contracts", () => {
@@ -282,6 +375,7 @@ test("chronicle-skysight fails closed for missing duplicate ambiguous mixed and 
       'getSkysightRecorderController:()=>"linux"===process.platform||Cr().skysight?xe:null',
       "getSkysightRecorderController:()=>Cr().skysight?xe:null",
     ),
+    missingBridgeHandler: patched.replace('"linux-record-replay-skysight-status":async', '"missing-skysight-status":async'),
     missingSettings: current.replace("async getSettings()", "async readSettings()"),
     missingApplicationResolution: current.replace("async resolveApplications(e)", "async resolvePrograms(e)"),
     missingHistory: current.replace("async listHistory()", "async readHistory()"),

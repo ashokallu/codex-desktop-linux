@@ -31,16 +31,16 @@ const {
   applyLinuxRemoteControlClientRevokeSetupResetPatch,
   applyLinuxRemoteControlClientRevocationRecoveryPatch,
   applyLinuxRemoteControlCopyPatch,
-  applyLinuxRemoteControlFeatureSyncPatch,
-  applyLinuxRemoteControlEnableForHostParamsPatch,
   applyLinuxRemoteControlLoadGatePatch,
+  applyLinuxRemoteControlFeatureSyncPatch,
   applyLinuxRemoteControlEnablementBridgePatch,
-  applyLinuxRemoteMobileActiveStatusPatch,
+  applyLinuxRemoteControlEnableForHostParamsPatch,
   applyLinuxRemoteMobileAppServerRemoteControlPatch,
   applyLinuxRemoteMobileConversationHydrationPatch,
+  applyLinuxRemoteTerminalStatusRecoveryPatch,
+  applyLinuxRemoteMobileActiveStatusPatch,
   hasLinuxRemoteMobileLocalAppServerRemoteControlPatch,
   applyLinuxRemoteMobileReasoningSummaryPatch,
-  applyLinuxRemoteTerminalStatusRecoveryPatch,
   applyLinuxRemoteControlStatusReadGuardPatch,
   applyLinuxRemoteControlStatusWaitPatch,
   applyLinuxRemoteConnectionsRefreshPatch,
@@ -425,18 +425,10 @@ function syntheticCurrentAppServerManagerSignalsBundle() {
 
 function syntheticCurrentConversationHydrationBundle() {
   return [
-    "var A={XO:e=>e===\"durable\"};function qz(e){return e.threadId??null}function Y(e){return e}function mz(){return[]}function Jnn(e){return e}function QB(){return{}}function Ztn(){}",
+    "function qz(e){return e.threadId??null}function Y(e){return e}function mz(){return[]}function Jnn(e){return e}function QB(){return{}}function Ztn(){}function XO(e){return e.startsWith(`remote-control:`)}",
     "class NotificationBuffer{buffers=new Map;begin(e){this.buffers.has(e)||this.buffers.set(e,[])}buffer(e,t){let r=this.buffers.get(qz(e.notification.params));return r!=null&&(r.push({delivery:e,shouldIgnore:t}),!0)}bufferRequest(e){let r=this.buffers.get(qz(e.params));return r!=null&&(r.push({request:e}),!0)}release(e,t,n,r){let a=this.buffers.get(e);this.buffers.delete(e);for(let e of a??[])e.request?r(e.request):n(e.delivery,e.shouldIgnore)}discard(e){this.buffers.delete(e)}}",
-    "class HydrationLifecycle{manager;context;schedule;buffer=new NotificationBuffer;pending=new Map;constructor(e,t,n){this.manager=e,this.context=t,this.schedule=n}bufferNotification(e,t){let{notification:n}=e,r=qz(n.params);if(r==null)return!1;let i=Y(r),a=this.pending.get(i);return null!=a?(a.ignored.add(t),this.buffer.buffer(e,t)):!(!this.manager.isCloudHost||\"turn/started\"!==n.method&&\"turn/completed\"!==n.method||this.context.threadStore.conversations.has(i)||this.context.threadStore.isConversationSuppressed(i))&&(this.beginDiscovery(i,t),this.buffer.buffer(e,t))}bufferRequest(e,t,n){if(e.method===`item/tool/requestSetupCodexContextPicker`||e.method===`item/tool/call`&&Jnn(e.params)?.status!==`pending`||e.method===`mcpServer/elicitation/request`&&QB(e.params,t.isOpenAIFormElicitationsEnabled?.()??!0,n.parseUrl)==null)return!1;let r=qz(e.params);if(r==null)return!1;let i=Y(r),a=this.pending.get(i);return a==null?!this.context.threadStore.conversations.has(i)&&!this.context.threadStore.isConversationSuppressed(i)&&this.beginDiscovery(i,void 0):a.ignored.add(void 0),this.buffer.bufferRequest(e)}discard(e){this.pending.get(e)?.cancelRetry?.(),this.pending.delete(e),this.buffer.discard(e)}clear(){for(let e of this.pending.keys())this.discard(e)}beginDiscovery(e,t){let n={ignored:new Set([t]),cancelRetry:null};this.pending.set(e,n),this.buffer.begin(e),this.hydrate(e,n,!1)}hydrate(e,t,n){let r=()=>this.pending.get(e)===t&&!this.context.threadStore.isConversationSuppressed(e)&&Array.from(t.ignored).some(e=>!e?.());if(this.pending.get(e)===t){if(!r()){this.discard(e);return}this.context.threadStore.hydrateActiveThread(e,r).then(i=>{if(this.pending.get(e)===t){if(!r())this.discard(e);else if(i){this.pending.delete(e);let t=this.manager.getConversationOrThrow(e);this.buffer.release(e,mz(t,this.context.turnMergePolicy),({notification:e,automationCapability:t,receivedAtMs:n},r)=>this.manager.onNotification(e.method,e.params,t,r,n),e=>this.manager.onRequest(e),t=>Ztn(this.manager,{method:`serverRequest/resolved`,params:{threadId:e,requestId:t.id}},t))}else n?this.discard(e):t.cancelRetry=this.schedule(()=>this.hydrate(e,t,!0),1e3)}}).catch(n=>{this.pending.get(e)===t&&this.discard(e),this.manager.logger.debug(\"Failed to discover thread from event\",{safe:{},sensitive:{conversationId:e,error:n}})})}}}",
-  ].join("")
-    .replace(
-      ':!(!this.manager.isCloudHost||"turn/started"!==n.method&&"turn/completed"!==n.method||this.context.threadStore.conversations.has(i)||this.context.threadStore.isConversationSuppressed(i))&&',
-      ':("turn/started"===n.method||"turn/completed"===n.method)&&(!!this.manager.isCloudHost||!!(0,A.XO)(this.manager.getHostId()))&&',
-    )
-    .replace(
-      "beginDiscovery(e,t){let n=",
-      "beginDiscovery(e,t){if(this.pending.has(e)||this.context.threadStore.conversations.has(e)||this.context.threadStore.isConversationSuppressed(e))return;let n=",
-    );
+    "class HydrationLifecycle{manager;context;schedule;buffer=new NotificationBuffer;pending=new Map;constructor(e,t,n){this.manager=e,this.context=t,this.schedule=n}bufferNotification(e,t){let{notification:n}=e,r=qz(n.params);if(r==null)return!1;let i=Y(r),a=this.pending.get(i);return null!=a?(a.ignored.add(t),this.buffer.buffer(e,t)):(\"turn/started\"===n.method||\"turn/completed\"===n.method)&&(!!this.manager.isCloudHost||!!(0,XO)(this.manager.getHostId()))&&(this.beginDiscovery(i,t),this.buffer.buffer(e,t))}bufferRequest(e,t,n){if(e.method===`item/tool/requestSetupCodexContextPicker`||e.method===`item/tool/call`&&Jnn(e.params)?.status!==`pending`||e.method===`mcpServer/elicitation/request`&&QB(e.params,t.isOpenAIFormElicitationsEnabled?.()??!0,n.parseUrl)==null)return!1;let r=qz(e.params);if(r==null)return!1;let i=Y(r),a=this.pending.get(i);return a==null?!this.context.threadStore.conversations.has(i)&&!this.context.threadStore.isConversationSuppressed(i)&&this.beginDiscovery(i,void 0):a.ignored.add(void 0),this.buffer.bufferRequest(e)}discard(e){this.pending.get(e)?.cancelRetry?.(),this.pending.delete(e),this.buffer.discard(e)}clear(){for(let e of this.pending.keys())this.discard(e)}beginDiscovery(e,t){let n={ignored:new Set([t]),cancelRetry:null};this.pending.set(e,n),this.buffer.begin(e),this.hydrate(e,n,!1)}hydrate(e,t,n){let r=()=>this.pending.get(e)===t&&!this.context.threadStore.isConversationSuppressed(e)&&Array.from(t.ignored).some(e=>!e?.());if(this.pending.get(e)===t){if(!r()){this.discard(e);return}this.context.threadStore.hydrateActiveThread(e,r).then(i=>{if(this.pending.get(e)===t){if(!r())this.discard(e);else if(i){this.pending.delete(e);let t=this.manager.getConversationOrThrow(e);this.buffer.release(e,mz(t,this.context.turnMergePolicy),({notification:e,automationCapability:t,receivedAtMs:n},r)=>this.manager.onNotification(e.method,e.params,t,r,n),e=>this.manager.onRequest(e),t=>Ztn(this.manager,{method:`serverRequest/resolved`,params:{threadId:e,requestId:t.id}},t))}else n?this.discard(e):t.cancelRetry=this.schedule(()=>this.hydrate(e,t,!0),1e3)}}).catch(n=>{this.pending.get(e)===t&&this.discard(e),this.manager.logger.debug(\"Failed to discover thread from event\",{safe:{},sensitive:{conversationId:e,error:n}})})}}}",
+  ].join("");
 }
 
 // Three modules of the signed chunk: the terminal status reducer with its
@@ -594,6 +586,13 @@ function runStageHook(env) {
   });
 }
 
+function seedChromeBrowserService(installDir) {
+  const client = path.join(installDir, "resources", "plugins", "openai-bundled", "plugins", "chrome", "scripts", "browser-service.mjs");
+  fs.mkdirSync(path.dirname(client), { recursive: true });
+  fs.writeFileSync(client, "export const upstreamBrowserService = true;\n");
+  return client;
+}
+
 function writeDesktopAppServerRemoteControlMarker(appDir) {
   const marker = path.join(appDir, ".codex-linux", "desktop-app-server-remote-control-enabled");
   fs.mkdirSync(path.dirname(marker), { recursive: true });
@@ -644,6 +643,7 @@ test("remote mobile stage hook preserves official single-instance and browser RP
       path.join(buildDir, "app-server-host.js"),
       applyLinuxRemoteMobileAppServerRemoteControlPatch(syntheticCurrentLocalAppServerLaunchBundle()),
     );
+    seedChromeBrowserService(installDir);
 
     const featuresConfigPath = path.join(tempRoot, "features.json");
     fs.writeFileSync(featuresConfigPath, JSON.stringify({ enabled: ["remote-mobile-control"] }));
@@ -682,6 +682,7 @@ test("remote mobile stage hook rejects a patched bootstrap copy without a patche
 
     fs.mkdirSync(buildDir, { recursive: true });
     fs.mkdirSync(path.dirname(marker), { recursive: true });
+    seedChromeBrowserService(installDir);
     fs.writeFileSync(
       path.join(buildDir, "early-bootstrap-824-3c24dda6dba622ec.js"),
       applyLinuxRemoteMobileAppServerRemoteControlPatch(syntheticCurrentLocalAppServerLaunchBundle()),
@@ -706,6 +707,49 @@ test("remote mobile stage hook rejects a patched bootstrap copy without a patche
   }
 });
 
+test("remote mobile stage hook preserves the browser service across repeated runs", () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-stage-"));
+  try {
+    const installDir = path.join(tempRoot, "package", "opt", "codex-desktop");
+    const client = seedChromeBrowserService(installDir);
+    const original = fs.readFileSync(client, "utf8");
+    const env = {
+      ARCH: "x64",
+      CODEX_UPSTREAM_APP_DIR: path.join(tempRoot, "upstream-app"),
+      INSTALL_DIR: installDir,
+      SCRIPT_DIR: REPO_ROOT,
+      WORK_DIR: path.join(tempRoot, "work"),
+    };
+    const first = runStageHook(env);
+    assert.equal(first.status, 0, first.stderr || first.stdout);
+    assert.doesNotMatch(first.stderr, /Chrome|bridge patch/);
+    const staged = fs.readFileSync(client, "utf8");
+    assert.equal(staged, original);
+    const second = runStageHook(env);
+    assert.equal(second.status, 0, second.stderr || second.stdout);
+    assert.equal(fs.readFileSync(client, "utf8"), staged);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("remote mobile stage hook does not require a legacy browser service", () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-stage-"));
+  try {
+    const result = runStageHook({
+      ARCH: "x64",
+      CODEX_UPSTREAM_APP_DIR: path.join(tempRoot, "upstream-app"),
+      INSTALL_DIR: path.join(tempRoot, "package", "opt", "codex-desktop"),
+      SCRIPT_DIR: REPO_ROOT,
+      WORK_DIR: path.join(tempRoot, "work"),
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.doesNotMatch(result.stderr, /browser-service|Chrome|bridge patch/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test("remote mobile stage hook rejects an incomplete local Desktop patch marker", () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-stage-"));
   try {
@@ -715,6 +759,7 @@ test("remote mobile stage hook rejects an incomplete local Desktop patch marker"
     const marker = path.join(installDir, ".codex-linux", "desktop-app-server-remote-control-enabled");
 
     fs.mkdirSync(buildDir, { recursive: true });
+    seedChromeBrowserService(installDir);
     fs.writeFileSync(path.join(buildDir, "app-server-host.js"), "globalThis.codexLinuxRemoteMobileLocalAppServerArgs=true;");
 
     const result = runStageHook({
@@ -750,6 +795,7 @@ test("remote mobile stage hook replaces an ownership marker symlink without foll
     );
     fs.writeFileSync(target, "preserved\n");
     fs.symlinkSync(target, marker);
+    seedChromeBrowserService(installDir);
 
     const result = runStageHook({
       ARCH: "x64",
@@ -1270,8 +1316,8 @@ test("Linux remote-mobile hydration rejects missing, duplicate, and partial life
     source.replace("this.context.threadStore.hydrateActiveThread(", "this.context.threadStore.loadThread("),
     source + source,
     source.replace(
-      ':("turn/started"',
-      ':/*codexLinuxRemoteMobileConversationHydration*/("turn/started"',
+      ':("turn/started"===n.method',
+      ':/*codexLinuxRemoteMobileConversationHydration*/("turn/started"===n.method',
     ),
   ];
 
@@ -1695,12 +1741,54 @@ test("Linux startup config guard upgrades a bundle patched before the guard exis
   assert.equal(upgraded.match(/function codexLinuxStartupCommandAppServerArgs/gu).length, 1);
 });
 
+test("Linux startup config patch refuses duplicate argument consumers", () => {
+  const source = syntheticStartupCommandAppServerLaunchBundle() +
+    "function duplicate(e){let r={args:uB()};return{args:[...r.args,...e.startupCommand?.args??[]]}}";
+  assert.equal(applyLinuxRemoteMobileAppServerRemoteControlPatch(source), source);
+  assert.equal(hasLinuxRemoteMobileLocalAppServerRemoteControlPatch(source), false);
+});
+
+test("Linux startup config guards both current local and WSL launch consumers", () => {
+  const source = syntheticStartupCommandAppServerLaunchBundle() +
+    'function wsl(e){let r={args:uB()};let b=[...r.args,...e.startupCommand?.args??[]];return b}';
+  const patched = applyLinuxRemoteMobileAppServerRemoteControlPatch(source);
+  assert.equal((patched.match(/\.\.\.codexLinuxStartupCommandAppServerArgs\(/gu) ?? []).length, 2);
+  assert.equal(applyLinuxRemoteMobileAppServerRemoteControlPatch(patched), patched);
+});
+
 test("Linux remote mobile app-server launch rejects an incomplete local patch marker", () => {
   const source = "globalThis.codexLinuxRemoteMobileLocalAppServerArgs=true;";
 
   assert.equal(applyLinuxRemoteMobileAppServerRemoteControlPatch(source), source);
   assert.equal(hasLinuxRemoteMobileLocalAppServerRemoteControlPatch(source), false);
 });
+
+for (const mode of ["native", "proxy"]) {
+  for (const signOut of [false, true]) {
+    test(`Linux startup policy read uses a one-shot CLI in ${mode} mode, sign-out ${signOut}`, () => {
+      const patched = applyLinuxRemoteMobileAppServerRemoteControlPatch(
+        syntheticStartupCommandAppServerLaunchBundle(),
+      );
+      const context = { JSON, module: { exports: {} }, process: { platform: "linux", env: {
+        CODEX_REMOTE_CONTROL_APP_SERVER_MODE: mode,
+        CODEX_REMOTE_CONTROL_APP_SERVER_PROXY_SOCKET: "%h/.codex/control.sock", HOME: "/home/tester",
+        CODEX_APP_SERVER_CHATGPT_BASE_URL: "https://example.test",
+      } } };
+      vm.runInNewContext(`${patched};module.exports=bc;`, context);
+      const startupArgs = ["--print-startup-config", "--startup-client-info", JSON.stringify({ name: "codex_desktop", version: "test" }),
+        ...(signOut ? ["--startup-sign-out"] : [])];
+      const args = Array.from(context.module.exports({ startupCommand: { args: startupArgs } }).args);
+      assert(!args.includes("--remote-control"), "A one-shot policy read must not enable the daemon");
+      assert(!args.includes("proxy"), "A one-shot policy read must not use the long-lived proxy");
+      assert(!args.includes("--sock"));
+      assert.deepEqual(args.slice(-startupArgs.length), startupArgs);
+      assert(args.includes("features.code_mode_host=true"));
+      assert(args.includes('chatgpt_base_url="https://example.test"'));
+      const ordinary = Array.from(context.module.exports({}).args);
+      assert(ordinary.includes(mode === "proxy" ? "proxy" : "--remote-control"));
+    });
+  }
+}
 
 test("Linux remote mobile app-server launch does not treat the legacy WSL path as the Desktop transport", () => {
   const source = syntheticLegacyWslAppServerLaunchBundle();
@@ -1912,6 +2000,33 @@ test("current reasoning-summary owner keeps durable mobile summaries off and pre
   );
 });
 
+test("reasoning-summary patch recognizes the current intervening request setup", () => {
+  const source = syntheticCurrentReasoningSummaryTurnStartBundle()
+    .replace('logger.info("Reasoning summary turn-start config resolved"',
+      'let previous=null;let keep=previous,payload={threadId:t,summary:ye,other:1};logger.info("Reasoning summary turn-start config resolved"')
+    .replace('return{summary:ye}', 'return{sent:payload}');
+  const patched = applyLinuxRemoteMobileReasoningSummaryPatch(source);
+  assert.notEqual(patched, source);
+  assert.equal(applyLinuxRemoteMobileReasoningSummaryPatch(patched), patched);
+});
+
+test("reasoning-summary patch supports an inline turn resolver", async () => {
+  const source = syntheticCurrentReasoningSummaryTurnStartBundle();
+  const split = source.indexOf("async function QWt");
+  const resolver = source.slice(0, split).replace("async function HWt(", "async function(");
+  const inline = source.slice(split).replace("return await HWt(", `return await ${resolver}(`);
+  const patched = applyLinuxRemoteMobileReasoningSummaryPatch(inline);
+  assert.notEqual(patched, inline);
+  assert.equal(applyLinuxRemoteMobileReasoningSummaryPatch(patched), patched);
+  const context = { gh: { ZJ: host => host === "local" }, logger: { info() {} },
+    navigator: { userAgent: "Linux" }, module: { exports: {} } };
+  vm.runInNewContext(`${patched};module.exports=QWt`, context);
+  const manager = { getDefaultFeatureOverride: () => true, getHostId: () => "local" };
+  const result = await context.module.exports(manager, null, { request: {} }, null, null,
+    { latestThreadSettings: { summary: "auto" }, initialParams: {}, configRequirements: {}, mode: "durable" });
+  assert.equal(result.summary, "none");
+});
+
 test("Aeon summaries keep their upstream override outside local Linux durable turns", async () => {
   const source = syntheticCurrentReasoningSummaryTurnStartBundle();
   const patched = applyLinuxRemoteMobileReasoningSummaryPatch(source);
@@ -1966,6 +2081,46 @@ test("Linux remote mobile reasoning-summary patch reports upstream drift", () =>
   assert.deepEqual(warnings, [
     "WARN: Could not find reasoning-summary turn-start log marker - skipping Linux remote mobile summary patch",
   ]);
+});
+
+test("signed durable host owns unknown-conversation hydration and ordered replay", {
+  skip: !process.env.CODEX_REMOTE_MOBILE_SIGNED_APP_SHARED,
+}, () => {
+  const source = fs.readFileSync(process.env.CODEX_REMOTE_MOBILE_SIGNED_APP_SHARED, "utf8");
+  const anchors = [
+    "threadStartedNotificationDeferral.bufferNotification(c,a)",
+    "this.manager.getHostId()!==`durable`",
+    "n.method!==`turn/started`&&n.method!==`turn/completed`",
+    "this.beginDiscovery(i,t),this.buffer.buffer(e,t)",
+    "this.buffer.begin(e),this.hydrate(e,n,!1)",
+    "this.context.threadStore.hydrateActiveThread(e,r).then",
+    "this.buffer.release(e,mx(t,this.context.turnMergePolicy)",
+    "this.manager.onNotification(e.method,e.params,t,r,n)",
+  ];
+  for (const anchor of anchors) {
+    assert.equal(source.split(anchor).length - 1, 1, anchor);
+  }
+  const hydration = remoteMobilePatchDescriptors.filter(({ id }) =>
+    id === "linux-remote-mobile-conversation-hydration");
+  assert.equal(hydration.length, 1);
+  assert.equal(hydration[0].assetMatch(source), true);
+  const patched = hydration[0].apply(source);
+  assert.notEqual(patched, source);
+  assert.equal(hydration[0].apply(patched), patched);
+  for (const anchor of anchors.slice(3)) assert.equal(patched.split(anchor).length - 1, 1, anchor);
+});
+
+test("signed turn-start request keeps the mobile summary override fail closed", {
+  skip: !process.env.CODEX_REMOTE_MOBILE_SIGNED_APP_SHARED,
+}, () => {
+  const source = fs.readFileSync(process.env.CODEX_REMOTE_MOBILE_SIGNED_APP_SHARED, "utf8");
+  const patched = applyLinuxRemoteMobileReasoningSummaryPatch(source);
+  assert.notEqual(patched, source);
+  assert.equal(patched.split("codexLinuxRemoteMobileReasoningSummaryNone").length - 1, 1);
+  assert.equal(applyLinuxRemoteMobileReasoningSummaryPatch(patched), patched);
+  const drifted = source.replace("model_reasoning_summary??", "model_reasoning_summary_value??");
+  assert.notEqual(drifted, source);
+  assert.equal(applyLinuxRemoteMobileReasoningSummaryPatch(drifted), drifted);
 });
 
 test("Linux remote-control client revoke resets current setup state after the last client is removed", () => {
@@ -2065,6 +2220,19 @@ test("Linux remote-control load gate enables remote-control environment loading"
   assert.deepEqual(gates, ["1042620455"]);
 });
 
+test("Linux remote-control load gate supports the current inline Rspack export", () => {
+  const source = rspackChunk(24191, 'PIwo(e,t,n){var o=n("statsig");let d={key:"features.remote_connections"};n.d(t,{},{mC:function(){return(0,o.Zj)("1042620455")}})}');
+  const patched = applyLinuxRemoteControlLoadGatePatch(source);
+  assert.notEqual(patched, source);
+  assert.equal(applyLinuxRemoteControlLoadGatePatch(patched), patched);
+  const gates = [];
+  for (const userAgent of ["X11; Linux x86_64", "Macintosh"]) {
+    const { mC } = loadRspackModule(patched, "PIwo", { statsig: { Zj: gate => { gates.push(gate); return false; } } }, { navigator: { userAgent } });
+    assert.equal(mC(), userAgent.includes("Linux"));
+  }
+  assert.deepEqual(gates, ["1042620455"]);
+});
+
 test("Linux remote-control load gate rejects non-current and ambiguous shapes", () => {
   const current = syntheticRemoteConnectionVisibilityBundle();
   for (const source of [
@@ -2145,6 +2313,27 @@ test("Linux remote-control visibility patch handles current use-plugin gate shap
   const renamed = applyLinuxRemoteControlVisibilityPatch(source.replace("slingshotEnabled:t}){return t&&", "slingshotEnabled:n}){return n&&"));
   assert.doesNotThrow(() => new Function(renamed.replace(/export\{[^}]*\};?$/, "")));
   assert.equal(applyLinuxRemoteControlVisibilityPatch(patched), patched);
+});
+
+test("Linux remote-control visibility recognizes only its complete marked owner after the UI patch", () => {
+  const mobile = applyLinuxRemoteControlVisibilityPatch(syntheticCurrentUsePluginVisibilityBundle());
+  const combined = mobile.replace(
+    "/*codexLinuxRemoteControlVisibilityEnabled*/",
+    "/*codexLinuxRemoteControlVisibilityEnabled*//*codexLinuxRemoteControlUiVisibilityEnabled*/",
+  );
+  assert.deepEqual(
+    captureWarnings(() => applyLinuxRemoteControlVisibilityPatch(combined)),
+    { result: combined, warnings: [] },
+  );
+
+  for (const partial of [
+    combined.replace("e?.accessRequired!==!0", "e?.accessRequired===!1"),
+    combined.replace("/*codexLinuxRemoteControlVisibilityEnabled*/", ""),
+    combined + combined,
+  ]) {
+    const { result } = captureWarnings(() => applyLinuxRemoteControlVisibilityPatch(partial));
+    assert.equal(result, partial);
+  }
 });
 
 test("Linux mobile setup copy does not refer to Mac-only Computer Use", () => {
@@ -2257,6 +2446,16 @@ test("Linux remote-connections refresh patch shortens polling and refreshes on r
   assert.match(patched, /document\.removeEventListener\(`visibilitychange`,codexLinuxRemoteConnectionsRefreshNow\)/);
   assert.match(patched, /window\.removeEventListener\(`resume`,codexLinuxRemoteConnectionsRefreshNow\)/);
   assert.equal(applyLinuxRemoteConnectionsRefreshPatch(patched), patched);
+});
+
+test("Linux remote-connections refresh supports an inline async poll", () => {
+  const source = 'eB=()=>{let e=null,t=!1,n=window.setInterval(()=>{(async()=>{t||(t=!0,e=new AbortController,await (async()=>{await oI(e.signal)})().finally(()=>{e=null,t=!1}))})()},15e3);return()=>{e?.abort(),window.clearInterval(n)}}';
+  const patched = applyLinuxRemoteConnectionsRefreshPatch(source);
+  assert.notEqual(patched, source);
+  assert.match(patched, /window\.setInterval\(\(\)=>\{codexLinuxRemoteConnectionsRefreshTick\(\)\},5e3\)/);
+  assert.match(patched, /await oI\(e\.signal\)/);
+  assert.equal(applyLinuxRemoteConnectionsRefreshPatch(patched), patched);
+  assert.doesNotThrow(() => new vm.Script(patched));
 });
 
 test("Linux remote-connections refresh patch warns when upstream refresh needles drift", () => {
@@ -2398,6 +2597,15 @@ test("status guard preserves local responses and non-Linux remote reads", async 
   const skipped = remoteStatusHarness({ skip: true }).connect("durable");
   assert.deepEqual(skipped.calls, []);
   assert.equal(typeof skipped.cleanup, "function");
+});
+
+test("status guard supports an anonymous upstream subscription export", () => {
+  const source = syntheticAppServerManagerStatusBundle().replace("function p(e,t,n,r){", "var p=function(e,t,n,r){");
+  const patched = applyLinuxRemoteControlStatusReadGuardPatch(source);
+  assert.notEqual(patched, source);
+  assert.match(patched, /var p=function\(e,t,n,r\)\{function codexLinuxRemoteControlShouldReadStatus/);
+  assert.equal(applyLinuxRemoteControlStatusReadGuardPatch(patched), patched);
+  assert.doesNotThrow(() => new vm.Script(patched));
 });
 
 test("status guard rejects incomplete, duplicate, mixed, and marker-only contracts", () => {
@@ -2877,6 +3085,27 @@ test("upstream auto-connect service preserves an explicit settings choice", asyn
       changed: false,
     });
 
+    const currentCaller = 'async function np(e){let{hostId:h,autoConnect:a}=e,t=T.appServices.remoteConnections;if(null==t)throw Error("Remote connections are unavailable");return t.setAutoConnect({hostId:h,autoConnect:a})}';
+    fs.writeFileSync(path.join(assetsDir, "async", "14625.95f35fcee5.js"), currentCaller);
+    assert.deepEqual(validateLinuxRemoteControlAutoConnectContract(root), { matched: true, changed: false });
+
+    // Current upstream has both a service owner and a settings caller. The
+    // owner is not a second caller, and cannot substitute for a missing one.
+    const currentService = 'class ConnectionsService{async setRemoteControlEnabled(e){if(!this.canSetRemoteControlEnabled()){let e=this.connections.catalog.read().remoteControl;if(null==e)throw Error("Remote control connections are unavailable");return{remoteControlConnections:e}}return this.connections.setRemoteControlConnectionsEnabled(e.enabled)}getState(e){return this.connections.appServerConnectionState(e)}setAutoConnect(e){return this.connections.setRemoteConnectionAutoConnect(e.hostId,e.autoConnect)}}';
+    fs.writeFileSync(path.join(buildDir, "early-bootstrap-45-628adb74a9c47df1.js"), currentService);
+    assert.deepEqual(validateLinuxRemoteControlAutoConnectContract(root), { matched: true, changed: false });
+    fs.appendFileSync(path.join(assetsDir, "async", "14625.95f35fcee5.js"), callerSource);
+    let outcome = captureWarnings(() => validateLinuxRemoteControlAutoConnectContract(root));
+    assert.equal(outcome.result.matched, false);
+    assert.match(outcome.result.reason, /service=1, caller=2/);
+    fs.unlinkSync(path.join(assetsDir, "async", "14625.95f35fcee5.js"));
+    outcome = captureWarnings(() => validateLinuxRemoteControlAutoConnectContract(root));
+    assert.equal(outcome.result.matched, false);
+    assert.match(outcome.result.reason, /service=1, caller=0/);
+
+    fs.writeFileSync(path.join(buildDir, "early-bootstrap-45-628adb74a9c47df1.js"), serviceSource);
+    fs.writeFileSync(path.join(assetsDir, "async", "14625.95f35fcee5.js"), callerSource);
+
     const calls = [];
     const context = {
       T: { appServices: { remoteConnections: null } },
@@ -2916,6 +3145,7 @@ test("patched Linux device-key provider signs upstream-canonical enrollment and 
   try {
     const sharedConfigDirectory = path.join(configHome, "codex-desktop");
     fs.mkdirSync(sharedConfigDirectory, { mode: 0o755 });
+    fs.chmodSync(sharedConfigDirectory, 0o755);
     const patched = applyLinuxRemoteControlDeviceKeyPatch(syntheticMainBundle());
     const context = {
       Buffer,
@@ -3383,6 +3613,81 @@ test("Linux device-key store migrates the legacy schema on the next write", asyn
   }
 });
 
+test("remote control wizard targets the runtime's shared store only after exact confirmation", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "remote-control-wizard-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const wizard = path.resolve(__dirname, "../../scripts/bootstrap-wizard.sh");
+  const source = fs.readFileSync(wizard, "utf8");
+  const main = source.indexOf("\nmain() {");
+  assert.ok(main > 0);
+  const helpers = source.slice(0, main);
+
+  for (const [appId, xdg, root] of [
+    ["codex-desktop", "", path.join(home, ".config")],
+    ["rosterloom", "  " + path.join(home, "custom config") + "  ", path.join(home, "custom config")],
+  ]) {
+    const env = { HOME: home, PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter), XDG_CONFIG_HOME: xdg,
+      CODEX_LINUX_APP_ID: appId, PACKAGE_NAME: appId, CODEX_BOOTSTRAP_CLEANUP_FEATURES: "remote-mobile-control" };
+    const client = createPatchedDeviceKeyClient(xdg, {}, env);
+    await client.createDeviceKey("allow_os_protected_nonextractable");
+    const { store } = remoteControlKeyStorePaths(root);
+    assert.ok(fs.existsSync(store));
+
+    const run = (commands, input = "") => {
+      const result = spawnSync("bash", ["-c", helpers + "\n" + commands, wizard], { env, input, encoding: "utf8" });
+      assert.equal(result.status, 0);
+      return result.stdout;
+    };
+    assert.ok(run("print_safe_disable_guidance remote-mobile-control").includes("Not deleting " + store));
+    assert.ok(run("CODEX_BOOTSTRAP_DRY_RUN=1 run_feature_cleanup").includes("Would delete: " + store));
+    const cleanup = "noninteractive_mode() { return 1; }\nrun_feature_cleanup";
+    const otherStore = path.join(root, "rosterloom", path.basename(path.dirname(store)), path.basename(store));
+    fs.mkdirSync(path.dirname(otherStore), { recursive: true });
+    fs.writeFileSync(otherStore, "fixture");
+    for (const answer of ["", "DELETE " + otherStore]) {
+      assert.ok(run(cleanup, answer + "\n").includes("Skipped " + store));
+      assert.ok(fs.existsSync(store));
+    }
+    assert.ok(run(cleanup, "DELETE " + store + "\n").includes("Deleted " + store));
+    assert.ok(!fs.existsSync(store));
+    assert.ok(fs.existsSync(otherStore));
+    fs.symlinkSync(otherStore, store);
+    run(cleanup, "DELETE " + store + "\n");
+    assert.ok(fs.lstatSync(store).isSymbolicLink());
+    assert.ok(fs.existsSync(otherStore));
+  }
+});
+
+test("device-key confirmation rejects a replaced directory or rotated key", async (t) => {
+  const helper = path.resolve(__dirname, "../../scripts/lib/remote-control-key-cleanup.py");
+  for (const swap of ["directory", "file"]) {
+    const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "remote-control-rotation-"));
+    t.after(() => fs.rmSync(configHome, { recursive: true, force: true }));
+    const client = createPatchedDeviceKeyClient(configHome);
+    await client.createDeviceKey("allow_os_protected_nonextractable");
+    const { directory, store } = remoteControlKeyStorePaths(configHome);
+    const proc = spawn("python3", [helper, "confirm", store], { stdio: ["pipe", "pipe", "pipe"], timeout: 5000 });
+    const closed = once(proc, "close");
+    t.after(() => { if (proc.exitCode === null) proc.kill(); });
+    let output = "";
+    for await (const chunk of proc.stdout) {
+      output += chunk;
+      if (!output.endsWith("to skip: ")) continue;
+      if (swap === "directory") {
+        fs.renameSync(directory, directory + ".old");
+        fs.mkdirSync(directory, { mode: 0o700 });
+      } else {
+        fs.renameSync(store, store + ".old");
+      }
+      fs.writeFileSync(store, "replacement", { mode: 0o600 });
+      proc.stdin.end("DELETE " + store + "\n");
+    }
+    assert.equal((await closed)[0], 0);
+    assert.equal(fs.readFileSync(store, "utf8"), "replacement");
+    assert.ok(fs.existsSync(swap === "directory" ? path.join(directory + ".old", path.basename(store)) : store + ".old"));
+  }
+});
+
 test("Linux device-key store moves the previous key file into its private directory", async () => {
   const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-path-migration-"));
   try {
@@ -3509,6 +3814,7 @@ test("Linux device-key store enforces paths, permissions, and size bounds", asyn
     const directoryModeHome = path.join(root, "directory-mode");
     const directoryModePaths = remoteControlKeyStorePaths(directoryModeHome);
     fs.mkdirSync(directoryModePaths.directory, { recursive: true, mode: 0o755 });
+    fs.chmodSync(directoryModePaths.directory, 0o755);
     await assert.rejects(
       () => createPatchedDeviceKeyClient(directoryModeHome).createDeviceKey("test"),
       /directory permissions must be 0700/,

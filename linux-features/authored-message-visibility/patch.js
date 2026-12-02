@@ -1,5 +1,6 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
 const { escapeRegExp, findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
 
 // Complete activity classifier from the current signed rspack/SWC package.
@@ -17,6 +18,14 @@ const classifierHead = new RegExp(
   "g",
 );
 const recovery = "Disable authored-message-visibility and rebuild, or update its patch for the current official package.";
+const INLINE_MARKER = "codexLinuxPersistentAuthoredMessagesV1";
+const inlinePartition = new RegExp(
+  String.raw`(?<prefix>"standalone"===(?<unit>${identifier}).kind&&\(${call}\(\k<unit>\.item\.item,${identifier}\)\|\|\((?<item>${identifier})=\k<unit>\.item\.item,(?<following>${identifier})=${identifier}<${identifier},)` +
+  String.raw`(?:(?<predicate>"assistant-message"===\k<item>\.type\?${call}\(\k<item>\):"user-message"===\k<item>\.type&&\([^{}]{1,1100}?!\k<following>\))` +
+  String.raw`|(?<patched>/\*${INLINE_MARKER}\*/\["assistant-message","user-message"\]\.includes\(\k<item>\.type\)))` +
+  String.raw`(?=\)\)\?${identifier}\.push\(\k<unit>\):${identifier}\.push\(\k<unit>\)\}return\{collapsibleUnits:)`,
+  "g",
+);
 
 function classifierShape(source, match) {
   const open = match.index + match[0].indexOf("){if(") + 1;
@@ -53,31 +62,43 @@ function classifierShape(source, match) {
 }
 
 function applyAuthoredMessageVisibilityPatch(source) {
-  const current = new RegExp(
-    String.raw`(?<prefix>"standalone"===(${identifier})\.kind&&\(\(0,${identifier}\.${identifier}\)\(\2\.item\.item,[^)]+\)\|\|\((?<item>${identifier})=\2\.item\.item,(?<before>${identifier})=[^,;]+,"assistant-message"===\k<item>\.type\?)(?<assistant>\(0,${identifier}\.${identifier}\)\(\k<item>\))(?<middle>:"user-message"===\k<item>\.type&&\()(?<user>"pending"===\k<item>\.steeringStatus[\s\S]{0,500}?!\k<before>)(?<suffix>\)\)\)\?${identifier}\.push\(\2\):${identifier}\.push\(\2\))`,
-    "g",
-  );
-  const currentMatches = [...source.matchAll(current)];
-  if (currentMatches.length === 1) {
-    const match = currentMatches[0];
-    if (match.groups.assistant.startsWith("!0||") && match.groups.user.startsWith("!0||")) return source;
-    const replacement = `${match.groups.prefix}!0||${match.groups.assistant}${match.groups.middle}!0||${match.groups.user}${match.groups.suffix}`;
-    return source.slice(0, match.index) + replacement + source.slice(match.index + match[0].length);
-  }
   const shapes = [...source.matchAll(classifierHead)].map((match) => classifierShape(source, match));
-  const original = shapes.filter((shape) => shape?.original);
+  const current = shapes.filter((shape) => shape?.original);
   const patched = shapes.filter((shape) => shape != null && !shape.original);
-  if (shapes.length === 1 && patched.length === 1) return source;
-  if (shapes.length !== 1 || original.length !== 1) {
-    console.warn(`WARN: authored-message-visibility: expected one complete activity classifier, found ${original.length} original and ${patched.length} patched of ${shapes.length}. ${recovery}`);
+  if (shapes.length === 0) {
+    const existingInline = source.split(INLINE_MARKER).length - 1;
+    const inline = [...source.matchAll(inlinePartition)];
+    if (existingInline === 1 && inline.length === 1 && inline[0].groups.patched && source.includes("isPersistentDynamicTool:")) {
+      recordStrategy("persistent-messages", "already-applied");
+      return source;
+    }
+    if (existingInline === 0 && inline.length === 1 && source.includes("isPersistentDynamicTool:")) {
+      const { prefix, predicate, item } = inline[0].groups;
+      const expected = ["steeringStatus", "followsInterruptedFinalAnswer", "isHistoricalSteering",
+        "questionReplies", "codexDelegation", "wasInHistoryPreview", "deliveryStatus", "hookFeedback"];
+      if (predicate != null && expected.every(key => predicate.includes(`${item}.${key}`))) {
+        recordStrategy("persistent-messages", "upstream");
+        return source.replace(inline[0][0], () =>
+          prefix + `/*${INLINE_MARKER}*/["assistant-message","user-message"].includes(${item}.type)`);
+      }
+    }
+  }
+  if (shapes.length === 1 && patched.length === 1) {
+    recordStrategy("persistent-messages", "already-applied");
     return source;
   }
-  const [{ start, body, assistant, user, userPatched }] = original;
+  if (shapes.length !== 1 || current.length !== 1) {
+    recordStrategy("persistent-messages", "none");
+    console.warn(`WARN: authored-message-visibility: expected one complete activity classifier, found ${current.length} original and ${patched.length} patched of ${shapes.length}. ${recovery}`);
+    return source;
+  }
+  const [{ start, body, assistant, user, userPatched }] = current;
   const replacement = body
     .slice(0, assistant.index + assistant[0].indexOf("?") + 1) + "!0||" +
     body.slice(assistant.index + assistant[0].indexOf("?") + 1);
   const patchedBody = replacement
     .slice(0, -user.length) + userPatched;
+  recordStrategy("persistent-messages", "upstream");
   return source.slice(0, start) + patchedBody + source.slice(start + body.length);
 }
 

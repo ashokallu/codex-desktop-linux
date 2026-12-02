@@ -1,5 +1,7 @@
 "use strict";
 
+const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.js");
+
 const identifier = "[A-Za-z_$][\\w$]*";
 const dockIconResourceHelper = "codexLinuxDockIconResourcePath";
 const dockIconPatchMarker = "codexLinuxDockIcon";
@@ -166,12 +168,20 @@ function applyCurrentDockIconMainPatch(source, current) {
 }
 
 function applyDockIconMainPatch(source) {
-  if (patchedMainContract(source)) return source;
+  if (patchedMainContract(source)) {
+    recordStrategy("appearance-dock-icon-main-process", "already-applied");
+    return source;
+  }
   const current = currentMainContract(source);
-  if (current != null) return applyCurrentDockIconMainPatch(source, current);
+  if (current != null) {
+    const patched = applyCurrentDockIconMainPatch(source, current);
+    recordStrategy("appearance-dock-icon-main-process", patched === source ? "none" : "upstream");
+    return patched;
+  }
   console.warn(
     "WARN: Could not find the complete current Dock icon main-process contract - skipping Dock icon main patch",
   );
+  recordStrategy("appearance-dock-icon-main-process", "none");
   return source;
 }
 
@@ -202,20 +212,30 @@ function dockIconSettingsContract(source) {
 
 function applyDockIconSettingsPatch(source) {
   const contract = dockIconSettingsContract(source);
-  if (contract === "patched") return source;
+  if (contract === "patched") {
+    recordStrategy("appearance-dock-icon-settings-row", "already-applied");
+    return source;
+  }
   if (contract !== "current") {
     console.warn("WARN: Could not find the current Dock icon settings contract - skipping Dock icon settings patch");
+    recordStrategy("appearance-dock-icon-settings-row", "none");
     return source;
   }
   const match = oneMatch(source, currentSettingsGatePattern);
   const platform = match.groups.platform;
   const gate = `return"macOS"!==${platform}`;
   const offset = match[0].indexOf(gate) + gate.length;
-  return replaceMatch(
+  const patched = replaceMatch(
     source,
     match,
     `${match[0].slice(0, offset)}&&"linux"!==${platform}${match[0].slice(offset)}`,
   );
+  if (dockIconSettingsContract(patched) !== "patched") {
+    recordStrategy("appearance-dock-icon-settings-row", "none");
+    return source;
+  }
+  recordStrategy("appearance-dock-icon-settings-row", "upstream");
+  return patched;
 }
 
 const descriptors = [

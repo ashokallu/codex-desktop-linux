@@ -7,6 +7,11 @@ const vm = require("node:vm");
 const descriptors = require("./patch.js");
 const fixture = fs.readFileSync(path.join(__dirname, "fixtures/current-native-applications.js"), "utf8");
 const patch = source => descriptors.find(({ id }) => id === "native-applications")?.apply(source) ?? source;
+const desktopFixture = fixture
+  .replace("function makeServices(){let G=function(){",
+    "class TestHandler{constructor(){this.desktopServices=function({}){let service=function(){")
+  .replace("}();return{nativeApplications:G,workspaceRoots:null}}class TestHandler{constructor(){this.desktopServices=makeServices()}}",
+    "}();return{nativeApplications:service}}({})}get nativeApplications(){return this.desktopServices.nativeApplications}}");
 
 test("current signed native Applications factory has a Linux metadata implementation", () => {
   const patched = patch(fixture);
@@ -15,7 +20,7 @@ test("current signed native Applications factory has a Linux metadata implementa
   assert.equal(patch(patched), patched);
 });
 
-function metadataService(platform, { windows = [{ app_id: "org.editor", wm_class: "Editor", title: "Document", window_id: 42, focused: true }], backendFailure = false } = {}) {
+function metadataService(platform, { windows = [{ app_id: "org.editor", wm_class: "Editor", title: "Document", window_id: 42, focused: true }], backendFailure = false, source = fixture } = {}) {
   const calls = [];
   const desktop = "/xdg/applications/org.editor.desktop";
   const icon = "/icons/editor.svg";
@@ -45,7 +50,7 @@ function metadataService(platform, { windows = [{ app_id: "org.editor", wm_class
     exports: {},
   };
   context.globalThis = context;
-  vm.runInNewContext(patch(fixture), context);
+  vm.runInNewContext(patch(source), context);
   // Evaluate the module factory the way the rspack runtime does.
   Object.values(context.exports.modules)[0]({}, {}, () => { throw Error("unexpected module require"); });
   return { service: context.makeNativeApplications(), native, calls };
@@ -59,6 +64,9 @@ test("Linux native metadata uses direct arrays, nullable lookup, and both icon s
   assert.equal(apps[0].bundleId, "org.editor");
   assert.equal(apps[0].appPath, "/xdg/applications/org.editor.desktop");
   assert.equal(apps[0].displayName, "Editor");
+  for (const leaked of ["pid", "backend", "clientType", "linuxAppId", "wmClass"]) {
+    assert.equal(Object.hasOwn(apps[0], leaked), false, `unexpected metadata field ${leaked}`);
+  }
   assert.equal((await service.getByBundleId("ORG.EDITOR")).windowId, 42);
   assert.equal(await service.getByBundleId("missing"), null);
   assert.equal(await service.getByBundleId({ appPath: "/secret" }), null);
@@ -74,17 +82,35 @@ test("Linux native metadata uses direct arrays, nullable lookup, and both icon s
 });
 
 test("native macOS and Windows metadata services remain unchanged", async () => {
-  for (const platform of ["darwin", "win32"]) {
-    const { service, native, calls } = metadataService(platform);
-    assert.equal(service.list, native.list);
-    assert.equal((await service.getByBundleId("official-app")).displayName, "Official");
-    assert.equal((await service.getIcon({ appPath: "/official", size: "small" })).iconSmall, "official-small");
-    const medium = await service.getIcon({ appPath: "/official", size: "medium" });
-    assert.equal(medium.iconSmall, null);
-    assert.equal(medium.iconMedium, "official-medium");
-    assert.equal(calls.length, 0);
+  for (const source of [fixture, desktopFixture]) {
+    for (const platform of ["darwin", "win32"]) {
+      const { service, native, calls } = metadataService(platform, { source });
+      assert.equal(service.list, native.list);
+      assert.equal((await service.getByBundleId("official-app")).displayName, "Official");
+      assert.equal((await service.getIcon({ appPath: "/official", size: "small" })).iconSmall, "official-small");
+      const medium = await service.getIcon({ appPath: "/official", size: "medium" });
+      assert.equal(medium.iconSmall, null);
+      assert.equal(medium.iconMedium, "official-medium");
+      assert.equal(calls.length, 0);
+    }
   }
   assert.equal(metadataService("freebsd").service, undefined);
+});
+
+test("desktop services factory preserves the native metadata binding", async () => {
+  const patched = patch(desktopFixture);
+  assert.notEqual(patched, desktopFixture);
+  assert.doesNotThrow(() => new vm.Script(patched));
+  assert.equal(patch(patched), patched);
+  const { service } = metadataService("linux", { source: desktopFixture });
+  assert.equal((await service.list())[0].bundleId, "org.editor");
+  for (const changed of [
+    desktopFixture.replace("nativeApplications:service", "nativeApplications:other"),
+    desktopFixture.replace("nativeApplications:this.desktopServices.nativeApplications", "nativeApplications:this.other.nativeApplications"),
+    desktopFixture.replace("return{nativeApplications:service}", "service();return{nativeApplications:service}"),
+    desktopFixture + desktopFixture,
+    patched.replace('if("linux"===process.platform)return codexLinuxNativeApplications();', ""),
+  ]) assert.throws(() => patch(changed), /native Applications contract drift/);
 });
 
 test("Linux metadata is a bounded running-window inventory and backend failure stays empty", async () => {

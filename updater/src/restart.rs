@@ -39,7 +39,7 @@ mod tests {
     #[test]
     fn same_file_is_not_a_replacement() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let binary = temp.path().join("codex-update-manager");
+        let binary = temp.path().join("rosterloom-update-manager");
         fs::write(&binary, b"current")?;
 
         assert_eq!(replacement_at(&binary, &binary), None);
@@ -49,8 +49,8 @@ mod tests {
     #[test]
     fn different_inode_is_a_replacement_even_with_identical_contents() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let running = temp.path().join("codex-update-manager.old");
-        let installed = temp.path().join("codex-update-manager");
+        let running = temp.path().join("rosterloom-update-manager.old");
+        let installed = temp.path().join("rosterloom-update-manager");
         fs::write(&running, b"same updater")?;
         fs::write(&installed, b"same updater")?;
 
@@ -61,11 +61,11 @@ mod tests {
     #[test]
     fn missing_installed_binary_is_not_a_replacement() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let running = temp.path().join("codex-update-manager.old");
+        let running = temp.path().join("rosterloom-update-manager.old");
         fs::write(&running, b"current")?;
 
         assert_eq!(
-            replacement_at(&running, &temp.path().join("codex-update-manager")),
+            replacement_at(&running, &temp.path().join("rosterloom-update-manager")),
             None
         );
         Ok(())

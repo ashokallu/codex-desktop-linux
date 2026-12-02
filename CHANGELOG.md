@@ -1,6 +1,7 @@
 # Changelog
 
-All notable changes to this project are documented in this file.
+This file includes historical changes from the upstream community wrapper.
+Older package names and paths describe the releases listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
@@ -8,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - Synchronize the embedded Computer Use backend through standalone v0.7.66.
-  MCP initialization reports 0.7.66. Screenshots come from `grim` ahead of the DBus routes on a
+  MCP initialization reports 0.7.66-community.1. Screenshots come from `grim` ahead of the DBus routes on a
   Wayland session whose compositor implements wlr-screencopy (Sway, Hyprland,
   niri, river, labwc) when grim is installed;
   `CODEX_COMPUTER_USE_SCREENSHOT_BACKEND=grim` (standalone alias
@@ -27,98 +28,89 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- Synchronize the embedded Computer Use backend to standalone v0.7.62. The
-  crate is 0.7.62. Background `scroll` works on a rotated or flipped monitor:
-  the touch pan's device values undo the turn the compositor gives the
-  virtual touchscreen (mutter by the whole output transform, KWin by the
-  rotation without the flip). On KDE an output rotation `kscreen-doctor -j`
-  cannot give is no route (the notice, then focused input) instead of an
-  error on every call.
-- Synchronize the embedded Computer Use backend to standalone v0.7.61 (and
-  the v0.7.60 fix). The crate is 0.7.61, the standalone version; the server
-  version now comes from the crate, so `server.rs` has no literal to bump.
-  `get_app_state`, `get_tree_page` and post-action `include_tree` take
-  `tree_detail` (`minimal`, `compact` or `full`) and `max_tree_bytes`,
-  `get_tree_page` searches the cached snapshot (`query`, `role`, `within`),
-  and `accessibility_tree_partial: true` marks a result that holds only the
-  leading nodes. Background `click` and `scroll` take `relative: true` with a
-  window target. `run_batch` runs up to 100 desktop calls in one. `js` and
-  `js_reset`, a persistent Node.js REPL, are opt-in on stdio with
-  `CODEX_COMPUTER_USE_ENABLE_REPL=1` or `CODEX_COMPUTER_USE_REPL_ONLY=1`
-  (`CODEX_COMPUTER_USE_NODE_BIN` picks Node; standalone `COMPUTER_USE_LINUX_*`
-  names apply only when the Codex name is unset) and never over HTTP. On KDE
-  Plasma the KWin tablet check reads KWin's wrapper, Xwayland child or systemd
-  unit when KWin's own environment is unreadable.
-- The in-app Computer Use adapter sends `click` and `scroll` with
-  `delivery: "background"`, so on GNOME and KDE Plasma Wayland (virtual pen
-  and touchscreen) and on X11 and sway (agent seat) they no longer move the
-  user's pointer. Where no background route exists, the backend's one-time
-  notice reaches the agent as an error and nothing is sent or replayed;
-  repeating the call uses normal focused input. A background refusal says to
-  pass `background: false`, which sends that call through focused input. The
-  host validator accepts `delivery: "background"` only.
-- Synchronize the embedded Computer Use backend to standalone v0.7.59. The
-  crate and the `server.rs` literal are 0.7.59, the standalone version. KDE
-  Plasma Wayland (KWin 6.3 and later) gets the virtual pen and touchscreen for
-  `click`, `drag` and `scroll` with `delivery: "background"`, as routes
-  `kwin-pen` and `kwin-touch`: KWin maps the devices through
-  `org.kde.KWin.InputDevice`, the point is checked against KWin's stacking
-  order on the current desktop and activity, Show Desktop and full-screen
-  effects refuse the call, and the server removes what KWin wrote for these
-  devices into `kcminputrc` once they are gone. On GNOME 48 and later a
-  background right click no longer arrives as a middle click (and the other
-  way round): the server sets the stylus button actions for its own pen. A
-  background scroll right after a background click or drag now pans: the pen
-  leaves proximity at the end of each action instead of hovering for 8 seconds.
-- Synchronize the embedded Computer Use backend to standalone v0.7.58. The
-  crate and the `server.rs` literal are 0.7.58, the standalone version. On
-  GNOME Wayland, `click`, `drag` and `scroll` with `delivery: "background"`
-  and a window target go through a virtual pen and touchscreen, so the user's
-  mouse pointer stays where it is: left, right and middle clicks are a pen tap
-  and the upper and lower barrel buttons, a drag is a pen stroke inside one
-  window, and a scroll is a one-finger touch pan. The point must be on the
-  target window with no window above it, checked through the Codex GNOME Shell
-  extension; a locked screen or an open overview refuses the call. A tap or a
-  touch still focuses the window, apps without tablet support never see the
-  pen, and the pen hovers for 8 seconds. `drag` takes `delivery` and a window
-  target. Results name the route `gnome-pen` or `gnome-touch`, `doctor`
-  reports `capabilities.background_pointer`, and a successful pen or touch
-  action moves the avatar cursor. The devices are named
-  `codex-computer-use-linux virtual pen` and `... virtual touch`.
-- Synchronize the embedded Computer Use backend to standalone v0.7.57. The
-  crate and the `server.rs` literal are 0.7.57, the standalone version.
-  `type_text` and `press_key` take `delivery: "background"`, which reaches the
-  target without moving the user's keyboard focus: an element from
-  `get_app_state` through AT-SPI EditableText or its action, a browser tab over
-  DevTools when `CODEX_COMPUTER_USE_DEVTOOLS` (or the standalone
-  `COMPUTER_USE_LINUX_DEVTOOLS`) names a loopback port or a
-  `DevToolsActivePort` file, and a terminal by tty through kitty remote control,
-  `wezterm cli`, tmux, GNU screen, TIOCSTI or the pty master. Where the desktop
-  ships a second seat (an XInput 2 master on X11, an `ext-transient-seat-v1`
-  seat on sway 1.10 and later, `sendkeystate` on Hyprland), a whole window
-  takes keys through the agent's own seat, and `click` and `scroll` take
-  `delivery: "background"` for the agent pointer on sway and on X11 without a
-  window manager; a successful agent-seat click or scroll moves the avatar
-  cursor. The X11 agent master is named `codex-computer-use-linux agent <id>`.
-  The first background call in a session that no route can serve sends nothing
-  and explains why; repeating it goes through normal focused input. `doctor`
-  reports `capabilities.background_input` and `capabilities.background_seat`.
-  `press_key` accepts `KP_Enter`.
-- Synchronize the embedded Computer Use backend to standalone v0.7.56. The
-  crate and the `server.rs` literal are 0.7.56, the standalone version. On
-  Umbriel, screenshots capture every output with `dms screenshot all` when the
-  DMS shell is installed and fall back to the portal;
-  `CODEX_COMPUTER_USE_SCREENSHOT_BACKEND=dms` (or the standalone
-  `COMPUTER_USE_LINUX_SCREENSHOT_BACKEND`) selects the route. With an
-  all-output capture the Umbriel backend reports window bounds on multi-output
-  layouts, and the server reads them again for each capture before cropping.
-  `doctor` reports `platform.dms_screenshot`. `screenshot` with `monitor` is
-  refused on a capture of one output of several. The uinput pointer no longer
-  lands off target on multi-output Umbriel: when a capture is one output of
-  several, the device covers the whole layout and coordinates are offset by the
-  captured output's position, and the device is replaced when the layout
-  changes.
-- Synchronize the embedded Computer Use backend to standalone v0.7.55.
+- Stop the sidebar thread list from refreshing itself in a loop. The list ends
+  in an infinite-scroll sentinel that asks for the next page on its first
+  report and is re-armed every time the previous request settles. A request
+  that returns nothing new leaves the sentinel in view, so the next request
+  goes out immediately and the sentinel swaps its spinner row for its empty
+  spacer on every pass. On Linux that loop remounted the sentinel about 36
+  times a second, forcing roughly 59 style and layout passes and 170 DOM
+  mutations a second, which saturated the renderer main thread and pinned the
+  app on a full core while the sidebar looked frozen. The sentinel now only
+  asks for the next page when the list has actually grown since the last
+  attempt, so a request that delivers nothing stops the loop while real
+  pagination still advances.
+- Stop the scroll-linked edge fades from keeping the compositor busy. The fades
+  are scroll-driven animations, so the compositor re-evaluates them as the
+  scroll position moves and keeps producing frames while the page is idle. On
+  a guest without accelerated compositing every one of those frames costs the
+  GPU process a software raster of the whole window: cancelling both fades
+  dropped the GPU process from 28-43% of a core to 0.6%, with a 30-bucket
+  sample averaging 43.4% and peaking at 65%. The scroll-driven fade
+  animations are now disabled. On the shipped build the same A/B in an idle
+  view saves about 0.3% of a core, an 18% reduction in the GPU process; the
+  saving scales with how much else the compositor is doing. The fade
+  distances are registered custom
+  properties with an initial value of 0, so the mask stays applied but
+  without the gradient, which is what upstream serves to browsers that do not
+  support scroll-driven animations.
+- Keep a usable pointer over the attachment editor. The editor hides the
+  native cursor while a brush tool is active and draws its own 4x4 px brush
+  ring instead, and that ring is repositioned on every `pointermove`. Each of
+  those moves forces a composited frame, and on Linux the per-frame cost
+  scales with the window area, so the compositor saturates and the pointer
+  trails the mouse. With the native cursor hidden the brush ring was the only
+  visible pointer, so it read as a small frozen dot and the editing tools
+  could no longer be aimed at the image. The attachment editor surface now
+  keeps a visible native cursor, which the X server draws at the real pointer
+  position, while the editor still draws its own ring so the brush size stays
+  visible.
+- The ACP control panel and the ACP activity can now open themselves in the
+  right-hand Workbench tab. Both surfaces carry an **Open in Workbench**
+  button, the same affordance the Desktop task list already had. The button
+  asks the primary window for a native Workbench tab and the tab renders the
+  same live surface again, so the chat keeps its own width while the panel or
+  the activity gets the full canvas of the side panel.
+- Add an opt-in workaround that makes the integrated browser usable on Linux
+  guests without accelerated 3D. The browser hosts a live page in its own
+  Electron `<webview>`, so the app's own stylesheet sweep never reached it:
+  a site's backdrop filters were rasterised by the software compositor. The
+  browser page preload now disables those filters and preserves the site's
+  animation, transition and scrolling behavior. The app stylesheet sweep
+  also drops browser menu, modal and image viewer blurs declared in custom
+  properties.
+- Stop the composer stats bar from re-rendering itself in a loop. The rail
+  ignored its own DOM mutations, repainted continuously, and measured its
+  bars with `getBoundingClientRect()`, which forced a synchronous layout of
+  the whole thread on every tick. The rail now ignores its own mutations,
+  writes only changed values, and measures visibility without forcing
+  layout. On a guest without accelerated 3D the idle mutation rate in a long
+  agent thread fell from ~253 mutations/s to 0 and the GPU process
+  `VizCompositor` thread fell from ~48-52% of one core to ~32%.
+- Add an opt-in workaround for CPU-rasterized backdrop blur on Linux guests
+  without accelerated 3D. The `backdrop-blur` patch removes blur from upstream
+  backdrop filter declarations while preserving other filter effects.
+- Synchronize the embedded Computer Use backend to standalone v0.7.56.
+  Umbriel can capture all outputs with DMS and uses output placement for
+  pointer coordinates. Community retains its target and human-control guards.
+- Update the embedded Community Computer Use version to v0.7.53 while retaining
+  its task-identity and human-control safeguards. The standalone release uses
+  `kbvm` for static musl keymap preflight; the embedded backend keeps
+  `libxkbcommon` for compatibility with the pinned Rust toolchain.
+  The HTTP listener integration test also kills and reaps its server on failure.
+- A disabled-by-default `multi-terminal-tools-linux` feature exposes
+  thread-scoped app-native tools for creating, listing, reading, waiting on,
+  staging input for, writing to, and closing individual integrated terminals
+  without Computer Use or duplicated PTY reads.
+- Linux Computer Use now serializes headed desktop mutations across parallel
+  Codex tasks with a cross-process expiring UI lease and a bundled coordination
+  skill that keeps terminal work on the app-native terminal plane.
+- Preserve the custom Computer Use task-identity and human-control gates during upstream backend integration.
+- Integrate standalone Computer Use v0.7.52 observations while retaining
+  Community's target and human-control guards. Standalone automatic action
+  recovery and unrestricted text or pointer routes remain disabled.
+- Synchronize the embedded Computer Use backend to standalone v0.7.55 while
+  retaining the Community safeguards and version suffix.
   `screenshot` takes `monitor`, a 0-based index in reading order (monitors
   whose vertical ranges overlap form a row; rows go top to bottom and each row
   left to right), and captures that one monitor at its own resolution instead
@@ -134,15 +126,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   left out, because the portal captures one output. It answers ahead of the
   generic wlr-foreign-toplevel backend, and the backend reads `UMBRIEL_SOCKET`
   from the session's environment when the launcher did not pass it.
-- Synchronize the embedded Computer Use backend to standalone v0.7.53. The
-  crate and the `server.rs` literal are 0.7.53, the standalone version. The
-  standalone release replaces `libxkbcommon` in the GNOME `type_text` keymap
-  preflight with the pure-Rust `kbvm` crate so its static musl builds can run
-  the check. The embedded copy keeps the `libxkbcommon` preflight: `kbvm`
-  needs Rust 1.95, the pinned nixpkgs builds with Rust 1.93, and the packaged
-  app always has the library. The musl release builds and their CI job have no
-  counterpart here. The HTTP listener integration test kills and reaps its
-  server when an assertion fails, as in the standalone release.
 - Synchronize the embedded Computer Use backend to standalone v0.7.52.
   `screenshot`, `get_app_state` and the `screenshot_after` capture of every
   mutating tool take `screenshot_file_path`, an absolute path where the image
@@ -166,11 +149,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   `snapshot_id`. `click`, `scroll`, `perform_action`, `set_value` and
   `get_tree_page` take it, and a call that picks its element by
   `element_index` or selector and names a replaced snapshot is refused before
-  any window is raised or input is sent. A coordinate scroll on Wayland sends
-  the wheel from the uinput absolute pointer that moved the pointer, so GNOME
-  no longer drops it for XWayland windows, and the route needs no ydotool
-  daemon. `left` and `right` scroll the way they say on the uinput and
-  ydotool routes. `scroll` checks the target app's ownership of an
+  any window is raised or input is sent. Community uses its guarded portal
+  scroll route rather than standalone's unrestricted uinput or ydotool routes.
+  `scroll` checks the target app's ownership of an
   `element_index` when the call passes only `x` or only `y`. The host bridge
   pages a large tree with its `snapshot_id`, so a tree replaced while it is
   paged comes back marked partial instead of mixing two trees.
@@ -263,8 +244,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   the click or scroll result says where it landed. If the replacement fails,
   the action is not sent and the result says why. A KWin element click keeps
   the note of its route, the uinput clamp note or the portal off-screen
-  warning, with the KWin mapping appended. An untargeted scroll whose portal could not start and
-  whose ydotool fallback then failed reports both errors.
+  warning, with the KWin mapping appended. Community does not enable
+  untargeted scroll or ydotool fallback.
 - Synchronize the embedded Computer Use backend to standalone v0.7.40.
   v0.7.39 changed only the standalone npm wrapper and crates.io packaging, so
   it brings no crate source change here. Standalone synced back the generic
@@ -283,10 +264,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   error text. A portal backend that turns out unavailable between the
   preference check and the call no longer fails with its own message: the
   call takes the next route, which for pointer input on Wayland is the
-  coordinate-input refusal. An untargeted scroll whose portal cannot start
-  falls back to ydotool unless `*_FORCE_PORTAL_POINTER=1` is set, and a portal
-  start failure in `press_key` or `type_text` reports standalone's message,
-  without focused-element feedback.
+  coordinate-input refusal. Community retains its exact-target and typed-lease
+  restrictions, disables untargeted scroll and `type_text`, and does not retry
+  through ydotool after portal failure.
 - Synchronize the embedded Computer Use backend to standalone v0.7.38. On
   Sway the i3 backend scales window bounds from layout coordinates to capture
   pixels when every active output has the same scale, with edges rounded
@@ -423,13 +403,65 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- The v0.7.52 sync lets GNOME `type_text` insert through AT-SPI
-  EditableText when one keyboard layout group cannot type a character, such
-  as Latin text with `us` and `il` groups. The text goes into the focused
-  editable field of the verified, active target window, and the call reports
-  success only when the field reads it back. The portal route, password
-  fields, and text with a newline, tab or other control character keep the
-  refusal.
+- Show the Workbench confirmation in green. Both ACP surfaces report
+  "Opened in Workbench." next to their button, and that confirmation now uses
+  the same green the ACP availability and current-access labels use, so a
+  successful open reads as a success in light and dark.
+- Let the ACP council open fully in the Workbench tab. The council picker caps
+  its disclosure so it stays a small popover in the composer, and that cap
+  also applied to the Workbench copy, which squeezed the council into a
+  544 px scroll box at the top of the panel and clipped everything below
+  "Current access" away. The Workbench copy is now marked and the cap is
+  lifted for it only, so the panel scrolls the whole council the way the ACP
+  activity tab already did.
+- Keep the reasoning transcript visible in the chat. The upstream bundle
+  moved the transcript contract into the same chunk as the persistent
+  contract, so both descriptors resolved to the same chunk and the same
+  order slot, and only one of them could be applied. The transcript
+  descriptor now takes its own order slot and runs after the persistent
+  patch it keys off.
+- Keep the Live Task List panel under the cursor while it is dragged. On
+  pointer stacks that re-type the pointer, the press arrives as a mouse and
+  the motion that follows as a pen, so every move was discarded for carrying a
+  different pointer id and the panel stayed where it was. A move now belongs
+  to the gesture when it comes from the pointer that started it, and the
+  re-typed stream only drives the panel until that pointer reports motion of
+  its own, because its positions can be stale. The panel is also placed under
+  the pointer that was released, so it stops where the cursor stops instead
+  of where the last movement ended.
+- Keep the Live Task List panel where the owner put it. The panel discarded
+  its rectangle whenever it was closed, so a drag-to-move or a bottom-corner
+  resize was silently undone: switching chat and coming back restored the
+  default position and size, which read as the gestures not working at all.
+  The panel now remembers its position and size per chat, and the task card
+  header inside the panel drags it as well, so the header the owner actually
+  reaches for works. The corner grips are larger and light up on hover.
+- Restore the Live Task List view route. The Desktop app-server registry hands
+  out a public client facade for the local host, and that facade does not
+  carry the raw connection's identity surface, so the task-list host refused
+  it and every panel request failed with `host_error: The local app-server
+  connection is unavailable`. The view route now adapts either shape onto one
+  connection contract, and the task list, its drag-to-move and
+  bottom-corner resize gestures, and "Open in Workbench" all work again. The
+  ACP child-task turn-history route refused the same facade and now reads
+  through it too.
+- Stop the sidebar nav column from shaking. The nav scroll container left its
+  scrollbar gutter on `auto`, so a scrollbar that appeared or disappeared
+  changed the content width, re-wrapped the nav titles and brought the
+  scrollbar back. That loop ran at roughly 12Hz and slid the whole nav column
+  sideways. The `linux-performance-workarounds` sidebar patch now reserves the
+  gutter with `scrollbar-gutter: stable`; on a live guest the measured width
+  flips fell from 140 per 12s to 0. The patch also upgrades a bundle that an
+  earlier release already patched instead of skipping it.
+- Stop the Computer Use desktop context binding from rewriting its marker on
+  every sidebar repaint. Its observer treated any child list change inside the
+  sidebar as a route change, so the upstream sidebar re-rendering unrelated
+  nodes made it invalidate about 24 times per second and write six marker
+  attributes each time. It now reacts only to identity attribute changes and
+  to the active row itself, and the canonical route heartbeat still re-reads
+  the route every 5s.
+- Community retains its refusal of autonomous global `type_text`; the
+  target-bound bulk text route remains the supported path for editor input.
 - The v0.7.52 sync makes `get_app_state` report text selections. The AT-SPI
   proxy called `GetNselections`, which toolkits do not implement; it now calls
   `GetNSelections`.
@@ -482,6 +514,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- The ACP task UI slice is split by concern. The single 24k-line
+  `linux-features/acp-task-ui/patch.js` now holds only the descriptor list and
+  the public API. The code the app runs moved to `renderer/` (the activity
+  row, the task panel, the council picker, the Markdown helper and the
+  Workbench runtime) and the build-time slices that publish that code moved to
+  `patches/`. Every moved body is byte-identical, so the split changes no
+  behavior; `patch.js` keeps its name, its exports and its descriptor order.
+- Updated the ACP Grok Build adapter for Grok CLI 1.0.43.
 - Restored and adapted the required Quit-confirmation focus patch because the
   current signed Linux package still opens its synchronous confirmation without
   a parent window. The patch discovers the handler through its unique semantic
@@ -498,6 +538,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   set.
 
 ### Fixed
+
+- The launcher now preloads a small `libcodex-sigchld-guard.so` into the
+  Electron main process. The signed 26.924 runtime installs its no-op
+  `SIGCHLD` handler after the app's first child is spawned, which displaced
+  libuv's handler, left every `zsh`, `git`, `ps`, `bwrap`, and `codex` child
+  as a zombie, and made selected tasks stay blank while the ACP picker read
+  "checking available agents" forever. The guard refuses to let a
+  zero-flag handler replace a live `SA_RESTART` handler and passes every
+  other `sigaction` call through unchanged; `install.sh` compiles it or
+  takes the prebuilt copy shipped in `update-builder`, Nix builds it as a
+  derivation, `start.sh --diagnose` reports it, and
+  `CODEX_LINUX_DISABLE_SIGCHLD_GUARD=1` opts out.
 
 - The launcher tests no longer send real counts to the production usage
   counter. The usage-reporting tests removed their test folder while the
@@ -561,6 +613,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   including the one-shot `--print-startup-config` check, which app-server
   0.164 rejects. Startup checks now run without those arguments; the
   long-running Desktop app-server still owns Remote Control.
+
 - The updater no longer leaks a ~2 GB `workspaces/<version>` directory per
   release under `~/.cache/codex-update-manager`. Cache cleanup only pruned
   superseded upstream `.deb` files, so every rebuilt candidate's extracted app

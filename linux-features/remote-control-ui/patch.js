@@ -1,5 +1,10 @@
 "use strict";
 
+const { rspackModules } = require("../../scripts/patches/lib/rspack-modules.js");
+const { escapeRegExp } = require("../../scripts/patches/lib/minified-js.js");
+
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+
 const LINUX_GATE = "navigator.userAgent.includes(`Linux`)";
 const REMOTE_MOBILE_VISIBILITY_MARKER = "codexLinuxRemoteControlVisibilityEnabled";
 const REMOTE_CONTROL_UI_VISIBILITY_MARKER = "codexLinuxRemoteControlUiVisibilityEnabled";
@@ -13,30 +18,53 @@ function warn(message, patchName) {
 const REMOTE_CONNECTIONS_GATE_PATTERN =
   /([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?),"4114442250"\)(?!\|\|navigator\.userAgent\.includes\(`Linux`\))/g;
 const PATCHED_REMOTE_CONNECTIONS_GATE = `"4114442250")||${LINUX_GATE})`;
-// remote-mobile-control (order 20118) gates the same config resolver on Linux
-// first; that early return already satisfies this patch.
-const REMOTE_MOBILE_GATED_RESOLVER =
-  /function [A-Za-z_$][\w$]*\(([A-Za-z_$][\w$]*),[A-Za-z_$][\w$]*\)\{if\("undefined"!=typeof navigator&&navigator\.userAgent\.includes\("Linux"\)\)return!0;\/\*codexLinuxRemoteControlLoadGateEnabled\*\/if\(!0===\1\?\.\["features\.remote_connections"\]\)return!0;/g;
+
+function boundRemoteConnectionsGate(source) {
+  const bindings = [...source.matchAll(/(?<gate>[\w$]+)="4114442250"/gu)];
+  if (bindings.length !== 1) return null;
+  const [binding] = bindings;
+  const module = rspackModules(source).find(owner => owner.start < binding.index && binding.index < owner.end);
+  if (!module?.body.includes('"features.remote_connections"')) return null;
+  const read = `[\\w$]+\\([\\w$]+\\.[\\w$]+,${escapeRegExp(binding.groups.gate)}\\)`;
+  const expression = new RegExp(`(?<=\\?\\.config,)(?<read>${read})\\)|(?<=\\?\\.config,)\\((?<patched>${read})\\|\\|${escapeRegExp(LINUX_GATE)}\\)\\)`, "gu");
+  const matches = [...module.body.matchAll(expression)];
+  if (matches.length === 0 || matches.some(match => Boolean(match.groups.patched) !== Boolean(matches[0].groups.patched))) return null;
+  return { module, expression, patched: Boolean(matches[0].groups.patched) };
+}
 
 function applyRemoteConnectionsVisibilityPatch(source) {
-  const patched = source.replace(
+  const bound = boundRemoteConnectionsGate(source);
+  if (bound) {
+    recordStrategy("remote-connections-visibility", bound.patched ? "already-applied" : "upstream");
+    if (bound.patched) return source;
+    const { module, expression } = bound;
+    const next = module.body.replace(expression, (_match, read) => `(${read}||${LINUX_GATE}))`);
+    return source.slice(0, module.start) + next + source.slice(module.end);
+  }
+  let patched = source.replace(
     REMOTE_CONNECTIONS_GATE_PATTERN,
     (_match, getter, gate) => `(${getter}(${gate},"4114442250")||${LINUX_GATE})`,
   );
-  if (patched !== source || source.includes(PATCHED_REMOTE_CONNECTIONS_GATE)) {
+  patched = patched.replace(
+    /([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*),`4114442250`\)(?!\|\|navigator\.userAgent\.includes\(`Linux`\))/g,
+    `($1($2,\`4114442250\`)||${LINUX_GATE})`,
+  );
+  patched = patched.replace(
+    /([A-Za-z_$][\w$]*)\(`4114442250`\)(?!\|\|navigator\.userAgent\.includes\(`Linux`\))/g,
+    `($1(\`4114442250\`)||${LINUX_GATE})`,
+  );
+  if (patched !== source) {
+    recordStrategy("remote-connections-visibility", "upstream");
     return patched;
   }
-  const currentResolver = /function ([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*)\)\{if\(!0===\2\?\.\["features\.remote_connections"\]\)return!0;let ([A-Za-z_$][\w$]*)=\2\?\.features;return null==\4\|\|"object"!=typeof \4\|\|Array\.isArray\(\4\)\?\3:Object\.getOwnPropertyDescriptor\(\4,"remote_connections"\)\?\.value===!0\|\|\3\}/g;
-  const currentResolvers = [...source.matchAll(currentResolver)];
-  if (currentResolvers.length === 1) {
-    return source.replace(
-      currentResolver,
-      (match) => match.replace("{if(", `{if(${LINUX_GATE})return!0;if(`),
-    );
+  if (
+    source.includes(PATCHED_REMOTE_CONNECTIONS_GATE) ||
+    /\(?[A-Za-z_$][\w$]*\((?:[A-Za-z_$][\w$]*,)?`4114442250`\)\|\|navigator\.userAgent\.includes\(`Linux`\)/u.test(source)
+  ) {
+    recordStrategy("remote-connections-visibility", "already-applied");
+    return patched;
   }
-  if (source.includes(`{if(${LINUX_GATE})return!0;if(!0===`) &&
-      source.includes('"features.remote_connections"')) return source;
-  if ([...source.matchAll(REMOTE_MOBILE_GATED_RESOLVER)].length === 1) return source;
+  recordStrategy("remote-connections-visibility", "none");
   warn("Could not find remote connections Statsig gate", "remote control UI remote connections visibility patch");
   return source;
 }
@@ -44,6 +72,7 @@ function applyRemoteConnectionsVisibilityPatch(source) {
 function applyRemoteControlConnectionsVisibilityPatch(source) {
   const contract = remoteControlConnectionsVisibilityContract(source);
   if (contract?.state === "patched" || contract?.state === "mobile-patched") {
+    recordStrategy("remote-control-connections-visibility", "already-applied");
     return source;
   }
   if (contract?.state === "mobile") {
@@ -51,15 +80,18 @@ function applyRemoteControlConnectionsVisibilityPatch(source) {
       REMOTE_MOBILE_VISIBILITY_MARKER,
       `${REMOTE_MOBILE_VISIBILITY_MARKER}*//*${REMOTE_CONTROL_UI_VISIBILITY_MARKER}`,
     );
+    recordStrategy("remote-control-connections-visibility", "upstream");
     return source.slice(0, contract.bodyIndex) + patchedBody +
       source.slice(contract.bodyIndex + contract.body.length);
   }
   if (contract?.state === "current") {
     const replacement = `return (${contract.flag}||${LINUX_GATE})&&` +
       `(${contract.connections}?.available??!0)&&${contract.connections}?.accessRequired!==!0`;
+    recordStrategy("remote-control-connections-visibility", "upstream");
     return source.slice(0, contract.bodyIndex) + replacement +
       source.slice(contract.bodyIndex + contract.body.length);
   }
+  recordStrategy("remote-control-connections-visibility", "none");
   warn(
     "Could not find remote control connections visibility gate",
     "remote control UI remote control connections visibility patch",
@@ -78,19 +110,19 @@ function remoteControlConnectionsVisibilityContract(source) {
   const body = owner[3];
   const current = `return ${flag}&&(${connections}?.available??!0)&&${connections}?.accessRequired!==!0`;
   const patched = `return (${flag}||${LINUX_GATE})&&(${connections}?.available??!0)&&${connections}?.accessRequired!==!0`;
-  const escape = (value) => value.replace(/[$]/g, "\\$");
-  const mobilePattern = new RegExp(
-    `^let ([A-Za-z_$][\\w$]*)=typeof navigator!=\`undefined\`&&navigator\\.userAgent\\.includes\\(\`Linux\`\\);` +
-      `/\\*${REMOTE_MOBILE_VISIBILITY_MARKER}(\\*/\\*${REMOTE_CONTROL_UI_VISIBILITY_MARKER})?\\*/` +
-      `return\\(\\1\\|\\|${escape(flag)}\\)&&\\(\\1\\|\\|\\(${escape(connections)}\\?\\.available\\?\\?!0\\)\\)&&` +
-      `${escape(connections)}\\?\\.accessRequired!==!0$`,
-    "u",
+  const linuxVar = body.match(/^let ([A-Za-z_$][\w$]*)=typeof navigator!=`undefined`&&navigator\.userAgent\.includes\(`Linux`\);/u)?.[1];
+  const mobile = linuxVar == null ? null :
+    `let ${linuxVar}=typeof navigator!=\`undefined\`&&navigator.userAgent.includes(\`Linux\`);` +
+    `/*${REMOTE_MOBILE_VISIBILITY_MARKER}*/return(${linuxVar}||${flag})&&` +
+    `(${linuxVar}||(${connections}?.available??!0))&&${connections}?.accessRequired!==!0`;
+  const mobilePatched = mobile?.replace(
+    `/*${REMOTE_MOBILE_VISIBILITY_MARKER}*/`,
+    `/*${REMOTE_MOBILE_VISIBILITY_MARKER}*//*${REMOTE_CONTROL_UI_VISIBILITY_MARKER}*/`,
   );
-  const mobile = body.match(mobilePattern);
   const state = body === current ? "current" :
     body === patched ? "patched" :
-    mobile != null && mobile[2] == null ? "mobile" :
-    mobile != null ? "mobile-patched" : null;
+    body === mobile ? "mobile" :
+    body === mobilePatched ? "mobile-patched" : null;
   if (state == null) return null;
   return {
     body,
@@ -111,12 +143,15 @@ const PATCHED_EXPERIMENTAL_FEATURES_FILTER =
 function applyExperimentalFeaturesPatch(source) {
   const filters = [...source.matchAll(EXPERIMENTAL_FEATURES_FILTER)];
   if (filters.length === 1) {
+    recordStrategy("experimental-features", "upstream");
     return source.replace(EXPERIMENTAL_FEATURES_FILTER, "$1$3");
   }
   if (filters.length === 0 && [...source.matchAll(PATCHED_EXPERIMENTAL_FEATURES_FILTER)].length === 1 &&
       !source.includes('"remote_control"!==')) {
+    recordStrategy("experimental-features", "already-applied");
     return source;
   }
+  recordStrategy("experimental-features", "none");
   warn(
     "Could not find remote_control experimental feature filter",
     "remote control UI experimental features patch",
@@ -134,6 +169,9 @@ module.exports = {
       order: 20500,
       ciPolicy: "optional",
       assetNeedles: ['"4114442250"', '"features.remote_connections"'],
+      assetMatch: source => boundRemoteConnectionsGate(source) != null ||
+        [...source.matchAll(REMOTE_CONNECTIONS_GATE_PATTERN)].length > 0 || source.includes(PATCHED_REMOTE_CONNECTIONS_GATE),
+      allowMultipleAssets: true,
       missingDescription: "remote connection visibility bundle",
       skipDescription: "remote control UI remote connections visibility patch",
       apply: applyRemoteConnectionsVisibilityPatch,

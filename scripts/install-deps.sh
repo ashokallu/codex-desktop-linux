@@ -43,44 +43,49 @@ rustup_available_for_build() {
     PATH="$(build_path)" command -v rustup >/dev/null 2>&1
 }
 
-install_nodesource_apt() {
-    local nodejs_major="${NODEJS_MAJOR:-24}"
+install_nodesource_apt() (
+    local nodejs_major="$1"
     local keyring=/usr/share/keyrings/nodesource.gpg
     local source_list=/etc/apt/sources.list.d/nodesource.list
-    local staging_dir
-
-    case "$nodejs_major" in
-        20|22|24) ;;
-        *) fail "NODEJS_MAJOR must be one of: 20, 22, 24" ;;
-    esac
+    # Independently published in ioBroker's NodeSource APT setup and
+    # cross-checked against the signed NodeSource 22.x and 24.x indexes.
+    local expected_fingerprint=6F71F525282841EEDAF851B42F59B5F99B1BE0B4
+    local staging_dir fingerprint
 
     staging_dir="$(mktemp -d)"
-    # shellcheck disable=SC2064
-    trap "rm -rf '$staging_dir'" RETURN
+    trap 'rm -rf -- "$staging_dir"' EXIT
     curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         -o "$staging_dir/nodesource.asc"
-    gpg --batch --dearmor --output "$staging_dir/nodesource.gpg" \
+    fingerprint="$(gpg --batch --homedir "$staging_dir" --with-colons --show-keys "$staging_dir/nodesource.asc" |
+        awk -F: '$1 == "pub" { keys++; primary = 1 } $1 == "sub" { primary = 0 }
+                  $1 == "fpr" && primary { print $10; primary = 0 }
+                  END { if (keys != 1) exit 1 }')" || fail 'Could not verify the downloaded NodeSource key'
+    [ "$fingerprint" = "$expected_fingerprint" ] || fail 'Downloaded NodeSource key fingerprint does not match the pin'
+    gpg --batch --homedir "$staging_dir" --dearmor --output "$staging_dir/nodesource.gpg" \
         "$staging_dir/nodesource.asc"
     run_privileged install -m 0644 "$staging_dir/nodesource.gpg" "$keyring"
     printf 'deb [signed-by=%s] https://deb.nodesource.com/node_%s.x nodistro main\n' \
         "$keyring" "$nodejs_major" | run_privileged tee "$source_list" >/dev/null
 
     if command -v node >/dev/null 2>&1 && \
-        [ "$(node -p 'Number(process.versions.node.split(".")[0])')" -lt 20 ]; then
+       ! node "$SCRIPT_DIR/lib/verify-managed-asar.js" node >/dev/null 2>&1; then
         run_privileged env DEBIAN_FRONTEND=noninteractive apt-get remove -y \
             nodejs npm libnode-dev
     fi
 
-    rm -rf "$staging_dir"
-    trap - RETURN
-}
+)
 
 install_apt() {
+    local nodejs_major="${NODEJS_MAJOR:-24}"
+    case "$nodejs_major" in
+        22|24) ;;
+        *) fail "NODEJS_MAJOR must be one of: 22, 24" ;;
+    esac
     run_privileged apt-get update -qq
     run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y \
         bash ca-certificates curl dpkg-dev g++ gcc git gnupg make \
         pkg-config python3 rpm rpm2cpio tar unzip util-linux xz-utils
-    install_nodesource_apt
+    install_nodesource_apt "$nodejs_major"
     run_privileged apt-get update -qq
     run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
 }
@@ -159,6 +164,19 @@ install_emerge_feature_dependencies() {
 }
 
 install_rust() {
+    local enabled_features required_rust
+    enabled_features="$(node "$SCRIPT_DIR/lib/linux-features.js" --enabled)"
+    if grep -Eq '^(structured-user-decisions|project-codex-skills-only)$' <<< "$enabled_features"; then
+        required_rust="$(<"$SCRIPT_DIR/../linux-features/structured-user-decisions/rust-toolchain-version")"
+        if cargo_works_for_build && [[ "$(PATH="$(build_path)" rustc --version 2>/dev/null)" == "rustc $required_rust "* ]]; then
+            return 0
+        fi
+        rustup_available_for_build || fail "Install rustup first. The release profile requires rustc $required_rust."
+        PATH="$(build_path)" rustup toolchain install "$required_rust" --profile minimal
+        PATH="$(build_path)" rustup run "$required_rust" cargo --version >/dev/null
+        info "Use export RUSTUP_TOOLCHAIN=$required_rust in the shell that builds Rosterloom."
+        return 0
+    fi
     cargo_works_for_build && rustc_works_for_build && return 0
 
     rustup_available_for_build || {
@@ -192,11 +210,8 @@ for command in bash curl dpkg-deb gpgv node npm python3 sha256sum tar; do
     command -v "$command" >/dev/null 2>&1 || fail "required command is unavailable after bootstrap: $command"
 done
 
-node_major="$(node -p 'Number(process.versions.node.split(".")[0])')"
-[ "$node_major" -ge 20 ] || fail "Node.js 20 or newer is required; found $(node --version)"
+node "$SCRIPT_DIR/lib/verify-managed-asar.js" node || fail 'Install a supported Node.js version and rerun bootstrap'
 if [ "$manager" = emerge ]; then
-    node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major>22||(major===22&&minor>=12)?0:1)' ||
-        fail "Gentoo ASAR tooling requires Node.js 22.12.0 or newer; found $(node --version)"
     install_emerge_feature_dependencies
 fi
 

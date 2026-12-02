@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "sourceRevision": "21d427420f1535b464759606663bbacf9a9767bc",
+  "originalEvidenceSha256": "2159e4fe646e85faa12aea98226e8a1ba8b15c8ab083dec10ffc3523c301d15f",
+  "purpose": "reviewed-read-only-source-drift-with-original-evidence-retained",
+  "sources": [
+    {
+      "path": "linux-features/acp-task-ui/agent-failure-signals.mjs",
+      "previous": "0c8950e3d1aafce492f88ad020019913e3887ae18d4ae879a5d8015e099282fa",
+      "current": "7055daf9dca9a453cf0a8b7a4629e23417932a5279446411ad52462c37222f8c"
+    },
+    {
+      "path": "linux-features/acp-task-ui/host-muse-adapter.mjs",
+      "previous": "6334e0e0cc9c2b217852bfabe9ed8640688c42a64d4d4750ac951532c996c404",
+      "current": "f3045d0ba89c9d6e0bf5e93c3780d1570d0102e75fdb0cbbbbc08a9d473d59d8"
+    },
+    {
+      "path": "linux-features/acp-task-ui/host-muse-runtime.mjs",
+      "previous": "800c48b7e3eed472b509606931b959d57270c7d4ea0628104d5dfbc6aa9cb03d",
+      "current": "1e368ce8503b4fc14100a3da269078aa629a3c0c44fc374646b6918688a9a512"
+    },
+    {
+      "path": "linux-features/acp-task-ui/host-runtime.mjs",
+      "previous": "da0fdf0e96ef0fe4331d2517a1770a65d75337ffa09fa7e86a8e620fb8b8dafe",
+      "current": "ea54c947699a0bb9e52023d2a60b880aed6ea1802a9c0cea70d8d3764e68a9fe"
+    },
+    {
+      "path": "scripts/acp/core.mjs",
+      "previous": "79c2bbdf955afb4d2bab56c367150e163a7002ba70a266727b2de916131b8dc4",
+      "current": "02360c1761b4c85a02a7dd47ffbc93a8ef254f81203394e93e9de41c3932b401"
+    },
+    {
+      "path": "scripts/acp/muse-acp-agent.mjs",
+      "previous": "4f5a344691a71372596380bef69f5c821c6d1de82e92645c0d6ec3ebcb47b8c0",
+      "current": "b3b1ce92082f1748ee9c5275433a62acc36eb234043b9e2ad5146c39cee16ece"
+    },
+    {
+      "path": "scripts/acp/muse-provider-broker.mjs",
+      "previous": "a3e53e8f88554b3be59d30a82e367fd6498eef6221a296034a83c960bec45b5e",
+      "current": "aa56adef6def1881f972ab705d6c9cb0b7733b225ab8a4be379325fe4ddce874"
+    }
+  ]
+}

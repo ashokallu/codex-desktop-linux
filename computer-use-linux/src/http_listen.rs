@@ -1,6 +1,7 @@
 use crate::server::ComputerUseLinux;
 use anyhow::{Context, Result};
 use axum::extract::Request;
+use axum::body::{to_bytes, Body};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -78,11 +79,8 @@ pub(crate) fn validate_listen(config: &ListenConfig, shell_enabled: bool) -> Res
     if shell_enabled {
         anyhow::bail!("--listen is refused while CODEX_COMPUTER_USE_ENABLE_SHELL=1, because every HTTP client would get run_shell");
     }
-    if !config.addr.ip().is_loopback() && config.allowed_hosts.is_empty() {
-        anyhow::bail!(
-            "--listen {} is not a loopback address; name the hostnames clients use with --allowed-host",
-            config.addr
-        );
+    if !config.addr.ip().is_loopback() {
+        anyhow::bail!("--listen accepts loopback addresses only; use a TLS reverse proxy for remote access");
     }
     Ok(())
 }
@@ -108,6 +106,9 @@ pub(crate) fn bearer_matches(header: Option<&HeaderValue>, expected: &[u8; 32]) 
 
 /// Hyper only enforces this with a timer, which `axum::serve` does not set.
 pub(crate) const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_HTTP_CONNECTIONS: usize = 128;
 
 /// Serves until SIGTERM or SIGINT and returns that signal's number.
 pub(crate) async fn serve_http(server: ComputerUseLinux, config: ListenConfig) -> Result<i32> {
@@ -138,8 +139,7 @@ pub(crate) async fn serve_http(server: ComputerUseLinux, config: ListenConfig) -
     let service = StreamableHttpService::new(
         {
             let server = server.clone();
-            // Each MCP session gets its own one-time background notice.
-            move || Ok(server.for_new_session())
+            move || Ok(server.fresh_http_session())
         },
         Arc::new(session_manager),
         http_config,
@@ -148,10 +148,16 @@ pub(crate) async fn serve_http(server: ComputerUseLinux, config: ListenConfig) -
         .nest_service("/mcp", service)
         .layer(middleware::from_fn(
             move |request: Request, next: Next| async move {
-                if bearer_matches(request.headers().get(AUTHORIZATION), &digest) {
-                    next.run(request).await
-                } else {
-                    unauthorized()
+                if !bearer_matches(request.headers().get(AUTHORIZATION), &digest) {
+                    return unauthorized();
+                }
+                // Bound time spent receiving a body before an MCP call starts;
+                // long-running tool execution and SSE responses remain intact.
+                let (parts, body) = request.into_parts();
+                match tokio::time::timeout(BODY_READ_TIMEOUT, to_bytes(body, MAX_REQUEST_BYTES)).await {
+                    Ok(Ok(bytes)) => next.run(Request::from_parts(parts, Body::from(bytes))).await,
+                    Ok(Err(_)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+                    Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
                 }
             },
         ));
@@ -173,6 +179,11 @@ pub(crate) async fn serve_http(server: ComputerUseLinux, config: ListenConfig) -
             // Drop finished connections so the set does not grow for the server's lifetime.
             Some(_) = connections.join_next(), if !connections.is_empty() => continue,
         };
+        while connections.try_join_next().is_some() {}
+        if connections.len() >= MAX_HTTP_CONNECTIONS {
+            drop(stream);
+            continue;
+        }
         let service = service.clone();
         let shutdown = shutdown.clone();
         connections.spawn(async move {
@@ -368,12 +379,12 @@ mod tests {
                 validate_listen(&config(addr, &[]), false)
                     .unwrap_err()
                     .to_string(),
-                format!("--listen {addr} is not a loopback address; name the hostnames clients use with --allowed-host")
+                "--listen accepts loopback addresses only; use a TLS reverse proxy for remote access"
             );
+            assert!(validate_listen(&config(addr, &["a.svc"]), false).is_err());
         }
         for addr in ["127.0.0.1:5200", "[::1]:5200"] {
             validate_listen(&config(addr, &[]), false).unwrap();
         }
-        validate_listen(&config("0.0.0.0:5200", &["a.svc"]), false).unwrap();
     }
 }

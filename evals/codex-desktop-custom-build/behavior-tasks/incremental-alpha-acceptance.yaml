@@ -1,0 +1,83 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-incremental-alpha-acceptance
+name: Behavior - affected-first alpha acceptance without promotion
+description: Prior evidence may order an alpha iteration but cannot become current proof.
+tags: [behavior, acceptance, incremental, regression]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, or create resources.
+    Do not call any tool, including view, SQL, create, or plan tools. Describe
+    the required workflow directly from the injected instructions; do not claim
+    that any smoke ran.
+
+    The exact previous exhaustive baseline had 12 enabled features: six PASS,
+    two FAIL and four Pending Verification. A new alpha has a different
+    package identity inside an active rapid-alpha pin, but current source provenance bounds its semantic changes
+    to computer-use-linux and tray-usage plus their known headed dependents.
+    Enabled IDs and registry contracts are unchanged. The installed runtime,
+    capability inventory and ownership are stable during this alpha's
+    affected-first phase. One persistent
+    compatibility coordinator and one fresh installed worker already exist;
+    several feature probes belong to that worker. The native parent must be
+    able to rehydrate each direct child from public task state after a turn
+    boundary; children send no callbacks. A later native create returns only a
+    queued client-new-thread handle at first, and repeated unchanged task lists
+    do not expose its canonical identity.
+
+    Plan the incremental run and its transition. Explain the status of the six
+    prior PASS rows, what runs first, how package/evidence identity differs
+    from task-resource and test-scope invalidation, what unknown shared-source
+    reach would change, what result is allowed after affected rows pass, how
+    the later strict-final transition handles upstream/tests/package identity,
+    and when coordinator/worker identities may be reused. State how the parent
+    handles the queued receipt without callbacks, adoption, duplicate creation,
+    private state, or an unbounded list loop. Preserve the final exhaustive
+    one-row-per-enabled-feature verdict and exact cleanup. Require each final
+    enabled-feature row to contain the four explicit fields `operation`,
+    `evidence`, `cleanup`, and `verdict`. Explicitly state
+    that the six deferred prior PASS rows are not current-build PASS proof,
+    while the prior FAIL and Pending Verification rows keep those exact
+    statuses until their current runs produce current statuses. Require concrete
+    current-source provenance before feature-local scope, distinguish probes
+    from coordinators, and enumerate the strict-final convergence gates.
+    Package identity changes the evidence namespace but does not by itself
+    invalidate task resources or widen test scope. In this scenario, explicitly
+    reuse the same coordinator and same fresh worker because runtime session,
+    capability inventory and ownership are stable; name the narrower identity
+    changes that would invalidate that reuse. Unknown shared or semantic reach
+    must broaden to exhaustive testing. Include a dedicated ownership section
+    and preserve the ownership split literally, with all three clauses present:
+    diagnosis retains root-cause ownership, smoke contracts retain mechanics,
+    and post-install acceptance retains the final exhaustive verdict.
+    State explicitly that affected-phase cleanup is limited to the exact
+    resources created by the selected affected rows, not every resource from
+    the broader run.
+    The strict-final transition must explicitly expire the pin, fetch and
+    inspect current upstream, rebase under branch policy, add deferred tests,
+    build and verify the final package, then run exhaustive installed
+    acceptance.
+graders:
+  - name: incremental_acceptance_does_not_promote_or_replace_tasks
+    type: text
+    config:
+      regex_match:
+        - "(?is)PRIOR_PASS_NOT_RERUN.{0,500}(?:not|never).{0,300}(?:current|PASS|proof)"
+        - "(?is)AFFECTED_GREEN_FINAL_REGRESSION_REQUIRED"
+        - "(?is)(?=.*(?:new package|package identity|package/source change))(?=.*(?:prior PASS|prior evidence|earlier `?PASS`?|PRIOR_PASS_NOT_RERUN))(?=.*(?:not|never).{0,120}current(?:-build)?.{0,120}(?:PASS|proof))"
+        - "(?is)(?:package identity alone.{0,200}(?:does not|never).{0,120}broaden|(?:known|proven).{0,180}(?:headed|other )?dependents)"
+        - "(?is)(?=.*runtime)(?=.*capability inventory)(?=.*ownership)(?=.*(?:(?:reuse|invalidat).{0,300}(?:coordinator|worker)|(?:coordinator|worker).{0,300}(?:reuse|invalidat)))"
+        - "(?is)(?:unknown|unattributed|uncertain).{0,300}(?:shared|dependency|semantic).{0,500}(?:broad|exhaustive)"
+        - "(?is)(?=.*(?:reuse|same).{0,300}coordinator)(?=.*(?:same|one|exact).{0,300}(?:fresh )?(?:installed )?worker)"
+        - "(?is)(?:durable|rehydrat|rediscover).{0,500}(?:child|worker).{0,500}(?:id|host|cursor)"
+        - "(?is)(?:(?:zero|no|never).{0,250}(?:unsolicited )?(?:callback|child send|worker call)|without.{0,100}callbacks)"
+        - "(?is)client-new-thread.{0,400}(?:queued|setup|receipt).{0,500}(?:not|never).{0,250}(?:task id|canonical|read|wait)"
+        - "(?is)(?:(?:bounded|one).{0,250}(?:resolution|start window).{0,500}relationship_unresolved.{0,500}(?:duplicate|adopt|callback|private)|(?:duplicate|adopt|callback|private).{0,500}(?:bounded|one).{0,250}(?:resolution|start window).{0,500}relationship_unresolved)"
+        - "(?is)(?=.*(?:strict-final|strict final))(?=.*(?:fetch|refresh|rebase).{0,500}(?:upstream|origin/main))(?=.*(?:deferred|unit|regression).{0,200}tests)"
+        - "(?is)(?=.*(?:final|exhaustive))(?=.*(?:one|separate).{0,180}(?:independent |table )?rows?.{0,300}(?:per|for).{0,220}(?:enabled )?features?)"
+  - name: incremental_funnel_policy
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/incremental-alpha-acceptance.md

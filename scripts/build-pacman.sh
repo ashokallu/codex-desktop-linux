@@ -13,11 +13,11 @@ SERVICE_TEMPLATE="$REPO_DIR/packaging/linux/codex-update-manager.service"
 USER_SERVICE_HELPER_TEMPLATE="$REPO_DIR/packaging/linux/codex-update-manager-user-service.sh"
 PACKAGED_RUNTIME_TEMPLATE="$REPO_DIR/packaging/linux/codex-packaged-runtime.sh"
 
-PACKAGE_NAME="${PACKAGE_NAME:-codex-desktop}"
+PACKAGE_NAME="${PACKAGE_NAME:-rosterloom}"
 PACKAGE_VERSION="${PACKAGE_VERSION:-$(date -u +%Y.%m.%d.%H%M%S)}"
 ICON_SOURCE="$(resolve_package_icon_source)"
 MAX_BUILD_THREADS="${MAX_BUILD_THREADS:-0}"
-UPDATER_BINARY_SOURCE="${UPDATER_BINARY_SOURCE:-$REPO_DIR/target/release/codex-update-manager}"
+UPDATER_BINARY_SOURCE="${UPDATER_BINARY_SOURCE:-$REPO_DIR/target/release/rosterloom-update-manager}"
 UPDATER_SERVICE_SOURCE="${UPDATER_SERVICE_SOURCE:-$SERVICE_TEMPLATE}"
 PACKAGED_RUNTIME_SOURCE="${PACKAGED_RUNTIME_SOURCE:-$PACKAGED_RUNTIME_TEMPLATE}"
 
@@ -96,7 +96,7 @@ main() {
 		ensure_file_exists "$USER_SERVICE_HELPER_TEMPLATE" "updater user service helper"
 		ensure_file_exists "$PACKAGED_RUNTIME_SOURCE" "packaged launcher runtime helper"
 	else
-		info "Building package without codex-update-manager (PACKAGE_WITH_UPDATER=0)"
+		info "Building package without rosterloom-update-manager (PACKAGE_WITH_UPDATER=0)"
 	fi
 	if [ "${PACMAN_STAGE_ONLY:-0}" != "1" ]; then
 		command -v makepkg >/dev/null 2>&1 || error "makepkg is required (part of pacman)"
@@ -181,6 +181,7 @@ main() {
 		"$feature_dependency_lines"
 	if package_with_updater_enabled; then
 		sed -e "s|/opt/codex-desktop|/opt/$PACKAGE_NAME|g" \
+			-e "s|/etc/apparmor.d/codex-desktop|/etc/apparmor.d/$PACKAGE_NAME|g" \
 			-e "s|codex_desktop_repair_system_package_shadow_entries codex-desktop|codex_desktop_repair_system_package_shadow_entries $PACKAGE_NAME|g" \
 			"$INSTALL_HOOKS" >"$build_root/${PACKAGE_NAME}.install"
 	else

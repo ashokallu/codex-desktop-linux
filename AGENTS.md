@@ -1,169 +1,85 @@
-# AGENTS.md
+# Working on Rosterloom
 
-## Purpose
+More specific nested instruction files override this file for their subtree.
 
-This repository repackages OpenAI's signed official Linux `chatgpt` package as
-the independently named `codex-desktop` distribution. It preserves the
-official ELF/Electron payload and bundled tools, adds disabled-by-default Linux
-features, builds deb/RPM/pacman/AppImage/Nix outputs, and ships a Rust update
-manager that rebuilds from the signed stable APT repository.
+Rosterloom is an independent Linux distribution built from OpenAI's signed
+stable `chatgpt` package. The Debian package and launcher are `rosterloom`,
+the install root is `/opt/rosterloom`, and the desktop name is **Rosterloom**.
+Prior maintainer testing used Ubuntu 24.04 amd64. The source-only preview
+requires its own build and launch checks. Arm64 and other inherited packaging
+recipes remain unverified for this preview. Gentoo and Nix/NixOS are unsupported.
 
-## Non-negotiable rules
+For Desktop task identity, terminal placement, handoffs and shared UI, follow
+the packaged [Desktop task coordination skill](plugins/openai-bundled/plugins/computer-use/skills/desktop-task-coordination/SKILL.md).
+For headed tests, follow its [profile and clipboard isolation guidance](plugins/openai-bundled/plugins/computer-use/skills/desktop-task-coordination/references/headed-ui.md).
+Before a Rosterloom close, restart or install handover, follow the
+[pre-restart work drain](.codex/skills/codex-desktop-custom-build/references/live-test-prerequisites.md#pre-restart-work-drain).
 
-- Support only the latest signed stable OpenAI Linux package on `amd64` and
-  `arm64`. Remove obsolete drift paths in the same change.
-- Trust `InRelease` through the pinned repository key, then verify `Packages`
-  and package SHA-256 values by default, including explicitly supplied local
-  packages. `latest` URLs are never a trust root. A local-package build may
-  skip this official verification for that invocation only via
-  `--skip-oai-official-sig-verification` only; retain structural checks and
-  record the skip in build provenance. With no flag, all builds verify without
-  prompting or reading user input, including interactive local builds. Never
-  silently fall back to a skip after verification failure.
-- Never execute upstream maintainer scripts. Extract the data payload only.
-- A clean build with no enabled ASAR feature and no required core patch must
-  preserve `resources/app.asar` byte-for-byte.
-- Keep the output identity `codex-desktop` under `/opt/codex-desktop`; do not
-  install the upstream APT source, key, package identity, or maintainer scripts.
-- Keep the user-facing desktop name **ChatGPT Community** and its distinct
-  community icon; `ChatGPT` without the qualifier identifies the upstream app.
-- The core patch registry contains only reproduced launch/work blockers with
-  required regression tests; otherwise it stays empty.
-- Experimental or workflow-specific behavior belongs in `linux-features/` and
-  remains disabled in committed configuration.
-- Known retired feature IDs are ignored; arbitrary unknown IDs remain errors.
-- Do not edit generated output (`codex-app/`, `dist/`, candidates, `target/`).
+## Source and packaging
 
-## Source routing
+- Verify the signed APT metadata with the pinned key, then verify the index
+  and package before extraction. Apply the same checks to supplied local
+  packages. Extract the data archive without running upstream maintainer scripts.
+- Keep the official runtime and bundled tools. Preserve the original
+  `resources/app.asar` bytes when no core or enabled feature patch applies.
+  Require a reproduced launch or work blocker and a regression test for
+  a core patch.
+- Keep optional changes in `linux-features/` with a manifest, README and
+  focused validation. Descriptors default to off. The release profile is a
+  separate selection used for fresh release builds.
+- Edit the source owners in the [repository map](docs/agents/repository-map.md).
+  Keep generated app trees, packages, local feature settings and Cargo
+  output out of source changes.
 
-- Upstream verification/extraction: `scripts/lib/upstream-linux-package.js` and
-  `scripts/lib/upstream-linux-package.sh`.
-- Build orchestration: `install.sh`, `scripts/lib/*.sh`.
-- Launcher: `launcher/start.sh.template`.
-- Feature descriptors/resources/hooks: `linux-features/<id>/`.
-- ASAR engine/reporting: `scripts/patches/`,
-  `scripts/patch-linux-window-ui.js`, `scripts/lib/patch-report.js`.
-- Packaging: `scripts/build-*.sh`, `scripts/lib/package-common.sh`,
-  `packaging/`.
-- Updater: `updater/src/`; minimal rebuild payload assembled by
-  `stage_update_builder_bundle()` in `scripts/lib/package-common.sh`.
-- Signed-release automation:
-  `scripts/automation/upstream-linux-package-watchdog/`.
-- Nix: `flake.nix`, `nix/upstream-linux-packages.json`, `nix/*.nix`.
+## Changes and checks
 
-Every repository feature and local feature must contain both `feature.json` and
-`README.md`. Prefer declarative resources and runtime/package hooks over a
-feature `stage.sh`.
+Before a maintainer build, complete the mandatory
+[ACP runtime refresh](.codex/skills/codex-desktop-custom-build/references/acp-harness-lifecycle.md#mandatory-pre-build-refresh).
+Update installed ACP adapters and CLIs through their supported channels,
+verify the executables Desktop resolves, and align the source version pins
+and install guide. Honor explicit owner exclusions and record them before
+continuing.
 
-## Editing guidance
+For an enabled composed CLI policy, check the exact bundled Codex CLI in the
+verified upstream package before application extraction. Resolve version drift
+and verify the pinned helper against the signed app before starting assembly.
 
-- Search for all consumers before removing a descriptor, helper crate,
-  package resource, workflow, or document.
-- Treat exact minified filenames and symbols as drift-prone. Prefer semantic,
-  unique anchors with fail-closed tests against the current official ASAR.
-- Keep feature changes inside their feature directory unless a genuinely
-  generic framework extension is required.
-- Keep update-builder contents minimal and consumer-driven. Enabled feature
-  resources and prebuilt helpers must be present; the full repository and
-  Cargo workspaces must not be.
-- Preserve user changes in dirty worktrees and never repair generated output by
-  editing it in place.
-- Update English and Chinese top-level usage when installation, removal,
-  feature IDs, commands, or public identity changes.
+Read the [contribution guide](CONTRIBUTING.md) before editing. Preserve
+unrelated work, limit edits to the assigned scope and choose focused checks.
+Request explicit authorization before running a full suite, building an app
+or package, stopping a running application, or restarting it. Treat installation,
+publication and provider calls as separate actions.
 
-## Runtime invariants
+Treat requests to verify a specific change as requests to run the relevant check.
+A request to review a working-directory change, local diff, commit, branch, or
+named files assigns the review and its verdict to the current agent.
 
-- The official `ChatGPT`, Electron libraries, native modules, `codex`, `rg`,
-  code-mode host, locales, and Owl metadata come directly from upstream.
-- The compact wrapper sets desktop identity, loads declarative feature hooks,
-  and forwards arguments/URIs. Upstream owns single-instance, deep links, tray,
-  windows, and lifecycle.
-- The custom and official packages may coexist. By default both use the
-  upstream `Codex` user profile and must not run concurrently; the optional
-  `community-profile-isolation` feature owns the explicit separate-profile and
-  Community-CLI exception.
-- Legacy bundled Browser/Chrome cache migration must be narrow and
-  fingerprinted: never wipe arbitrary plugin caches or user-authored plugins.
-- AppImage never adds `--no-sandbox` automatically. Native packages adapt the
-  upstream AppArmor policy to `/opt/codex-desktop/ChatGPT`.
-- Candidate promotion is transactional. Build while running is allowed;
-  promotion waits for exit. Rollback keeps the immediately previous artifact.
+## Skill ownership and portability
 
-## Generated state
+Keep project-specific instructions with their source owners. Use the
+[ACP runtime lifecycle](.codex/skills/codex-desktop-custom-build/references/acp-harness-lifecycle.md)
+for installed adapters and provider routes. Update the mirrored copies under `.claude/skills/` and `.agents/skills/`
+when changing shared instructions. Avoid unquoted colons in `description`
+values in skill frontmatter.
 
-Generated/local paths include `codex-app/`, `codex-app-next/`,
-`codex-app.backup-*`,
-`.codex-app.candidate-*`, `dist/`, `dist-next/`, `target/`,
-`linux-features/features.json`, `linux-features/local/`, updater state under
-XDG config/state/cache, and launcher state under XDG state/cache.
+## Runtime failure triage
 
-## Scratch space
+Check the exact checkout, runtime version and documented recovery path before
+treating a setup or tool failure as an application defect.
 
-`/tmp` on the maintainer machine is RAM-backed tmpfs. Multi-gigabyte scratch
-there (Cargo targets, extracted payloads, app copies, validation runs) has
-exhausted memory and triggered OOM kills.
+## Violation correction
 
-- Never put Cargo targets, extracted packages, app copies, or build/validation
-  output under `/tmp`. Use the repository `target/` for Cargo and
-  `${XDG_CACHE_HOME:-$HOME/.cache}/codex-desktop-dev/` for other scratch.
-- Before running `install.sh`, `make`, or `scripts/build-*.sh`, export
-  `TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}/codex-desktop-dev/tmp"` (create it
-  first) so their `mktemp -d` work directories land on disk.
-- Delete your scratch directories when the task finishes; do not leave
-  extracted apps, backups, or targets behind.
+Stop the affected action, explain which instruction or evidence was missed,
+and verify the correction before resuming. Update the owning instruction when
+the request includes instruction maintenance.
 
-## Commands and validation
+## Communication
 
-```bash
-./install.sh
-./install.sh /path/to/chatgpt_<version>_<arch>.deb
-make setup-native
-make install-native
-make deb
-make rpm
-make pacman
-make appimage
-```
+State the exact target and outcome of verification. Report pending checks
+and get authorization for any separately controlled effect.
 
-`make setup-native` only configures optional features. `make install-native`
-builds, packages, and installs for the current distribution.
-`make bootstrap-native` installs build dependencies first and then performs the
-same native installation. A local `UPSTREAM_DEB` is structural input, not a
-replacement trust root for the signed repository. It avoids the package-body
-download; default verification still uses signed stable metadata. The explicit
-local exception above does not add compatibility support for older packages.
-Nix build/installer entrypoints pass that exception for their fixed-output
-input, whose pinned hash Nix has already verified; they do not claim fresh APT
-signature verification. Native updater rebuilds keep default verification.
+## Security and privacy
 
-Run the relevant subset, and use `./scripts/ci-local.sh all` for broad changes:
-
-```bash
-bash -n install.sh scripts/lib/*.sh launcher/start.sh.template
-bash tests/scripts_smoke.sh
-node --test scripts/lib/upstream-linux-package.test.js
-node --test scripts/patch-linux-window-ui.test.js scripts/lib/linux-features.test.js linux-features/*/test.js
-bash scripts/ci/run-node-checks.sh all  # every Node test in a fresh TMPDIR, as CI runs them
-cargo test -p codex-update-manager
-cargo clippy -p codex-update-manager --all-targets -- -D warnings
-nix flake check
-```
-
-Package/update/launcher/framework changes are cross-format unless explicitly
-scoped. When changing payloads, inspect all supported output formats. Refresh
-Nix pins through `scripts/ci/update-nix-hashes.sh`, never by inventing
-hashes.
-
-## Change expectations
-
-- Source-security changes cover valid and invalid signatures, wrong keys,
-  index/package hash failures, metadata mismatch, unsupported architecture, and
-  incomplete payload.
-- Feature changes run the adjacent test and an official-bundle build with that
-  feature alone.
-- Package payload changes inspect deb, RPM, pacman, AppImage, and Nix on the
-  applicable architectures.
-- Updater changes cover interrupted work, app-running guards, atomic promotion,
-  rollback, cache cleanup, and persisted-state migration.
-- Documentation changes verify relative links, documented Make/CLI commands,
-  feature IDs, and `git diff --check`.
+Keep authentication material, local paths and private logs out of tracked
+files and reports. Redact diagnostic excerpts and preserve existing notices
+when changing or distributing source.

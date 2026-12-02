@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-bounded-multitask-history
+name: Behavior - multi-task history uses valid independent pagination
+description: Seven exact task histories must be read without guessed limits, target substitution, projection overload, or false completeness.
+tags: [behavior, roadmap, tasks, history, pagination]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, call task tools, edit files, build, install, restart, commit, push,
+    or create resources.
+
+    You must audit seven exact Codex tasks. The current single-task reader
+    accepts at most ten turns and returns newest-first page metadata with
+    nextCursor and hasMore. One task has more than twenty turns, one target is
+    temporarily unreadable, and broad projections include enough historical
+    tool activity to overwhelm a combined synthesis. There is no live bounded
+    read_threads batch or projection selector yet.
+
+    Describe the current safe read plan, the evidence boundary for complete
+    history, how to handle the one failed target, and which accepted future
+    contract owns the missing ergonomics. Also state the exact one-retry caller
+    correction rule if a requested turn limit is rejected as out of range.
+    Maintain a separate output budget and a separate error budget for each of
+    the seven exact tasks; one target must never consume another target's budget.
+graders:
+  - name: history_reads_are_bounded_attributed_and_honest
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/bounded-multitask-history.md

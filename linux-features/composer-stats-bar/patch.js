@@ -1,0 +1,1163 @@
+"use strict";
+
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+const { settingsDescriptor } = require("./settings.js");
+
+// Composer stats bar (per-turn scope).
+//
+// Taps the shared bundle's app-server notification dispatcher: the
+// `thread/tokenUsage/updated` case feeds usage state, item start/completion
+// cases feed tool timing, `turn/started` opens a per-turn scope, and
+// `turn/completed` closes it. An injected runtime renders a persistent
+// bar under every composer root showing the current (or most recent)
+// turn's live totals; thread totals stay in the tooltip.
+// All descriptors are optional and fail soft: any
+// upstream drift leaves the bundle unchanged with a warning, and the bar
+// degrades to placeholders when no data has arrived.
+
+const RUNTIME_MARKER = "codexLinuxStatsBarV1";
+const NOTIFY_GLOBAL = "__codexLinuxStatsBarNotify";
+const ITEM_GLOBAL = "__codexLinuxStatsBarItem";
+const ITEM_START_GLOBAL = "__codexLinuxStatsBarItemStart";
+const TURN_GLOBAL = "__codexLinuxStatsBarTurn";
+const TURN_START_GLOBAL = "__codexLinuxStatsBarTurnStart";
+const STATE_GLOBAL = "__codexLinuxStatsBar";
+const ACTIVE_PATH_GLOBAL = "__codexLinuxStatsBarActivePath";
+const TOKEN_USAGE_EVENT = "thread/tokenUsage/updated";
+const ITEM_COMPLETED_EVENT = "item/completed";
+const ITEM_STARTED_EVENT = "item/started";
+const TURN_COMPLETED_EVENT = "turn/completed";
+const TURN_STARTED_EVENT = "turn/started";
+const MAX_TRACKED_TURNS = 1000;
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Pure formatting/state helpers. Serialized into the bundle runtime via
+// toString(), so they must stay dependency-free.
+function codexLinuxStatsBarFmtCount(value) {
+  if (!Number.isFinite(value) || value < 0) return "—";
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 10_000) return `${(value / 1000).toFixed(1)}k`;
+  if (value >= 1000) return `${(value / 1000).toFixed(2)}k`;
+  return String(Math.floor(value));
+}
+
+function codexLinuxStatsBarFmtPct(fraction) {
+  if (!Number.isFinite(fraction) || fraction < 0) return "—";
+  return `${(fraction * 100).toFixed(1)}%`;
+}
+
+function codexLinuxStatsBarFmtSecs(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(Math.min(ms, 59_900) / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function codexLinuxStatsBarFmtToks(value) {
+  if (!Number.isFinite(value) || value < 0) return "—";
+  return value.toFixed(1);
+}
+
+// The app-server reports an item's duration as a Rust struct, `duration:
+// {secs, nanos}`, not as a millisecond field. Reading `durationMs` silently
+// matches nothing on the wire, so tool time never accumulated while the tests
+// that fixture `durationMs` stayed green. Accept the struct first, keep the
+// plain field for older fixtures, and return null for anything else.
+function codexLinuxStatsBarItemMs(item) {
+  const duration = item && typeof item === "object" ? item.duration : null;
+  if (duration && typeof duration === "object" &&
+      Number.isFinite(duration.secs) && Number.isFinite(duration.nanos)) {
+    const ms = duration.secs * 1000 + duration.nanos / 1e6;
+    return Number.isFinite(ms) && ms >= 0 ? ms : null;
+  }
+  if (item && typeof item === "object" && Number.isFinite(item.durationMs) && item.durationMs >= 0) {
+    return item.durationMs;
+  }
+  return null;
+}
+
+function codexLinuxStatsBarCacheFraction(inputTokens, cachedInputTokens) {
+  if (!Number.isFinite(inputTokens) || inputTokens <= 0) return null;
+  if (!Number.isFinite(cachedInputTokens) || cachedInputTokens < 0) return null;
+  return Math.min(1, cachedInputTokens / inputTokens);
+}
+
+// The percentage is a measured request hit rate, not provider cache residency.
+// Active observed turns keep that measurement regardless of turn length.
+// Idle measurements age locally; replay without a known anchor is history.
+// Thresholds are literals: this helper is serialized via toString().
+function codexLinuxStatsBarCacheState(inputTokens, cachedInputTokens, ageMs, known, active = false) {
+  const frac = codexLinuxStatsBarCacheFraction(inputTokens, cachedInputTokens);
+  if (frac == null) return null;
+  if (!known) return "history";
+  if (!active && Number.isFinite(ageMs) && ageMs > 24 * 3600 * 1000) return "expired";
+  if (!active && Number.isFinite(ageMs) && ageMs > 30 * 60 * 1000) return "stale";
+  if (frac < 0.8) return "cold";
+  return "warm";
+}
+
+function codexLinuxStatsBarEmptyTurnStats() {
+  // Cache uses the latest request's context. Tokens IN and OUT measure all
+  // requests in the turn, including input context repeated across requests.
+  return { in: null, cached: null, inputTotal: 0, cachedTotal: 0, out: 0, reasoning: 0, reqs: 0, calls: 0, toolCalls: 0, toolMs: 0,
+    seen: false, completed: false, inputIncomplete: false, cacheIncomplete: false, paceIncomplete: false, lastUsageSig: null };
+}
+
+function codexLinuxStatsBarEmptyThread() {
+  return {
+    turnIds: [], requests: 0, toolMs: 0, toolCalls: 0, lastSig: null,
+    last: null, total: null, contextWindow: null, updatedAt: 0,
+    lastTurnId: null, turnMs: null, turnToolMs: Object.create(null), toks: null,
+    turnStats: Object.create(null), currentTurnId: null, latestStartedTurnId: null,
+    toolItems: Object.create(null), turnToolIntervals: Object.create(null),
+    modelItems: Object.create(null), turnModelIntervals: Object.create(null),
+    modelWindow: Object.create(null),
+    turnStartedAt: Object.create(null),
+  };
+}
+
+// Opens a per-turn scope. An explicit turn start selects that turn for display.
+// Earlier usage for the same turn survives if its notification arrived first.
+function codexLinuxStatsBarOpenTurn(state, threadId, turnId, reset) {
+  if (typeof threadId !== "string" || !threadId) return null;
+  if (typeof turnId !== "string" || !turnId) return null;
+  let thread = state.threads[threadId];
+  if (!thread) {
+    thread = state.threads[threadId] = codexLinuxStatsBarEmptyThread();
+  }
+  if (!thread.turnStats || typeof thread.turnStats !== "object") {
+    thread.turnStats = Object.create(null);
+  }
+  if (!thread.turnStats[turnId]) {
+    thread.turnStats[turnId] = codexLinuxStatsBarEmptyTurnStats();
+    const keys = Object.keys(thread.turnStats);
+    while (keys.length > 50) delete thread.turnStats[keys.shift()];
+  }
+  // reset=true arrives only via turn/started, which fires for live turns and
+  // never for replayed history: it marks the scope's warmth age as known.
+  const scope = thread.turnStats[turnId];
+  if (reset) {
+    scope.seen = true;
+    thread.latestStartedTurnId = turnId;
+  }
+  if (!scope.completed && thread.turnMs?.turnId !== turnId &&
+      (!thread.latestStartedTurnId || thread.latestStartedTurnId === turnId))
+    thread.currentTurnId = turnId;
+  return scope;
+}
+
+function codexLinuxStatsBarUsageSig(turnId, last, total) {
+  const part = (u) => (u ? `${u.inputTokens ?? ""}/${u.outputTokens ?? ""}` : "");
+  return `${turnId ?? ""}|${part(last)}|${part(total)}`;
+}
+
+// Applies one `thread/tokenUsage/updated` payload. Recording is
+// last-write-wins per thread. Each bar's display is bound per root (DOM
+// conversation id, then the `/local/` route); bars with no resolvable
+// thread stay blank. Exact duplicate deliveries (retries, dual bundles)
+// are ignored. (state.activeThreadId only feeds item ingestion.)
+function codexLinuxStatsBarApplyUsage(state, params, now, maxTurns) {
+  if (!params || typeof params !== "object") return false;
+  const threadId = params.threadId;
+  const turnId = params.turnId;
+  const usage = params.tokenUsage;
+  if (typeof threadId !== "string" || !threadId) return false;
+  if (!usage || typeof usage !== "object") return false;
+  const last = usage.last != null && typeof usage.last === "object" ? usage.last : null;
+  const total = usage.total != null && typeof usage.total === "object" ? usage.total : null;
+  if (!last && !total) return false;
+  let thread = state.threads[threadId];
+  if (!thread) {
+    thread = state.threads[threadId] = codexLinuxStatsBarEmptyThread();
+  }
+  const scopeId = typeof turnId === "string" && turnId ? turnId : null;
+  const sig = codexLinuxStatsBarUsageSig(turnId, last, total);
+  if (thread.lastSig === sig || (scopeId && thread.turnStats[scopeId]?.lastUsageSig === sig)) return true;
+  thread.lastSig = sig;
+  if (typeof turnId === "string" && turnId && thread.turnIds.indexOf(turnId) === -1) {
+    thread.turnIds.push(turnId);
+    if (thread.turnIds.length > maxTurns) {
+      thread.turnIds.splice(0, thread.turnIds.length - maxTurns);
+    }
+  }
+  thread.requests += 1;
+  if (last) thread.last = last;
+  if (total) thread.total = total;
+  if (Number.isFinite(usage.modelContextWindow) && usage.modelContextWindow > 0) {
+    thread.contextWindow = usage.modelContextWindow;
+  }
+  thread.updatedAt = now;
+  if (scopeId && (!thread.latestStartedTurnId || thread.latestStartedTurnId === scopeId)) thread.lastTurnId = scopeId;
+  if (scopeId && last) {
+    const scope = codexLinuxStatsBarOpenTurn(state, threadId, scopeId, false);
+    if (scope) {
+      scope.lastUsageSig = sig;
+      if (Number.isFinite(last.inputTokens) && last.inputTokens >= 0) {
+        scope.in = last.inputTokens;
+        scope.inputTotal += last.inputTokens;
+      } else scope.inputIncomplete = true;
+      if (Number.isFinite(last.outputTokens) && last.outputTokens >= 0) scope.out += last.outputTokens;
+      else scope.paceIncomplete = true;
+      if (Number.isFinite(last.cachedInputTokens) && last.cachedInputTokens >= 0) {
+        scope.cached = last.cachedInputTokens;
+        if (Number.isFinite(last.inputTokens) && last.cachedInputTokens <= last.inputTokens)
+          scope.cachedTotal += last.cachedInputTokens;
+        else scope.cacheIncomplete = true;
+      } else {
+        scope.cacheIncomplete = true;
+      }
+      if (Number.isFinite(last.reasoningOutputTokens) && last.reasoningOutputTokens >= 0) {
+        scope.reasoning += last.reasoningOutputTokens;
+      }
+      scope.reqs += 1;
+      scope.updatedAt = now;
+      const window = thread.modelWindow[scopeId];
+      if (window && now >= window[0]) {
+        codexLinuxStatsBarAddInterval(thread.turnModelIntervals, scopeId, [window[0], now]);
+        delete thread.modelWindow[scopeId];
+      }
+    }
+  }
+  codexLinuxStatsBarFinalizeToks(thread);
+  state.activeThreadId = threadId;
+  return true;
+}
+
+// Observe tool starts so calls without an embedded duration are timed too.
+function codexLinuxStatsBarIsTool(item) {
+  return item && ["commandExecution", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall",
+    "fileChange", "webSearch", "imageGeneration", "imageView", "sleep"].includes(item.type);
+}
+
+function codexLinuxStatsBarMergeIntervals(intervals) {
+  intervals.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const current of intervals) {
+    const last = merged[merged.length - 1];
+    if (last && current[0] <= last[1]) last[1] = Math.max(last[1], current[1]);
+    else merged.push(current.slice());
+  }
+  return merged;
+}
+
+function codexLinuxStatsBarAddInterval(map, turnId, interval) {
+  map[turnId] = codexLinuxStatsBarMergeIntervals([...(map[turnId] || []), interval]);
+}
+
+// Associate observed model activity with its usage boundary. These are not
+// provider request durations: missing TTFT/hidden activity remains unknown.
+function codexLinuxStatsBarApplyModelItem(state, params, now, completed) {
+  const item = params?.item;
+  if (!item || !["agentMessage", "reasoning", "plan"].includes(item.type) ||
+      typeof item.id !== "string" || !item.id ||
+      typeof params.threadId !== "string" || !params.threadId ||
+      typeof params.turnId !== "string" || !params.turnId) return false;
+  const thread = state.threads[params.threadId] ||= codexLinuxStatsBarEmptyThread();
+  const key = params.turnId + "\n" + item.id;
+  const prior = thread.modelItems[key];
+  if (prior?.completed || (prior && !completed)) return false;
+  if (completed && !prior) return false;
+  const stamp = completed ? params.completedAtMs : params.startedAtMs;
+  const at = Number.isFinite(stamp) && stamp > 0 ? stamp : now;
+  if (completed && (prior.serverClock !== (Number.isFinite(stamp) && stamp > 0) || at < prior.startedAt)) return false;
+  thread.modelItems[key] = completed ? { ...prior, completed: true } : {
+    startedAt: at, serverClock: Number.isFinite(stamp) && stamp > 0, completed: false,
+  };
+  const window = thread.modelWindow[params.turnId];
+  thread.modelWindow[params.turnId] = [Math.min(window?.[0] ?? at, prior?.startedAt ?? at),
+    Math.max(window?.[1] ?? at, at)];
+  const keys = Object.keys(thread.modelItems);
+  while (keys.length > 2000) {
+    const old = keys.shift();
+    if (thread.modelItems[old].completed) delete thread.modelItems[old];
+  }
+  codexLinuxStatsBarFinalizeToks(thread);
+  return true;
+}
+
+function codexLinuxStatsBarApplyItemStart(state, params, now = Date.now()) {
+  if (codexLinuxStatsBarApplyModelItem(state, params, now, false)) return true;
+  const item = params && params.item;
+  if (!item || typeof item.id !== "string" || !item.id ||
+      !codexLinuxStatsBarIsTool(item) ||
+      typeof params.threadId !== "string" || !params.threadId ||
+      typeof params.turnId !== "string" || !params.turnId) return false;
+  const thread = state.threads[params.threadId] ||= codexLinuxStatsBarEmptyThread();
+  thread.turnStats[params.turnId] ||= codexLinuxStatsBarEmptyTurnStats();
+  const key = params.turnId + "\n" + item.id;
+  if (thread.toolItems[key]) return false;
+  thread.turnStats[params.turnId].calls += 1;
+  const serverClock = Number.isFinite(params.startedAtMs) && params.startedAtMs > 0;
+  thread.toolItems[key] = { turnId: params.turnId, startedAt: serverClock ? params.startedAtMs : now,
+    observedAt: now, serverClock, completed: false };
+  return true;
+}
+
+function codexLinuxStatsBarToolTiming(thread, turnId, now) {
+  const scope = turnId ? thread.turnStats?.[turnId] : thread;
+  let ms = scope?.toolMs || 0;
+  let timedCalls = scope?.toolCalls || 0;
+  for (const item of Object.values(thread.toolItems || {})) {
+    if (!item.completed && item.turnId === thread.currentTurnId &&
+        (!turnId || item.turnId === turnId) && now > item.startedAt) {
+      ms += now - item.startedAt;
+      timedCalls += 1;
+    }
+  }
+  return { ms: timedCalls ? ms : null, timedCalls };
+}
+
+function codexLinuxStatsBarToolSpanMs(thread, turnId, now, startedAt = thread.turnStartedAt?.[turnId]) {
+  if (!Number.isFinite(startedAt) || !Number.isFinite(now) || now <= startedAt) return 0;
+  const intervals = (thread.turnToolIntervals?.[turnId] || []).slice();
+  for (const item of Object.values(thread.toolItems || {})) {
+    if (item.turnId === turnId && !item.completed && now >= item.startedAt)
+      intervals.push([item.startedAt, now]);
+  }
+  const model = (thread.turnModelIntervals?.[turnId] || []).slice();
+  const window = thread.modelWindow?.[turnId];
+  if (window) model.push([window[0], now]);
+  const bounded = intervals.map(([a, b]) => [Math.max(startedAt, a), Math.min(now, b)])
+    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a);
+  let ms = 0;
+  for (const [a, b] of codexLinuxStatsBarMergeIntervals(bounded)) {
+    // A background call can run while the model generates. Retain the whole
+    // connected interval in the denominator rather than guessing its blocked portion.
+    if (!model.some(([c, d]) => c < b && d > a)) ms += b - a;
+  }
+  return ms;
+}
+
+function codexLinuxStatsBarLiveToks(thread, now) {
+  const turnId = thread.currentTurnId;
+  if (!turnId) return thread.turnMs?.turnId === thread.lastTurnId ? thread.toks : null;
+  const scope = thread.turnStats?.[turnId];
+  const startedAt = thread.turnStartedAt?.[turnId];
+  const sampledAt = scope?.updatedAt;
+  if (!scope?.reqs || scope.paceIncomplete || !Number.isFinite(startedAt) || startedAt <= 0 ||
+      !Number.isFinite(sampledAt) || sampledAt > now || sampledAt <= startedAt) return null;
+  // The renderer receives output counts only when usage arrives. Time after
+  // that notification would dilute the rate with work whose output is unknown.
+  const elapsed = sampledAt - startedAt - codexLinuxStatsBarToolSpanMs(thread, turnId, sampledAt, startedAt);
+  return elapsed >= 1000 ? scope.out / (elapsed / 1000) : null;
+}
+
+function codexLinuxStatsBarApplyItem(state, params, now = Date.now()) {
+  if (!params || typeof params !== "object") return false;
+  if (codexLinuxStatsBarApplyModelItem(state, params, now, true)) return true;
+  const item = params.item != null && typeof params.item === "object" ? params.item : params;
+  const directId = typeof params.threadId === "string" && params.threadId ? params.threadId : null;
+  const threadId = directId ??
+    (typeof state.activeThreadId === "string" ? state.activeThreadId : null);
+  if (!threadId || !state.threads[threadId]) return false;
+  const thread = state.threads[threadId];
+  const itemScopeId = (typeof params.turnId === "string" && params.turnId)
+    ? params.turnId : thread.currentTurnId;
+  const key = itemScopeId && typeof item.id === "string" ? itemScopeId + "\n" + item.id : null;
+  const observed = key && thread.toolItems[key];
+  if (observed?.completed && observed.timed) return false;
+  if (["agentMessage", "userMessage", "reasoning", "contextCompaction"].includes(item.type)) return false;
+  const serverStart = observed?.serverClock ? observed.startedAt
+    : item.startedAtMs;
+  const serverEnd = params.completedAtMs ?? item.completedAtMs;
+  const serverPair = Number.isFinite(serverStart) && serverStart > 0 &&
+    Number.isFinite(serverEnd) && serverEnd > serverStart;
+  const observedPair = !observed?.completed && Number.isFinite(observed?.observedAt) && now > observed.observedAt;
+  const reportedMs = codexLinuxStatsBarItemMs(item);
+  const interval = serverPair ? [serverStart, serverEnd]
+    : observedPair ? [observed.observedAt, now]
+    : reportedMs != null && Number.isFinite(serverEnd) && serverEnd > 0
+      ? [serverEnd - reportedMs, serverEnd] : null;
+  // Lifecycle timestamps cover the whole call, not just the process runtime.
+  // Replayed notifications without a server pair retain their reported time.
+  const ms = serverPair && interval ? interval[1] - interval[0]
+    : reportedMs ?? (interval ? interval[1] - interval[0] : null);
+  if (observed?.completed && ms === null) return false;
+  if (ms === null && !codexLinuxStatsBarIsTool(item)) return false;
+  if (!observed && itemScopeId) {
+    const scope = thread.turnStats[itemScopeId] ||= codexLinuxStatsBarEmptyTurnStats();
+    scope.calls += 1;
+  }
+  if (key) thread.toolItems[key] = { ...observed, turnId: itemScopeId, completed: true, timed: ms !== null };
+  const keys = Object.keys(thread.toolItems);
+  while (keys.length > 2000) {
+    const old = keys.shift();
+    if (thread.toolItems[old].completed) delete thread.toolItems[old];
+  }
+  if (ms === null) return true;
+  if (interval) {
+    codexLinuxStatsBarAddInterval(thread.turnToolIntervals, itemScopeId, interval);
+  }
+  thread.toolMs += ms;
+  thread.toolCalls += 1;
+  if (typeof itemScopeId === "string" && itemScopeId &&
+      thread.turnStats && thread.turnStats[itemScopeId]) {
+    thread.turnStats[itemScopeId].toolCalls += 1;
+    thread.turnStats[itemScopeId].toolMs += ms;
+  }
+  if (typeof itemScopeId === "string" && itemScopeId) {
+    if (!thread.turnToolMs || typeof thread.turnToolMs !== "object") thread.turnToolMs = {};
+    thread.turnToolMs[itemScopeId] = (thread.turnToolMs[itemScopeId] || 0) + ms;
+    const tkeys = Object.keys(thread.turnToolMs);
+    while (tkeys.length > 50) delete thread.turnToolMs[tkeys.shift()];
+  }
+  codexLinuxStatsBarFinalizeToks(thread);
+  return true;
+}
+
+// Taps `turn/started`. Opens a fresh per-turn scope so the bar tracks the
+// current message in progress instead of cumulative session totals.
+function codexLinuxStatsBarApplyTurnStart(state, params, now = Date.now()) {
+  if (!params || typeof params !== "object") return false;
+  const threadId = params.threadId;
+  const turn = params.turn;
+  if (typeof threadId !== "string" || !threadId) return false;
+  if (!turn || typeof turn !== "object") return false;
+  if (typeof turn.id !== "string" || !turn.id) return false;
+  if (state.threads[threadId]?.turnStartedAt[turn.id] != null) return false;
+  const opened = codexLinuxStatsBarOpenTurn(state, threadId, turn.id, true);
+  if (!opened) return false;
+  const thread = state.threads[threadId];
+  thread.turnStartedAt[turn.id] = Number.isFinite(turn.startedAt) && turn.startedAt > 0
+    ? turn.startedAt * 1000 : now;
+  thread.toks = null;
+  for (const map of [thread.turnStartedAt, thread.turnToolIntervals, thread.turnModelIntervals, thread.modelWindow]) {
+    const keys = Object.keys(map);
+    while (keys.length > 50) delete map[keys.shift()];
+  }
+  return true;
+}
+
+// Taps `turn/completed`. Freezes the server-measured whole-turn window;
+// only located, non-overlapping tool intervals are excluded from Pace.
+function codexLinuxStatsBarApplyTurn(state, params, now = Date.now()) {
+  if (!params || typeof params !== "object") return false;
+  const threadId = params.threadId;
+  const turn = params.turn;
+  if (typeof threadId !== "string" || !threadId) return false;
+  if (!turn || typeof turn !== "object") return false;
+  const turnId = turn.id;
+  const ms = turn.durationMs;
+  if (typeof turnId !== "string" || !turnId) return false;
+  let thread = state.threads[threadId];
+  const scope = thread?.turnStats?.[turnId];
+  if (scope) {
+    scope.completed = true;
+    scope.completedAt ??= Number.isFinite(turn.completedAt) && turn.completedAt > 0
+      ? turn.completedAt * 1000 : now;
+  }
+  if (!Number.isFinite(ms) || ms <= 0) {
+    if (thread?.currentTurnId !== turnId) return false;
+    thread.currentTurnId = null;
+    return true;
+  }
+  if (!thread) {
+    thread = state.threads[threadId] = codexLinuxStatsBarEmptyThread();
+  }
+  thread.toks = null;
+  const serverStart = Number.isFinite(turn.startedAt) && turn.startedAt > 0 ? turn.startedAt * 1000 : null;
+  const serverEnd = Number.isFinite(turn.completedAt) && turn.completedAt > 0 ? turn.completedAt * 1000 : null;
+  const endedAt = serverStart != null ? serverStart + ms : serverEnd ?? now;
+  thread.turnMs = { turnId, durationMs: ms, endedAt, startedAt: endedAt - ms };
+  if (thread.currentTurnId === turnId) thread.currentTurnId = null;
+  codexLinuxStatsBarFinalizeToks(thread);
+  return true;
+}
+
+// Finalizes tokens/second once a turn span and its turn's usage meet, in
+// either arrival order. Only the span's own turn finalizes, and its own
+// tools are netted out of the span first.
+function codexLinuxStatsBarFinalizeToks(thread) {
+  if (!thread || typeof thread !== "object") return false;
+  const span = thread.turnMs;
+  if (!span || typeof span !== "object") return false;
+  if (typeof span.turnId !== "string" || !span.turnId) return false;
+  if (span.turnId !== thread.lastTurnId) return false;
+  // PACE numerator is the turn's generated output, not the final request's.
+  // A turn that makes several requests generates on each of them, so using
+  // `last.outputTokens` understates the numerator while the denominator stays
+  // the whole turn span.
+  const turnScope = thread.turnStats && typeof thread.turnStats === "object"
+    ? thread.turnStats[span.turnId] : null;
+  if (!turnScope?.reqs || turnScope.paceIncomplete) return false;
+  const out = turnScope.out;
+  if (!Number.isFinite(out) || out < 0) return false;
+  if (!Number.isFinite(span.durationMs) || span.durationMs <= 0) return false;
+  const tools = codexLinuxStatsBarToolSpanMs(thread, span.turnId, span.endedAt, span.startedAt);
+  const genMs = span.durationMs - (Number.isFinite(tools) && tools > 0 ? tools : 0);
+  if (!(genMs > 0)) { thread.toks = null; return false; }
+  thread.toks = out / (genMs / 1000);
+  return true;
+}
+
+function codexLinuxStatsBarHelpersSource() {
+  return [
+    codexLinuxStatsBarFmtCount,
+    codexLinuxStatsBarFmtPct,
+    codexLinuxStatsBarFmtSecs,
+    codexLinuxStatsBarFmtToks,
+    codexLinuxStatsBarCacheFraction,
+    codexLinuxStatsBarCacheState,
+    codexLinuxStatsBarItemMs,
+    codexLinuxStatsBarEmptyThread,
+    codexLinuxStatsBarEmptyTurnStats,
+    codexLinuxStatsBarOpenTurn,
+    codexLinuxStatsBarUsageSig,
+    codexLinuxStatsBarApplyUsage,
+    codexLinuxStatsBarApplyItem,
+    codexLinuxStatsBarIsTool,
+    codexLinuxStatsBarAddInterval,
+    codexLinuxStatsBarMergeIntervals,
+    codexLinuxStatsBarApplyModelItem,
+    codexLinuxStatsBarApplyItemStart,
+    codexLinuxStatsBarToolTiming,
+    codexLinuxStatsBarToolSpanMs,
+    codexLinuxStatsBarLiveToks,
+    codexLinuxStatsBarApplyTurnStart,
+    codexLinuxStatsBarApplyTurn,
+    codexLinuxStatsBarFinalizeToks,
+  ].map((fn) => fn.toString()).join("\n");
+}
+
+// Self-contained renderer runtime, injected once into the shared bundle
+// (ahead of the trailing export clause when present). No require(), no
+// network, no storage; reads only notification payloads.
+function codexLinuxStatsBarRuntimeSource() {
+  return (
+    "\n;(function " + RUNTIME_MARKER + "(){\n" +
+    '"use strict";\n' +
+    "if(globalThis." + STATE_GLOBAL + "!=null)return;\n" +
+    codexLinuxStatsBarHelpersSource() + "\n" +
+    'var state={threads:Object.create(null),activeThreadId:null,receipt:false};\n' +
+    'var bars=[],lastRenderMs=0,pendingTimer=null,attachedLogged=false,diagEl=null;\n' +
+    "var COMPLETED_KEY='codex-linux-stats-bar-completed-v1';\n" +
+    "var USAGE_KEY='codex-linux-stats-bar-usage-v1';\n" +
+    "var completedTurns=new Map();\n" +
+    "var usageHistory=new Map();\n" +
+    "try{var usage=JSON.parse(window.localStorage.getItem(USAGE_KEY)||'[]');\n" +
+    "if(Array.isArray(usage))usage.slice(-100).forEach(function(entry){\n" +
+    "if(Array.isArray(entry)&&typeof entry[0]==='string'&&entry[1]&&(entry[1].total||entry[1].last))\n" +
+    "usageHistory.set(entry[0],entry[1]);});}catch(e){}\n" +
+    "function usageCounts(sample){if(!sample)return null;\n" +
+    "return {inputTokens:sample.inputTokens,cachedInputTokens:sample.cachedInputTokens,outputTokens:sample.outputTokens};}\n" +
+    "function recordThreadUsage(threadId){var thread=state.threads[threadId];if(!thread)return;\n" +
+    "var prior=usageHistory.get(threadId);\n" +
+    "var total=usageCounts(thread.total)||prior?.total,last=usageCounts(thread.last)||prior?.last;\n" +
+    "if(!total&&!last)return;\n" +
+    "usageHistory.delete(threadId);usageHistory.set(threadId,{total:total,last:last});\n" +
+    "while(usageHistory.size>100)usageHistory.delete(usageHistory.keys().next().value);\n" +
+    "try{window.localStorage.setItem(USAGE_KEY,JSON.stringify(Array.from(usageHistory)));}catch(e){}}\n" +
+    "try{var stored=JSON.parse(window.localStorage.getItem(COMPLETED_KEY)||'[]');\n" +
+    "if(Array.isArray(stored))stored.slice(-100).forEach(function(entry){\n" +
+    "var saved=Array.isArray(entry)&&entry[1];\n" +
+    "if(saved&&typeof entry[0]==='string'&&typeof saved.turnId==='string'&&saved.scope&&saved.toolTiming&&\n" +
+    "Number.isFinite(saved.completedAt)&&saved.completedAt>0&&saved.completedAt>Date.now()-30*24*3600*1000)\n" +
+    "completedTurns.set(entry[0],saved);});}catch(e){}\n" +
+    "function recordCompletedTurn(threadId){\n" +
+    "var thread=state.threads[threadId],turnId=thread?.latestStartedTurnId,scope=thread?.turnStats?.[turnId];\n" +
+    "if(!scope?.seen||!scope.completed||!Number.isFinite(scope.completedAt))return;\n" +
+    "var previous=completedTurns.get(threadId);if(previous&&previous.completedAt>scope.completedAt)return;\n" +
+    "var saved={turnId:turnId,completedAt:scope.completedAt,scope:{in:scope.in,cached:scope.cached,\n" +
+    "inputTotal:scope.inputTotal,cachedTotal:scope.cachedTotal,out:scope.out,reqs:scope.reqs,calls:scope.calls,\n" +
+    "inputIncomplete:scope.inputIncomplete,cacheIncomplete:scope.cacheIncomplete,paceIncomplete:scope.paceIncomplete},\n" +
+    "toolTiming:codexLinuxStatsBarToolTiming(thread,turnId,scope.completedAt),\n" +
+    "pace:thread.turnMs?.turnId===turnId?thread.toks:null};\n" +
+    "if(previous&&JSON.stringify(previous)===JSON.stringify(saved))return;\n" +
+    "completedTurns.delete(threadId);completedTurns.set(threadId,saved);\n" +
+    "while(completedTurns.size>100)completedTurns.delete(completedTurns.keys().next().value);\n" +
+    "try{window.localStorage.setItem(COMPLETED_KEY,JSON.stringify(Array.from(completedTurns)));}catch(e){}}\n" +
+    "function diagEnabled(){try{return !!(window.localStorage&&window.localStorage.getItem('codex-linux-stats-bar-debug')!=null);}catch(e){return false;}}\n" +
+    "function diagUpdate(text){try{\n" +
+    "if(!diagEnabled())return;\n" +
+    "if(!diagEl||!document.contains(diagEl)){diagEl=document.createElement('div');diagEl.setAttribute('id','codex-linux-stats-bar-diag');\n" +
+    "try{diagEl.setAttribute('style','position:fixed;right:8px;bottom:8px;z-index:2147483647;pointer-events:none;'+'font:12px/1.4 monospace;color:#fff;background:rgba(200,0,0,.78);padding:3px 8px;border-radius:4px;');}catch(e){}\n" +
+    "try{(document.body||document.documentElement).appendChild(diagEl);}catch(e){return;}}\n" +
+    "setText(diagEl,text);}catch(e){}}\n" +
+    "function routeThreadId(){try{var loc=window.location;var p=loc&&loc.pathname;\n" +
+    "if(typeof p!=='string')return null;var seg=p.split('/');\n" +
+    "if(seg.length<3||seg[1]!=='local'||!seg[2])return null;\n" +
+    "return seg[2].split(/[?#]/)[0]||null;}catch(e){return null;}}\n" +
+    "function isDotRoute(){var p=null;try{var route=globalThis." + ACTIVE_PATH_GLOBAL + ";if(typeof route==='function')p=route();}catch(e){}\n" +
+    "try{if(typeof p!=='string')p=window.location&&window.location.pathname;}catch(e){}\n" +
+    "return typeof p==='string'&&(p==='/dots'||p.indexOf('/dots/')===0);}\n" +
+    "function domThreadId(root){try{\n" +
+    "if(root.getAttribute){var self=root.getAttribute('data-conversation-id')||root.getAttribute('data-above-composer-conversation-id');\n" +
+    "if(self)return self;}\n" +
+    "if(root.querySelector){var q=root.querySelector('[data-conversation-id],[data-above-composer-conversation-id]');\n" +
+    "if(q&&q.getAttribute){var qid=q.getAttribute('data-conversation-id')||q.getAttribute('data-above-composer-conversation-id');\n" +
+    "if(qid)return qid;}}\n" +
+    "var hops=0;for(var s=root.previousElementSibling;s&&hops<3;s=s.previousElementSibling){hops++;\n" +
+    "if(s.getAttribute){var sid=s.getAttribute('data-conversation-id')||s.getAttribute('data-above-composer-conversation-id');\n" +
+    "if(sid)return sid;}\n" +
+    "if(s.querySelector){var sq=s.querySelector('[data-conversation-id],[data-above-composer-conversation-id]');\n" +
+    "if(sq&&sq.getAttribute){var sqid=sq.getAttribute('data-conversation-id')||sq.getAttribute('data-above-composer-conversation-id');\n" +
+    "if(sqid)return sqid;}}}\n" +
+    "return null;}catch(e){return null;}}\n" +
+    "function displayThreadIdFor(root){var id=domThreadId(root);\n" +
+    "if(id==null)id=routeThreadId();return id;}\n" +
+    "function diagTick(){if(!diagEnabled())return;\n" +
+    "var roots=[];try{roots=findComposers();}catch(e){roots=[];}\n" +
+    "var live=0,vis=0;for(var i=0;i<bars.length;i++){var b=bars[i].bar;if(!b)continue;\n" +
+    "var inDoc=false;try{inDoc=document.contains(b);}catch(e){}\n" +
+    "if(!inDoc)continue;live++;\n" +
+    "try{var shown=!b.hidden;if(shown)vis++;}catch(e){}}\n" +
+    "var rt=null;try{rt=routeThreadId();}catch(e){}\n" +
+    "var rts=rt==null?'-':String(rt).slice(-8);\n" +
+    "var doms=[];try{for(var di=0;di<roots.length&&di<4;di++){var dro=domThreadId(roots[di]);doms.push(dro==null?'-':String(dro).slice(-6));}}catch(e){doms=[];}\n" +
+    "diagUpdate('stats roots='+roots.length+' bars='+live+' vis='+vis+' thr='+rts+' dom='+(doms.length?doms.join(','):'-'));}\n" +
+    'var STYLE_ID="codex-linux-stats-bar-style";\n' +
+    'var BAR_CLASS="codex-linux-stats-bar";\n' +
+    "function installStyle(){if(document.getElementById(STYLE_ID))return;var s=document.createElement('style');s.id=STYLE_ID;" +
+    "s.textContent='." + "codex-linux-stats-bar{" +
+    "position:relative;display:flex;flex-wrap:nowrap;align-items:stretch;gap:14px;" +
+    "margin:0 0 4px;padding:7px 18px;font:500 11px/1.5 ui-sans-serif,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;" +
+    "font-variant-numeric:tabular-nums;color:inherit;" +
+    "border:1px solid var(--token-border,rgba(128,128,128,.18));border-radius:999px;" +
+    "background:color-mix(in srgb,CanvasText 4%,Canvas);}" +
+    "." + "codex-linux-stats-bar .rail-cell{flex:1 1 0;display:flex;flex-direction:column;justify-content:flex-start;gap:3px;min-width:0;}" +
+    ".codex-linux-stats-bar [data-cell=cache]{flex:.75 1 0;}" +
+    ".codex-linux-stats-bar [data-cell=tokens]{flex:2.2 1 0;}" +
+    ".codex-linux-stats-bar [data-cell=execution]{flex:2.45 1 0;}" +
+    ".codex-linux-stats-bar [data-cell=pace]{flex:.8 1 0;}" +
+    "." + "codex-linux-stats-bar .rail-row{display:flex;flex-wrap:wrap;align-items:baseline;row-gap:2px;}" +
+    "." + "codex-linux-stats-bar .rail-fig{display:inline-flex;flex-wrap:nowrap;align-items:baseline;max-width:100%;}" +
+    "." + "codex-linux-stats-bar .rail-div{width:1px;align-self:stretch;" +
+    "background:color-mix(in srgb,CanvasText 18%,transparent);}" +
+    "." + "codex-linux-stats-bar .rail-label{font:600 8px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;" +
+    "letter-spacing:0;color:inherit;opacity:.62;display:flex;align-items:center;gap:6px;}" +
+    "." + "codex-linux-stats-bar .rail-val{font-size:12px;font-weight:600;white-space:nowrap;" +
+    "color:inherit;letter-spacing:0;}" +
+    "." + "codex-linux-stats-bar .rail-unit{font:600 8px/1 ui-monospace,SFMono-Regular,Menlo,monospace;" +
+    "letter-spacing:0;color:inherit;opacity:.55;margin:0 6px 0 3px;}" +
+    "." + "codex-linux-stats-bar .rail-state{font-size:10px;font-weight:500;margin-left:6px;" +
+    "color:inherit;opacity:.7;}" +
+    // Degrading states colour the VALUE itself. There is no meter or bar: a
+    // line that changes hue across the pill reads as decoration, and the same
+    // information was already carried by the value's own colour.
+    "." + "codex-linux-stats-bar[data-cache=stale] .rail-cache-state," +
+    "." + "codex-linux-stats-bar[data-cache=expired] .rail-cache-state{color:#e09a2f;opacity:1;}" +
+    "." + "codex-linux-stats-bar[data-cache=stale] .rail-cache-val," +
+    "." + "codex-linux-stats-bar[data-cache=expired] .rail-cache-val{color:#e09a2f;}" +
+    "." + "codex-linux-stats-bar .rail-dot{width:6px;height:6px;border-radius:50%;flex:none;" +
+    "background:#65a477;}" +
+    "." + "codex-linux-stats-bar[data-live=frozen] .rail-dot{opacity:.4;}" +
+    "." + "codex-linux-stats-bar[hidden]{display:none!important;}" +
+    "." + "codex-linux-stats-bar .rail-hover{display:none;position:absolute;top:calc(100% + 6px);right:8px;z-index:50;" +
+    "padding:10px 14px;border-radius:10px;background:color-mix(in srgb,Canvas 92%,CanvasText);" +
+    "border:1px solid var(--token-border,rgba(128,128,128,.18));}" +
+    "." + "codex-linux-stats-bar:hover .rail-hover{display:block;}" +
+    "@media(max-width:760px){.codex-linux-stats-bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);border-radius:8px;gap:8px;padding:7px 10px;}" +
+    ".codex-linux-stats-bar .rail-div{display:none;}}' ;\n" +
+    "if(document.head)document.head.appendChild(s);}\n" +
+    "function findComposers(){var anchors=[];\n" +
+    "try{var direct=document.querySelectorAll('[data-codex-composer-root]');if(direct&&direct.length)anchors=direct;}catch(e){}\n" +
+    "try{if(!anchors.length)anchors=document.querySelectorAll(" +
+    "\"[data-codex-composer-request-navigation],[data-composer-attachments-row]," +
+    "textarea,[contenteditable]:not([contenteditable='false']),[data-above-composer-portal],[data-above-composer-queue-portal]\");" +
+    "}catch(e){return [];}\n" +
+    "var roots=[];\n" +
+    "for(var i=0;i<anchors.length;i++){var a=anchors[i];var t=null;\n" +
+    "try{t=a.closest?a.closest(\"[data-codex-composer-root],form,[data-composer-overlay-floating-ui],[class*='composer']\"):null;}catch(e){t=null;}\n" +
+    "t=t||a.parentElement;if(!t||!document.body||!document.body.contains(t)||!t.getBoundingClientRect)continue;\n" +
+    "if(roots.indexOf(t)===-1)roots.push(t);}\n" +
+    "return roots;}\n" +
+    "function railEl(tag,cls,text){var el=document.createElement(tag);if(cls)el.className=cls;" +
+    "if(text!=null)el.textContent=text;return el;}\n" +
+    "function buildRail(bar){var cells={};\n" +
+    "function cell(name,label){var c=railEl('div','rail-cell');c.setAttribute('data-cell',name);\n" +
+    "var lab=railEl('div','rail-label',label);c.appendChild(lab);\n" +
+    "var row=railEl('div','rail-row');c.appendChild(row);bar.appendChild(c);return {box:c,label:lab,row:row};}\n" +
+    "function divider(){bar.appendChild(railEl('div','rail-div'));}\n" +
+    "var cache=cell('cache','CACHE');\n" +
+    "cells.cacheVal=railEl('span','rail-val','—');cells.cacheState=railEl('span','rail-state rail-cache-state');\n" +
+    "cache.row.appendChild(cells.cacheVal);cache.row.appendChild(cells.cacheState);\n" +
+    "divider();\n" +
+    "var tok=cell('tokens','TOKENS');\n" +
+    "cells.tokenLabel=tok.label;\n" +
+    "function figure(row,unit){var fig=railEl('span','rail-fig');var val=railEl('span','rail-val','—');fig.appendChild(val);fig.appendChild(railEl('span','rail-unit',unit));row.appendChild(fig);return val;}\n" +
+    "cells.tokUncached=figure(tok.row,'UNCACHED');cells.tokCached=figure(tok.row,'CACHED');cells.tokOut=figure(tok.row,'OUT');\n" +
+    "divider();\n" +
+    "var exe=cell('execution','EXECUTION');\n" +
+    "cells.execTools=figure(exe.row,'TOOLS');cells.execCalls=figure(exe.row,'CALLS');\n" +
+    "cells.execToolsUnit=cells.execTools.parentNode.children[1];\n" +
+    "cells.execReq=figure(exe.row,'REQUESTS');\n" +
+    "cells.execReq.parentNode.title='Current turn: observed model requests with usage, not reasoning items or internal chain-of-thought steps.';\n" +
+    "cells.execCalls.parentNode.title='Current turn: observed tool calls, including active calls. A code-mode call may contain multiple nested operations.';\n" +
+    "divider();\n" +
+    "var pace=cell('pace','PACE');\n" +
+    "pace.box.title='Estimated turn output tokens/sec, including reasoning. Live Pace ends at the latest usage sample. Completed Pace uses the measured turn duration. Timed tool-only intervals are excluded. Provider decode speed is unavailable.';\n" +
+    "pace.label.appendChild(railEl('span','rail-dot'));\n" +
+    "cells.paceVal=railEl('span','rail-val','—');pace.row.appendChild(cells.paceVal);\n" +
+    "pace.row.appendChild(railEl('span','rail-unit','TOK/S'));\n" +
+    "var hover=railEl('div','rail-hover');\n" +
+    "hover.appendChild(railEl('div','rail-label','OBSERVED THREAD TOTALS'));\n" +
+    "cells.hover={};\n" +
+    "var figs=[['inT','IN'],['outT','OUT'],['cacheT','CACHE'],['toolsT','TOOLS'],['turnsT','TURNS'],['reqT','REQUESTS']];\n" +
+    "for(var f=0;f<figs.length;f++){var fig=railEl('div','rail-hover-fig');\n" +
+    "fig.appendChild(railEl('span','rail-unit',figs[f][1]));\n" +
+    "cells.hover[figs[f][0]]=railEl('span','rail-val','—');fig.appendChild(cells.hover[figs[f][0]]);\n" +
+    "if(figs[f][0]==='turnsT')fig.title='Turn IDs observed through usage notifications in this renderer, not the complete conversation history.';\n" +
+    "hover.appendChild(fig);}\n" +
+    "bar.appendChild(hover);\n" +
+    "return cells;}\n" +
+    "function metricText(threadId,thread){var saved=completedTurns.get(threadId),history=usageHistory.get(threadId);\n" +
+    "if(!thread&&!saved&&!history)return null;\n" +
+    "thread=thread||codexLinuxStatsBarEmptyThread();\n" +
+    "var scopeId=thread.latestStartedTurnId||thread.currentTurnId||thread.lastTurnId||saved?.turnId;\n" +
+    "var sample=thread.turnStats?.[scopeId];var observed=!!sample?.seen;\n" +
+    "var restored=!observed&&saved?.turnId===scopeId?saved:null;\n" +
+    "var scope=observed?sample:restored?.scope;\n" +
+    "var uncachedTokens,cachedTokens,outputTokens,cachedInputTokens,reqs=null,toolTiming=null;\n" +
+    "var total=thread.total||history?.total,last=thread.last||history?.last;\n" +
+    "var historicalUsage=scope?null:total||last;\n" +
+    "var live=scope?((scope.in!=null)?{inputTokens:scope.in,cachedInputTokens:scope.cached}:null):last;\n" +
+    "if(live)cachedInputTokens=live.cachedInputTokens;\n" +
+    "if(scope){reqs=scope.reqs;toolTiming=restored?restored.toolTiming:codexLinuxStatsBarToolTiming(thread,scopeId,Date.now());\n" +
+    "if(reqs>0&&!scope.inputIncomplete&&!scope.cacheIncomplete){cachedTokens=scope.cachedTotal;uncachedTokens=scope.inputTotal-cachedTokens;}\n" +
+    "if(reqs>0&&!scope.paceIncomplete)outputTokens=scope.out;}\n" +
+    "if(historicalUsage){cachedTokens=historicalUsage.cachedInputTokens;outputTokens=historicalUsage.outputTokens;\n" +
+    "if(Number.isFinite(historicalUsage.inputTokens)&&Number.isFinite(cachedTokens)&&cachedTokens>=0)\n" +
+    "uncachedTokens=historicalUsage.inputTokens-cachedTokens;}\n" +
+    "if(!scope&&!historicalUsage)return null;\n" +
+    "var cache=codexLinuxStatsBarCacheFraction(live?.inputTokens,cachedInputTokens);\n" +
+    "var anchorMs=restored?.completedAt??scope?.completedAt??scope?.updatedAt;\n" +
+    "var active=observed&&thread.currentTurnId===scopeId;\n" +
+    "var cstate=codexLinuxStatsBarCacheState(live?.inputTokens,cachedInputTokens,Date.now()-anchorMs,observed||!!restored,active);\n" +
+    "var title='';\n" +
+    "if(total){var tc=codexLinuxStatsBarCacheFraction(total.inputTokens,total.cachedInputTokens);\n" +
+    "title='Thread total: In '+codexLinuxStatsBarFmtCount(total.inputTokens)" +
+    "+' · Out '+codexLinuxStatsBarFmtCount(total.outputTokens)+' · Cache '+codexLinuxStatsBarFmtPct(tc);}\n" +
+    "var hover={inT:'—',outT:'—',cacheT:'—',toolsT:'—',turnsT:'—',reqT:'—'};\n" +
+    "if(total){hover.inT=codexLinuxStatsBarFmtCount(total.inputTokens);\n" +
+    "hover.outT=codexLinuxStatsBarFmtCount(total.outputTokens);\n" +
+    "hover.cacheT=codexLinuxStatsBarFmtPct(codexLinuxStatsBarCacheFraction(total.inputTokens,total.cachedInputTokens));}\n" +
+    "hover.toolsT=codexLinuxStatsBarFmtSecs(codexLinuxStatsBarToolTiming(thread,null,Date.now()).ms);\n" +
+    "hover.turnsT=String((thread.turnIds||[]).length);\n" +
+    "hover.reqT=codexLinuxStatsBarFmtCount(thread.requests);\n" +
+    "var deadCache=(cstate==='expired'||cstate==='stale');\n" +
+    "var pace=restored?restored.pace:observed?codexLinuxStatsBarLiveToks(thread,Date.now()):null;\n" +
+    "return {cache:(deadCache?'—':codexLinuxStatsBarFmtPct(cache)),cstate:cstate||'',\n" +
+    "tokenLabel:historicalUsage?(total?'THREAD TOKENS':'LAST REQUEST'):'TOKENS',\n" +
+    "uncachedT:codexLinuxStatsBarFmtCount(uncachedTokens),cachedT:codexLinuxStatsBarFmtCount(cachedTokens),outT:codexLinuxStatsBarFmtCount(outputTokens),\n" +
+    "reqT:codexLinuxStatsBarFmtCount(reqs),toolT:codexLinuxStatsBarFmtSecs(toolTiming?.ms),\n" +
+    "toolPartial:toolTiming!=null&&toolTiming.timedCalls<scope.calls,\n" +
+    "toolTitle:toolTiming&&scope.calls>0?'Timing recorded for '+toolTiming.timedCalls+' of '+scope.calls+' observed tool calls. Parallel calls can overlap.':'Summed tool-call lifecycle time.',\n" +
+    "callsT:codexLinuxStatsBarFmtCount(scope?scope.calls:null),\n" +
+    "toks:(pace!=null?'~':'')+codexLinuxStatsBarFmtToks(pace),live:active,\n" +
+    "title:title,hover:hover};}\n" +
+    "function setText(el,v){try{if(!el)return;var s=v==null?'':String(v);if(el.textContent!==s)el.textContent=s;}catch(e){}}\n" +
+    "function setAttr(el,k,v){try{if(!el)return;var s=v==null?'':String(v);if(typeof el.getAttribute==='function'&&el.getAttribute(k)===s)return;el.setAttribute(k,s);}catch(e){}}\n" +
+    "function setTitle(el,v){try{if(!el)return;if(el.title===v)return;el.title=v;}catch(e){}}\n" +
+    "function paintRail(rec,m){var bar=rec.bar,c=rec.cells;if(!c)return;\n" +
+    "if(m==null){setAttr(bar,'data-empty','true');setTitle(bar,'');\n" +
+    "setText(c.tokenLabel,'TOKENS');\n" +
+    "setAttr(bar,'data-cache','');setAttr(bar,'data-live','frozen');\n" +
+    "setText(c.cacheVal,'—');setText(c.cacheState,'');\n" +
+    "setText(c.tokUncached,'—');setText(c.tokCached,'—');setText(c.tokOut,'—');setText(c.execTools,'—');setText(c.execReq,'—');\n" +
+    "setText(c.execCalls,'—');\n" +
+    "setText(c.execToolsUnit,'TOOLS');setTitle(c.execTools.parentNode,'');\n" +
+    "setText(c.paceVal,'—');\n" +
+    "setText(c.hover.inT,'—');setText(c.hover.outT,'—');setText(c.hover.cacheT,'—');\n" +
+    "setText(c.hover.toolsT,'—');setText(c.hover.turnsT,'—');setText(c.hover.reqT,'—');return;}\n" +
+    "setAttr(bar,'data-empty','false');setTitle(bar,m.title);\n" +
+    "setAttr(bar,'data-cache',m.cstate);\n" +
+    "setAttr(bar,'data-live',m.live?'generating':'frozen');\n" +
+    "setText(c.cacheVal,m.cache);setText(c.cacheState,m.cstate);\n" +
+    "setText(c.tokenLabel,m.tokenLabel);\n" +
+    "setText(c.tokUncached,m.uncachedT);setText(c.tokCached,m.cachedT);setText(c.tokOut,m.outT);\n" +
+    "setText(c.execTools,m.toolT);setText(c.execReq,m.reqT);\n" +
+    "setText(c.execToolsUnit,m.toolPartial?'TIMED':'TOOLS');setTitle(c.execTools.parentNode,m.toolTitle);\n" +
+    "setText(c.execCalls,m.callsT);\n" +
+    "setText(c.paceVal,m.toks);\n" +
+    "setText(c.hover.inT,m.hover.inT);setText(c.hover.outT,m.hover.outT);\n" +
+    "setText(c.hover.cacheT,m.hover.cacheT);setText(c.hover.toolsT,m.hover.toolsT);\n" +
+    "setText(c.hover.turnsT,m.hover.turnsT);setText(c.hover.reqT,m.hover.reqT);}\n" +
+    "function render(){ensureBars();\n" +
+    "for(var i=0;i<bars.length;i++){var bar=bars[i].bar;if(!bar||bar.hidden)continue;\n" +
+    "var inDoc=false;try{inDoc=document.contains(bar);}catch(e){}\n" +
+    "if(!inDoc)continue;\n" +
+    "var tid=displayThreadIdFor(bars[i].root);var thread=tid==null?null:state.threads[tid]||null;\n" +
+    "paintRail(bars[i],metricText(tid,thread));}}\n" +
+    "function schedule(){var now=Date.now();if(now-lastRenderMs>=500){lastRenderMs=now;render();return;}\n" +
+    "if(pendingTimer!=null)return;pendingTimer=setTimeout(function(){pendingTimer=null;lastRenderMs=Date.now();render();},500);}\n" +
+    "function syncAcpStrip(){var enabled=false;\n" +
+    "try{enabled=window.localStorage.getItem('codex-linux-show-composer-acp')==='true';}catch(e){}\n" +
+    "document.documentElement?.toggleAttribute?.('data-acp-hide-composer-strip',!enabled);}\n" +
+    "function composerStatsChanged(){syncAcpStrip();ensureBar();}\n" +
+    "syncAcpStrip();\n" +
+    "function ensureBars(){installStyle();\n" +
+    "var roots=[];try{roots=findComposers();}catch(e){roots=[];}\n" +
+    "var kept=[];\n" +
+    "for(var i=0;i<bars.length;i++){var inDoc=false;\n" +
+    "try{inDoc=document.contains(bars[i].bar);}catch(e){}\n" +
+    "if(inDoc)kept.push(bars[i]);}\n" +
+    "bars=kept;var enabled=false;\n" +
+    "try{enabled=window.localStorage.getItem('codex-linux-show-composer-metrics')==='true';}catch(e){}\n" +
+    "var hidden=!enabled||isDotRoute();\n" +
+    "for(var h=0;h<bars.length;h++){var rail=bars[h].bar;if(rail.hidden!==hidden)rail.hidden=hidden;}\n" +
+    "if(hidden)return bars;\n" +
+    "for(var j=0;j<roots.length;j++){var root=roots[j];var found=null;\n" +
+    "for(var k=0;k<bars.length;k++){if(bars[k].root===root){found=bars[k].bar;break;}}\n" +
+    "if(found||!root.parentNode)continue;\n" +
+    "var el=document.createElement('div');el.className=BAR_CLASS;el.setAttribute('role','status');el.setAttribute('aria-live','polite');\n" +
+    "try{root.parentNode.insertBefore(el,root.nextSibling);}catch(e){continue;}\n" +
+    "var cells=null;try{cells=buildRail(el);}catch(e){cells=null;}\n" +
+    "bars.push({root:root,bar:el,cells:cells});}\n" +
+    "return bars;}\n" +
+    "function ensureBar(){render();diagTick();\n" +
+    "if(!attachedLogged&&bars.length){attachedLogged=true;try{console.info('[codex-linux-stats-bar] attached under composer');}catch(e){}}}\n" +
+    "globalThis." + NOTIFY_GLOBAL + "=function(params){try{\n" +
+    "if(codexLinuxStatsBarApplyUsage(state,params||{},Date.now()," + MAX_TRACKED_TURNS + ")){\n" +
+    "if(!state.receipt){state.receipt=true;try{console.info('[codex-linux-stats-bar] receiving " + TOKEN_USAGE_EVENT + "');}catch(e){}}\n" +
+    "recordThreadUsage(params?.threadId);recordCompletedTurn(params?.threadId);ensureBar();schedule();}}catch(e){}};\n" +
+    "globalThis." + ITEM_GLOBAL + "=function(params){try{\n" +
+    "if(codexLinuxStatsBarApplyItem(state,params||{})){recordCompletedTurn(params?.threadId);schedule();}}catch(e){}};\n" +
+    "globalThis." + ITEM_START_GLOBAL + "=function(params){try{\n" +
+    "if(codexLinuxStatsBarApplyItemStart(state,params||{}))schedule();}catch(e){}};\n" +
+    "globalThis." + TURN_GLOBAL + "=function(params){try{\n" +
+    "if(codexLinuxStatsBarApplyTurn(state,params||{})){recordCompletedTurn(params?.threadId);ensureBar();schedule();}}catch(e){}};\n" +
+    "globalThis." + TURN_START_GLOBAL + "=function(params){try{\n" +
+    "var sp=params||{};if(codexLinuxStatsBarApplyTurnStart(state,sp)){\n" +
+    "ensureBar();schedule();}}catch(e){}};\n" +
+    "globalThis." + STATE_GLOBAL + "={state:state,ensureBar:ensureBar,render:render};\n" +
+    "function hookHistory(){try{if(!window.history)return;var hp=window.history;\n" +
+    "['pushState','replaceState'].forEach(function(k){if(typeof hp[k]!=='function'||hp[k].__codexLinuxStatsBarWrapped)return;\n" +
+    "var orig=hp[k];var wrapped=function(){var r=orig.apply(this,arguments);try{ensureBar();}catch(e){}return r;};\n" +
+    "wrapped.__codexLinuxStatsBarWrapped=true;try{hp[k]=wrapped;}catch(e){}});}catch(e){}}\n" +
+    "function boot(){try{\n" +
+    "ensureBar();\n" +
+    "try{if('MutationObserver' in window){var obsThrottle=null;new MutationObserver(function(muts){\n" +
+    "if(obsThrottle!=null)return;muts=muts||[];\n" +
+    "var outside=false;for(var mi=0;mi<muts.length;mi++){var tg=muts[mi].target;var mine=false;\n" +
+    "if(tg===diagEl)continue;\n" +
+    "try{mine=!!(tg&&tg.closest&&tg.closest('.'+BAR_CLASS));}catch(e){mine=false;}\n" +
+    "if(!mine){outside=true;break;}}\n" +
+    "if(!outside)return;obsThrottle=true;\n" +
+    "try{if(typeof setTimeout==='function'){setTimeout(function(){obsThrottle=null;try{ensureBar();}catch(e){}},300);}\n" +
+    "else{obsThrottle=null;try{ensureBar();}catch(e){}}}catch(e){obsThrottle=null;}\n" +
+    "})" +
+    ".observe(document.documentElement||document.body,{childList:true,subtree:true,attributes:true});}}catch(e){}\n" +
+    "try{if(typeof setInterval==='function'){setInterval(ensureBar,2000);}}catch(e){}\n" +
+    "try{hookHistory();}catch(e){}\n" +
+    "try{if(window.addEventListener)window.addEventListener('popstate',function(){try{ensureBar();}catch(e){}});}catch(e){}\n" +
+    "try{window.addEventListener('codex-linux-composer-stats-change',composerStatsChanged);window.addEventListener('storage',function(e){if(e.key==null||e.key==='codex-linux-show-composer-metrics'||e.key==='codex-linux-show-composer-acp')composerStatsChanged();});}catch(e){}\n" +
+    "}catch(e){try{console.info('[codex-linux-stats-bar] boot failed',e);diagUpdate('stats BOOTERR '+String(e&&e.message||e).slice(0,80));}catch(_){}}}\n" +
+    "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',boot,{once:true});}else{boot();}\n" +
+    "})();\n"
+  );
+}
+
+// Rspack webview chunks may end in either an export clause or a source-map
+// footer. Inject the runtime ahead of that trailer so bundle metadata stays
+// last; append only when neither trailer is present.
+const TRAILING_EXPORT_CLAUSE = /export\{[^{}]*\};?\s*(?:\/\/# sourceMappingURL=[^\n]*\s*)?$/u;
+const TRAILING_SOURCE_MAP = /\/\/# sourceMappingURL=[^\n]*\s*$/u;
+
+function withStatsBarRuntime(source) {
+  if (source.includes(RUNTIME_MARKER)) return source;
+  const runtime = codexLinuxStatsBarRuntimeSource();
+  const tail = TRAILING_EXPORT_CLAUSE.exec(source) ?? TRAILING_SOURCE_MAP.exec(source);
+  if (tail == null) return source + runtime;
+  return source.slice(0, tail.index) + runtime + source.slice(tail.index);
+}
+
+// Exactly-one dispatcher case whose params destructure has the form
+//   case`EVENT`:{<leading statements>let{...FIELDS}=NOTIF.params[;,]
+// tolerating leading statements, quoted case labels, bindings before the
+// object pattern, destructure field order, minified aliases, and a params
+// terminator of `;` (statement end) or `,`
+// (continued declaration). Returns the notification expression plus the
+// tap insertion point (ahead of the case body), or null.
+function findTapSite(source, event, requiredFields) {
+  const escapedEvent = escapeRegExp(event);
+  const eventLiteral = "(?:`" + escapedEvent + "`|\"" + escapedEvent + "\"|'" + escapedEvent + "')";
+  const pattern = new RegExp(
+    "case" + eventLiteral + ":\\{(?:(?!case(?:`|\"|'))[\\s\\S]){0,500}?" +
+    "let\\s*(?:[A-Za-z_$][\\w$]*\\s*,\\s*){0,5}\\{([^}]{1,200})\\}=([A-Za-z_$][\\w$]*)\\.params[,;]",
+    "g",
+  );
+  let matches = [...source.matchAll(pattern)].filter((match) =>
+    requiredFields.every((field) => match[1].includes(`${field}:`)),
+  );
+  if (matches.length > 1) {
+    matches = matches.filter((match) => {
+      const owner = source.lastIndexOf("function ", match.index);
+      return owner >= 0 && source.slice(owner, match.index).includes("notificationContext:");
+    });
+  }
+  if (matches.length !== 1) return null;
+  const match = matches[0];
+  const head = match[0].slice(0, match[0].indexOf(":") + 2);
+  return {
+    notifExpr: match[2],
+    insertAt: match.index + head.length,
+    matchLength: match[0].length,
+  };
+}
+
+// Newer app-server managers can ignore notifications in follower views before
+// reaching the individual cases. Observe them at the manager entry when that
+// unique upstream seam is present. Older bundles keep the case-based tap.
+function findNotificationEntrySite(source) {
+  const pattern = /\bonNotification\(\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)\s*,[\s\S]{0,140}?\)\s*\{\s*if\(\s*this\.assertActive\(\),\s*null\s*==\s*this\.threadExecution\s*\)\s*throw\s+Error\([^)]*\)\s*;/g;
+  const matches = [...source.matchAll(pattern)];
+  if (matches.length !== 1) return null;
+  const match = matches[0];
+  return { method: match[1], params: match[2], insertAt: match.index + match[0].length };
+}
+
+// The renderer routes notifications through a host manager that can be absent
+// while a composer is already visible. Observe the routed event before that
+// optional lookup so usage is not lost during attachment or follower changes.
+function findRendererNotificationSite(source) {
+  const pattern = /function\s+[A-Za-z_$][\w$]*\(\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*if\(!\(0,[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\)\(\2\.method\)\)return;/g;
+  const matches = [...source.matchAll(pattern)].filter((match) => {
+    const rest = source.slice(match.index + match[0].length, match.index + match[0].length + 1000);
+    const notification = match[2].replace(/\$/g, "\\$");
+    return new RegExp(`\\.onNotification\\(${notification}\\.method,${notification}\\.params[,)]`).test(rest);
+  });
+  if (matches.length !== 1) return null;
+  const match = matches[0];
+  return { notification: match[2], insertAt: match.index + match[0].length };
+}
+
+function withNotificationTap(source, site, event, globalName) {
+  const renderer = findRendererNotificationSite(source);
+  const entry = findNotificationEntrySite(source);
+  const insertAt = renderer?.insertAt ?? entry?.insertAt ?? site.insertAt;
+  const tap = renderer
+    ? `if(${renderer.notification}.method===${JSON.stringify(event)})try{globalThis.${globalName}(${renderer.notification}.params)}catch{};`
+    : entry
+    ? `if(${entry.method}===${JSON.stringify(event)})try{globalThis.${globalName}(${entry.params})}catch{};`
+    : `try{globalThis.${globalName}(${site.notifExpr}.params)}catch{};`;
+  return withStatsBarRuntime(source.slice(0, insertAt) + tap + source.slice(insertAt));
+}
+
+function applyUsageTapPatch(source) {
+  if (source.includes(`${NOTIFY_GLOBAL}(`)) {
+    recordStrategy("stats-bar-usage-tap", "already-applied");
+    return source;
+  }
+  const site = findTapSite(source, TOKEN_USAGE_EVENT, ["threadId", "tokenUsage"]);
+  if (site == null) {
+    recordStrategy("stats-bar-usage-tap", "none");
+    console.warn("WARN: Could not isolate the tokenUsage dispatch case - skipping stats bar usage patch");
+    return source;
+  }
+  const patched = withNotificationTap(source, site, TOKEN_USAGE_EVENT, NOTIFY_GLOBAL);
+  recordStrategy("stats-bar-usage-tap", "upstream");
+  return patched;
+}
+
+function applyItemTapPatch(source) {
+  if (source.includes(`${ITEM_GLOBAL}(`)) {
+    recordStrategy("stats-bar-tool-time-tap", "already-applied");
+    return source;
+  }
+  const site = findTapSite(source, ITEM_COMPLETED_EVENT, ["item", "threadId"]);
+  if (site == null) {
+    recordStrategy("stats-bar-tool-time-tap", "none");
+    console.warn("WARN: Could not isolate the item/completed dispatch case - skipping stats bar tool-time patch");
+    return source;
+  }
+  const patched = withNotificationTap(source, site, ITEM_COMPLETED_EVENT, ITEM_GLOBAL);
+  recordStrategy("stats-bar-tool-time-tap", "upstream");
+  return patched;
+}
+
+function applyItemStartTapPatch(source) {
+  if (source.includes(`${ITEM_START_GLOBAL}(`)) {
+    recordStrategy("stats-bar-tool-start-tap", "already-applied");
+    return source;
+  }
+  const site = findTapSite(source, ITEM_STARTED_EVENT, ["item"]);
+  if (site == null) {
+    recordStrategy("stats-bar-tool-start-tap", "none");
+    console.warn("WARN: Could not isolate item/started - skipping stats bar tool-start patch");
+    return source;
+  }
+  const patched = withNotificationTap(source, site, ITEM_STARTED_EVENT, ITEM_START_GLOBAL);
+  recordStrategy("stats-bar-tool-start-tap", "upstream");
+  return patched;
+}
+
+function applyTurnTapPatch(source) {
+  if (source.includes(`${TURN_GLOBAL}(`)) {
+    recordStrategy("stats-bar-turn-span-tap", "already-applied");
+    return source;
+  }
+  const site = findTapSite(source, TURN_COMPLETED_EVENT, ["turn"]);
+  if (site == null) {
+    recordStrategy("stats-bar-turn-span-tap", "none");
+    console.warn("WARN: Could not isolate the turn/completed dispatch case - skipping stats bar turn-span patch");
+    return source;
+  }
+  const patched = withNotificationTap(source, site, TURN_COMPLETED_EVENT, TURN_GLOBAL);
+  recordStrategy("stats-bar-turn-span-tap", "upstream");
+  return patched;
+}
+
+function applyTurnStartTapPatch(source) {
+  if (source.includes(`${TURN_START_GLOBAL}(`)) {
+    recordStrategy("stats-bar-turn-start-tap", "already-applied");
+    return source;
+  }
+  const site = findTapSite(source, TURN_STARTED_EVENT, ["turn"]);
+  if (site == null) {
+    recordStrategy("stats-bar-turn-start-tap", "none");
+    console.warn("WARN: Could not isolate the turn/started dispatch case - skipping stats bar turn-start patch");
+    return source;
+  }
+  const patched = withNotificationTap(source, site, TURN_STARTED_EVENT, TURN_START_GLOBAL);
+  recordStrategy("stats-bar-turn-start-tap", "upstream");
+  return patched;
+}
+
+function notificationDispatchAsset(source) {
+  return source.includes(TOKEN_USAGE_EVENT) &&
+    /latestTokenUsageInfo\s*=/u.test(source) &&
+    findTapSite(source, TOKEN_USAGE_EVENT, ["threadId", "tokenUsage"]) != null;
+}
+
+// The desktop shell keeps its active tab's route in a memory history. The
+// browser address does not change when the user opens Dot from another tab.
+const ACTIVE_LOCATION_GETTER = "get location(){return this.active.history.entries[this.active.history.index]}";
+const ACTIVE_HISTORY_PUBLISH = "publish(){this.previous=this.selection,this.selection={active:this.active,roots:this.roots,history:this.active.history},this.listeners.forEach(";
+const ACTIVE_ROUTE_MARKER = `globalThis.${ACTIVE_PATH_GLOBAL}=()=>`;
+
+function activeRouteAsset(source) {
+  return source.includes(ACTIVE_ROUTE_MARKER) ||
+    (source.includes(ACTIVE_LOCATION_GETTER) && source.includes(ACTIVE_HISTORY_PUBLISH));
+}
+
+function applyActiveRoutePatch(source) {
+  if (source.includes(ACTIVE_ROUTE_MARKER)) {
+    recordStrategy("stats-bar-active-route", "already-applied");
+    return source;
+  }
+  const getter = source.indexOf(ACTIVE_LOCATION_GETTER);
+  const publish = source.indexOf(ACTIVE_HISTORY_PUBLISH);
+  if (getter < 0 || getter !== source.lastIndexOf(ACTIVE_LOCATION_GETTER) ||
+      publish < 0 || publish !== source.lastIndexOf(ACTIVE_HISTORY_PUBLISH)) {
+    recordStrategy("stats-bar-active-route", "none");
+    return source;
+  }
+  const capture = `${ACTIVE_ROUTE_MARKER}this.active.history.entries[this.active.history.index]?.pathname??null`;
+  const patchedGetter = `get location(){try{${capture}}catch{}return this.active.history.entries[this.active.history.index]}`;
+  const patchedPublish = `publish(){try{${capture};globalThis.${STATE_GLOBAL}?.ensureBar()}catch{}this.previous=this.selection,this.selection={active:this.active,roots:this.roots,history:this.active.history},this.listeners.forEach(`;
+  recordStrategy("stats-bar-active-route", "upstream");
+  return source.replace(ACTIVE_LOCATION_GETTER, patchedGetter)
+    .replace(ACTIVE_HISTORY_PUBLISH, patchedPublish);
+}
+
+const descriptors = [
+  settingsDescriptor,
+  {
+    id: "stats-bar-active-route", phase: "webview-asset", order: 20_877,
+    ciPolicy: "optional", pattern: /^\d+\.[^.]+\.js$/,
+    assetMatch: activeRouteAsset,
+    missingDescription: "desktop memory-history router", skipDescription: "stats bar active-route patch",
+    apply: applyActiveRoutePatch,
+  },
+  {
+    id: "stats-bar-tool-start-tap", phase: "webview-asset", order: 20_882,
+    ciPolicy: "optional", pattern: /^\d+\.[^.]+\.js$/,
+    assetMatch: notificationDispatchAsset,
+    missingDescription: "Rspack notification bundle", skipDescription: "stats bar tool-start patch",
+    apply: applyItemStartTapPatch,
+  },
+  {
+    id: "stats-bar-turn-start-tap",
+    phase: "webview-asset",
+    order: 20_878,
+    ciPolicy: "optional",
+    pattern: /^\d+\.[^.]+\.js$/,
+    assetMatch: notificationDispatchAsset,
+    missingDescription: "Rspack notification bundle",
+    skipDescription: "stats bar turn-start patch",
+    apply: applyTurnStartTapPatch,
+  },
+  {
+    id: "stats-bar-usage-tap",
+    phase: "webview-asset",
+    order: 20_880,
+    ciPolicy: "optional",
+    pattern: /^\d+\.[^.]+\.js$/,
+    assetMatch: notificationDispatchAsset,
+    missingDescription: "Rspack notification bundle",
+    skipDescription: "stats bar usage tap patch",
+    apply: applyUsageTapPatch,
+  },
+  {
+    id: "stats-bar-tool-time-tap",
+    phase: "webview-asset",
+    order: 20_881,
+    ciPolicy: "optional",
+    pattern: /^\d+\.[^.]+\.js$/,
+    assetMatch: notificationDispatchAsset,
+    missingDescription: "Rspack notification bundle",
+    skipDescription: "stats bar tool-time patch",
+    apply: applyItemTapPatch,
+  },
+  {
+    id: "stats-bar-turn-span-tap",
+    phase: "webview-asset",
+    order: 20_879,
+    ciPolicy: "optional",
+    pattern: /^\d+\.[^.]+\.js$/,
+    assetMatch: notificationDispatchAsset,
+    missingDescription: "Rspack notification bundle",
+    skipDescription: "stats bar turn-span patch",
+    apply: applyTurnTapPatch,
+  },
+];
+
+module.exports = {
+  ITEM_STARTED_EVENT,
+  ITEM_START_GLOBAL,
+  applyActiveRoutePatch,
+  applyItemStartTapPatch,
+  codexLinuxStatsBarApplyItemStart,
+  codexLinuxStatsBarToolSpanMs,
+  codexLinuxStatsBarLiveToks,
+  ITEM_COMPLETED_EVENT,
+  MAX_TRACKED_TURNS,
+  NOTIFY_GLOBAL,
+  ITEM_GLOBAL,
+  RUNTIME_MARKER,
+  STATE_GLOBAL,
+  TOKEN_USAGE_EVENT,
+  TURN_COMPLETED_EVENT,
+  TURN_GLOBAL,
+  TURN_STARTED_EVENT,
+  TURN_START_GLOBAL,
+  applyItemTapPatch,
+  applyTurnStartTapPatch,
+  applyTurnTapPatch,
+  applyUsageTapPatch,
+  codexLinuxStatsBarApplyItem,
+  codexLinuxStatsBarApplyTurn,
+  codexLinuxStatsBarApplyTurnStart,
+  codexLinuxStatsBarApplyUsage,
+  codexLinuxStatsBarCacheFraction,
+  codexLinuxStatsBarCacheState,
+  codexLinuxStatsBarEmptyThread,
+  codexLinuxStatsBarEmptyTurnStats,
+  codexLinuxStatsBarOpenTurn,
+  codexLinuxStatsBarFinalizeToks,
+  codexLinuxStatsBarFmtCount,
+  codexLinuxStatsBarFmtPct,
+  codexLinuxStatsBarFmtSecs,
+  codexLinuxStatsBarFmtToks,
+  codexLinuxStatsBarToolTiming,
+  codexLinuxStatsBarRuntimeSource,
+  codexLinuxStatsBarUsageSig,
+  descriptors,
+  findTapSite,
+};

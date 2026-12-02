@@ -5,33 +5,81 @@ const path = require("node:path");
 const {
   findMatchingBrace,
 } = require("../../scripts/patches/lib/minified-js.js");
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
 const JS_IDENT = "[A-Za-z_$][\\w$]*";
 // rspack references imported bindings as member chains such as `x.It`.
 const JS_MEMBER = `${JS_IDENT}(?:\\.${JS_IDENT})*`;
 // rspack CSS modules emit `.Name-hash` class names and `name-hash` keyframes.
 const CSS_HASH = "[A-Za-z0-9_-]+";
 
+// The sidebar nav scroll container lets its scrollbar gutter toggle between 0
+// and 7px. Every toggle re-wraps the nav titles, which changes the content
+// height, which brings the scrollbar back: a self-sustaining ~12Hz loop that
+// slides the whole nav column sideways. Reserving the gutter unconditionally
+// keeps the content width constant, so the column can no longer reflow itself.
+// `scrollbar-gutter: stable` is the standard fix for exactly this feedback.
 const SIDEBAR_STYLE =
-  '{animationName:"none",animationTimeline:"auto","--bottom-fade":"calc(var(--spacing) * 10)"}';
+  '{scrollbarGutter:"stable",animationName:"none",animationTimeline:"auto","--bottom-fade":"calc(var(--spacing) * 10)"}';
 
-const SIDEBAR_ASSET_NEEDLES = [".sidebarScroll,className:", "vertical-scroll-fade-mask", "[contain:layout_paint]"];
+// Releases of this workaround that shipped before the gutter fix. A bundle
+// that an earlier build already patched still carries one of these, so the
+// patch has to upgrade it in place rather than skip it.
+const LEGACY_SIDEBAR_STYLES = [
+  '{animationName:"none",animationTimeline:"auto","--bottom-fade":"calc(var(--spacing) * 10)"}',
+];
+
+const SIDEBAR_ASSET_NEEDLES = [".sidebarScroll,className:", ".headerFadeMask", "[contain:layout_paint]"];
 const TAB_ASSET_NEEDLES = [".render({disabled:", "animateLayout:", "animatePosition:"];
 const MARKDOWN_STYLESHEET_NEEDLES = ["[data-markdown-animated]", ".FadeListDecoration-", ".ImageEnter-"];
 const WEBVIEW_STYLESHEET_DIRECTORIES = ["", "async"];
+// The integrated browser hosts a live page inside an Electron <webview>. On a
+// guest without accelerated 3D that page is rasterised by the same software
+// compositor as the app, so a site's backdrop filters can consume much of the
+// frame budget. The browser page preload applies the workaround in the hosted
+// document.
+const BROWSER_PAGE_PRELOAD_RELATIVE_PATH = path.join(".vite", "build", "browser-page-preload.js");
+const BROWSER_PAGE_PRELOAD_NEEDLES = ["browser-page-preload", "browser-sidebar-runtime"];
+const BROWSER_PAGE_PERFORMANCE_STYLE_ID = "codex-linux-browser-page-performance-v1";
+const BROWSER_PAGE_PERFORMANCE_CSS = [
+  "*,*::before,*::after{",
+  "backdrop-filter:none!important;",
+  "-webkit-backdrop-filter:none!important;",
+  "}",
+].join("");
+const BROWSER_PAGE_PERFORMANCE_INJECTOR = [
+  ";(()=>{try{",
+  `var id=${JSON.stringify(BROWSER_PAGE_PERFORMANCE_STYLE_ID)};`,
+  `var css=${JSON.stringify(BROWSER_PAGE_PERFORMANCE_CSS)};`,
+  "var install=function(){try{",
+  "if(!document||!document.documentElement)return;",
+  "if(document.getElementById(id))return;",
+  'var s=document.createElement("style");',
+  "s.id=id;",
+  "s.textContent=css;",
+  "(document.head||document.documentElement).appendChild(s);",
+  "}catch(e){}};",
+  "install();",
+  'if(document.readyState==="loading"){',
+  'document.addEventListener("DOMContentLoaded",install,{once:true});',
+  "}",
+  "}catch(e){}})();",
+].join("");
 const SIDEBAR_WARNING =
   "WARN: Could not uniquely identify the main sidebar scroll container — skipping Linux sidebar scroll performance patch";
 const TAB_WARNING =
   "WARN: Could not uniquely identify the current app-shell tab layout contract — skipping Linux tab layout performance patch";
 const MARKDOWN_WARNING =
   "WARN: Could not uniquely identify the streaming Markdown animation contract — skipping Linux Markdown animation performance patch";
+const BROWSER_PAGE_WARNING =
+  "WARN: Could not identify the browser page preload — skipping Linux browser page performance patch";
 
 function markdownRules(source) {
   const root = (group) => `\\.MarkdownRoot-${group}\\[data-markdown-animated\\]`;
   const fadeTargets =
     `:is\\(\\.FadeIn-${CSS_HASH},\\.HorizontalRule-${CSS_HASH},\\.ListItem-${CSS_HASH},\\.TableRow-${CSS_HASH},\\.Blockquote-${CSS_HASH}\\)`;
   const unpatched = new RegExp(
-    `(${root(`(${CSS_HASH})`)} ${fadeTargets})\\{opacity:1;animation:([^{};]+) both;animation-delay:var\\(--fade-delay,0s\\)\\}` +
-      `(${root("\\2")} \\.FadeListDecoration-${CSS_HASH}::marker)\\{animation:[^{};]+ forwards;animation-delay:var\\(--fade-delay,0s\\)\\}`,
+    `(${root(`(${CSS_HASH})`)} ${fadeTargets})\\{opacity:1;animation:(?:fade-in-${CSS_HASH}|var\\(--motion-fade-in\\)) ([^{};]+) both;animation-delay:var\\(--fade-delay,0s\\)\\}` +
+      `(${root("\\2")} \\.FadeListDecoration-${CSS_HASH}::marker)\\{animation:fade-in-marker-${CSS_HASH} \\3 forwards;animation-delay:var\\(--fade-delay,0s\\)\\}`,
     "gu",
   );
   const patched = new RegExp(
@@ -120,6 +168,161 @@ function applyLinuxMarkdownAnimationStylesheetPatch(extractedDir) {
   return { changed: writes.length > 0, assetNames: writes.map(({ assetName }) => assetName) };
 }
 
+function applyLinuxImageSheetBackdropStylesheetPatch(extractedDir) {
+  const assetsDir = path.join(extractedDir, "webview", "assets");
+  const selector = String.raw`\.imageSheetOverlay-[A-Za-z0-9_-]+\.codex-dialog-overlay`;
+  const owner = new RegExp(selector, "u");
+  const original = new RegExp(`(${selector})\\{--tw-backdrop-blur:blur\\([^;]+;backdrop-filter:[^{}]+\\}`, "gu");
+  const replacement = "{background-color:rgb(0 0 0 / .72);backdrop-filter:none}";
+  const patched = new RegExp(selector + String.raw`\{background-color:rgb\(0 0 0 / \.72\);backdrop-filter:none\}`, "u");
+  const writes = [];
+  for (const assetName of listWebviewStylesheets(extractedDir)) {
+    const assetPath = path.join(assetsDir, assetName);
+    const source = fs.readFileSync(assetPath, "utf8");
+    if (!owner.test(source)) continue;
+    const matches = [...source.matchAll(original)];
+    if (matches.length === 1) {
+      writes.push({ assetName, assetPath, patched: source.replace(original, `$1${replacement}`) });
+    } else if (matches.length !== 0 || !patched.test(source)) {
+      console.warn("WARN: Attachment editor backdrop style changed; skipping its performance workaround");
+      return { changed: false, assetNames: [] };
+    }
+  }
+  for (const { assetPath, patched } of writes) fs.writeFileSync(assetPath, patched, "utf8");
+  return { changed: writes.length > 0, assetNames: writes.map(({ assetName }) => assetName) };
+}
+
+// A guest without accelerated 3D renders every backdrop-filter blur on the
+// CPU. On a VMware guest without 3D acceleration the composer blur alone kept
+// one core busy and dropped the UI to roughly ten frames per second on a
+// 7.7 MP window, so drop backdrop blurs from the upstream stylesheets.
+// These variables are dedicated blur layers in the signed webview. Other
+// backdrop variables (brightness, saturation, and so on) stay intact.
+const BACKDROP_BLUR_VARIABLES = new Set([
+  "--composer-layout-surface-backdrop-filter",
+  "--popcorn-presentation-thumbnail-backdrop-filter",
+  "--tw-backdrop-blur",
+  // The browser window type, the modal surfaces and the image viewer declare
+  // their blur in a custom property, so the declaration itself never names
+  // `blur(` and used to survive the sweep.
+  "--menu-backdrop-filter",
+  "--modal-backdrop-fade-filter",
+  "--dialog-backdrop-fade-filter",
+  "--image-viewer-transparent-backdrop-filter",
+]);
+const CSS_TOKENS = /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|[-a-z_][\w-]*\(|[(){};]/giu;
+const CSS_OPEN_FUNCTION = /^(?:[-a-z_][\w-]*)?\($/iu;
+const CSS_DECLARATION = /^((?:\s|\/\*[\s\S]*?\*\/)*)([-\w]+)(\s*:\s*)([\s\S]*)$/u;
+
+function withoutBackdropBlur(value, property) {
+  const priority = value.match(/\s*!\s*important(?:\s|\/\*[\s\S]*?\*\/)*$/iu)?.[0] ?? "";
+  const filters = value.slice(0, value.length - priority.length);
+  let depth = 0;
+  let start = 0;
+  let name = "";
+  let copied = 0;
+  let result = "";
+  for (const { 0: token, index } of filters.matchAll(CSS_TOKENS)) {
+    if (CSS_OPEN_FUNCTION.test(token)) {
+      if (depth++ === 0) {
+        start = index;
+        name = token.toLowerCase();
+      }
+    } else if (token === ")" && depth > 0 && --depth === 0) {
+      const end = index + 1;
+      const variable = name === "var("
+        ? filters.slice(start, end).match(/^var\(\s*(--[\w-]+)\s*(?:,\s*(?:none\s*)?)?\)$/iu)?.[1]
+        : undefined;
+      if (name === "blur(" || BACKDROP_BLUR_VARIABLES.has(variable)) {
+        result += filters.slice(copied, start);
+        copied = end;
+      }
+    }
+  }
+  if (copied === 0) return value;
+  const remaining = (result + filters.slice(copied)).trim();
+  if (remaining.replace(/\/\*[\s\S]*?\*\//gu, "").trim()) return remaining + priority;
+  return (property === "--tw-backdrop-blur" ? " " : "none") + priority;
+}
+
+function patchBackdropBlurStylesheet(source) {
+  let matched = false;
+  if (!/backdrop-filter|--tw-backdrop-blur/iu.test(source)) return { source, matched };
+  let depth = 0;
+  let start = 0;
+  let copied = 0;
+  let result = "";
+  for (const { 0: token, index } of source.matchAll(CSS_TOKENS)) {
+    if (CSS_OPEN_FUNCTION.test(token)) {
+      depth += 1;
+    } else if (token === ")" && depth > 0) {
+      depth -= 1;
+    } else if (depth === 0 && (token === ";" || token === "}" || token === "{")) {
+      const declaration = token === "{" ? null : source.slice(start, index).match(CSS_DECLARATION);
+      if (declaration) {
+        const [, space, name, colon, value] = declaration;
+        const property = name.toLowerCase();
+        if (property === "backdrop-filter" || property === "-webkit-backdrop-filter" ||
+            BACKDROP_BLUR_VARIABLES.has(name)) {
+          matched = true;
+          const patched = withoutBackdropBlur(value, property);
+          if (patched !== value) {
+            result += source.slice(copied, start) + space + name + colon + patched;
+            copied = index;
+          }
+        }
+      }
+      start = index + 1;
+    }
+  }
+  return { source: copied === 0 ? source : result + source.slice(copied), matched };
+}
+
+function applyLinuxBackdropBlurStylesheetPatch(extractedDir) {
+  const assetsDir = path.join(extractedDir, "webview", "assets");
+  const writes = [];
+  let matched = false;
+  for (const assetName of listWebviewStylesheets(extractedDir)) {
+    const assetPath = path.join(assetsDir, assetName);
+    const source = fs.readFileSync(assetPath, "utf8");
+    const rewritten = patchBackdropBlurStylesheet(source);
+    matched ||= rewritten.matched;
+    const patched = rewritten.source;
+    if (patched !== source) writes.push({ assetName, assetPath, patched });
+  }
+  if (!matched) console.warn("WARN: No backdrop-filter declarations found; skipping the backdrop blur workaround");
+  for (const { assetPath, patched } of writes) fs.writeFileSync(assetPath, patched, "utf8");
+  return { changed: writes.length > 0, assetNames: writes.map(({ assetName }) => assetName) };
+}
+
+// The integrated browser renders a live page inside an Electron <webview>, and
+// that page is rasterised by the same software compositor as the app. The
+// stylesheet sweep above cannot reach it: the hosted page is a separate
+// document whose styles come from the site itself. The browser page preload
+// applies the backdrop-filter rule inside the document. Page animation and
+// transition timing are left to the site because scripts can depend on them.
+function applyLinuxBrowserPagePerformancePatch(extractedDir) {
+  const preloadPath = path.join(extractedDir, BROWSER_PAGE_PRELOAD_RELATIVE_PATH);
+  if (!fs.existsSync(preloadPath)) {
+    console.warn(BROWSER_PAGE_WARNING);
+    return { changed: false, assetNames: [] };
+  }
+  const source = fs.readFileSync(preloadPath, "utf8");
+  if (source.includes(BROWSER_PAGE_PERFORMANCE_STYLE_ID)) {
+    return { changed: false, assetNames: [] };
+  }
+  if (!BROWSER_PAGE_PRELOAD_NEEDLES.every((needle) => source.includes(needle))) {
+    console.warn(BROWSER_PAGE_WARNING);
+    return { changed: false, assetNames: [] };
+  }
+  // Keep the source map comment last so the bundle stays loadable as shipped.
+  const marker = source.lastIndexOf("\n//# sourceMappingURL=");
+  const insertAt = marker === -1 ? source.length : marker;
+  const patched = source.slice(0, insertAt) + BROWSER_PAGE_PERFORMANCE_INJECTOR + source.slice(insertAt);
+  fs.writeFileSync(preloadPath, patched, "utf8");
+  return { changed: true, assetNames: [BROWSER_PAGE_PRELOAD_RELATIVE_PATH] };
+}
+
 function layoutAnimationFlags(source) {
   const currentPattern = new RegExp(
     `(?<tab>${JS_IDENT})\\.render\\(\\{disabled:\\k<tab>\\.disabled,isActive:${JS_IDENT},` +
@@ -167,14 +370,26 @@ function sidebarContainers(source) {
     const props = tail.match(/\)(?:,style:(\{[^{}]*\}))?,ref:[A-Za-z_$][\w$]*,onScroll:[A-Za-z_$][\w$]*=>\{/u);
     if (props?.index == null) continue;
     const className = tail.slice(0, props.index + 1);
-    if (!className.includes("vertical-scroll-fade-mask") || !className.includes("[contain:layout_paint]") || !className.includes(".headerFadeMask")) continue;
+    const hasScrollEffect = className.includes("vertical-scroll-fade-mask") ||
+      (className.includes("contain-pane-overscroll") && className.includes(".threadScroller"));
+    if (!hasScrollEffect || !className.includes("[contain:layout_paint]") || !className.includes(".headerFadeMask")) continue;
     const open = anchor.index + props.index + props[0].lastIndexOf("{");
     const close = findMatchingBrace(source, open);
     if (close === -1) continue;
     const handler = source.slice(open, close + 1);
     if (!/let\{scrollTop:[A-Za-z_$][\w$]*\}=[A-Za-z_$][\w$]*\.currentTarget/u.test(handler)) continue;
     const style = props[1] ?? null;
-    containers.push({ classNameEnd: anchor.index + props.index + 1, style, styleComplete: style == null || style === SIDEBAR_STYLE });
+    const styleStart = style == null ? -1 : anchor.index + props.index + props[0].indexOf(",style:");
+    const styleEnd = style == null ? -1 : styleStart + ",style:".length + style.length;
+    const styleComplete =
+      style == null || style === SIDEBAR_STYLE || LEGACY_SIDEBAR_STYLES.includes(style);
+    containers.push({
+      classNameEnd: anchor.index + props.index + 1,
+      style,
+      styleStart,
+      styleEnd,
+      styleComplete,
+    });
   }
   return containers;
 }
@@ -188,9 +403,14 @@ function applyLinuxSidebarScrollPerformancePatch(source) {
   const containers = sidebarContainers(source);
   if (containers.length === 1 && containers[0].styleComplete) {
     const container = containers[0];
+    recordStrategy("sidebar-scroll", container.style === SIDEBAR_STYLE ? "already-applied" : "upstream");
     if (container.style === SIDEBAR_STYLE) return source;
-    return source.slice(0, container.classNameEnd) + `,style:${SIDEBAR_STYLE}` + source.slice(container.classNameEnd);
+    if (container.style == null) {
+      return source.slice(0, container.classNameEnd) + `,style:${SIDEBAR_STYLE}` + source.slice(container.classNameEnd);
+    }
+    return source.slice(0, container.styleStart) + `,style:${SIDEBAR_STYLE}` + source.slice(container.styleEnd);
   }
+  recordStrategy("sidebar-scroll", "none");
   if (containers.some(({ styleComplete }) => !styleComplete)) {
     console.warn("WARN: Found incomplete Linux sidebar scroll performance patch — skipping");
   } else if (SIDEBAR_ASSET_NEEDLES.every((needle) => source.includes(needle))) {
@@ -199,15 +419,235 @@ function applyLinuxSidebarScrollPerformancePatch(source) {
   return source;
 }
 
+// Keep the native pointer visible while the brush ring depends on the
+// editor's repaint. Leave the remaining tool cursors and the ring intact.
+const IMAGE_EDITOR_CURSOR_ASSET_NEEDLES = ["data-sketch-canvas-surface", "data-sketch-brush-cursor"];
+const IMAGE_EDITOR_SURFACE = '"data-sketch-canvas-surface":""';
+const IMAGE_EDITOR_CURSOR_RULE = new RegExp(
+  String.raw`(?<prefix>${IMAGE_EDITOR_SURFACE},[^{}]{0,384}?\bstyle:\{[^{}]{0,192}?\bcursor:${JS_IDENT}\?null==(?<selection>${JS_IDENT})\?"default":"inherit":${JS_IDENT}\?")` +
+  String.raw`(?<brushCursor>none|crosshair)"(?=:null!=\k<selection>&&"select"===(?<state>${JS_IDENT})\.activeTool&&null==\k<state>\.selectionId&&"default"===\k<state>\.cursor\?"inherit":"comment"===\k<state>\.activeTool\?)`,
+);
+const IMAGE_EDITOR_CURSOR_WARNING =
+  "WARN: Could not identify the attachment editor cursor contract — skipping the attachment editor cursor workaround";
+
+function imageEditorCursorRule(source) {
+  if (!IMAGE_EDITOR_CURSOR_ASSET_NEEDLES.every(needle => source.includes(needle))) return null;
+  if (source.indexOf(IMAGE_EDITOR_SURFACE) !== source.lastIndexOf(IMAGE_EDITOR_SURFACE)) return null;
+  return IMAGE_EDITOR_CURSOR_RULE.exec(source);
+}
+
+function matchesLinuxImageEditorCursorContract(source) {
+  return imageEditorCursorRule(source) !== null;
+}
+
+function applyLinuxImageEditorCursorPatch(source) {
+  const rule = imageEditorCursorRule(source);
+  if (!rule) {
+    if (IMAGE_EDITOR_CURSOR_ASSET_NEEDLES.every((needle) => source.includes(needle))) {
+      console.warn(IMAGE_EDITOR_CURSOR_WARNING);
+    }
+    return source;
+  }
+  const { prefix, brushCursor } = rule.groups;
+  if (brushCursor === "crosshair") {
+    recordStrategy("image-editor-cursor", "already-applied");
+    return source;
+  }
+  const start = rule.index + prefix.length;
+  return source.slice(0, start) + "crosshair" + source.slice(start + brushCursor.length);
+}
+
+// The sidebar thread list ends in an infinite-scroll sentinel. Upstream
+// disconnects its IntersectionObserver after the first report and re-creates
+// it whenever `isFetchingNextPage` changes, so a page request that returns
+// nothing new leaves the sentinel in view and the next request goes out
+// straight away. The sentinel then swaps its 39px spinner row for its 1px
+// spacer on every pass, and each swap changes the list height and forces a
+// style and layout pass: measured at ~36 remounts, ~59 layouts and ~170 DOM
+// mutations a second, with the renderer main thread saturated and the whole
+// process pinned on one core while the sidebar looks frozen.
+// Gate the request on the list having actually grown, so a request that
+// delivers nothing stops the loop while real pagination still advances.
+const SIDEBAR_PAGINATION_ASSET_NEEDLES = [
+  "isFetchingNextPage:",
+  "onLoadNextPage:",
+  "rootRef:",
+  "rootMargin:",
+  "min-h-px w-full",
+];
+const SIDEBAR_PAGINATION_OBSERVER_SOURCE =
+  String.raw`new IntersectionObserver\((?<entries>${JS_IDENT})=>(?:\{)` +
+  String.raw`\k<entries>\.some\((?<argument>[^()]{0,64})\)` +
+  String.raw`&&\((?<observer>${JS_IDENT})\.disconnect\(\),(?<load>${JS_IDENT})\(\)\)\}` +
+  String.raw`,\{root:(?<root>${JS_IDENT})\?\.current,rootMargin:(?<margin>${JS_IDENT})\}\)`;
+const SIDEBAR_PAGINATION_MARKER = "__codexLinuxSidebarPaginationRows";
+const SIDEBAR_PAGINATION_INTERSECTING = new RegExp(
+  `^${JS_IDENT}=>${JS_IDENT}\\.isIntersecting$`,
+);
+const SIDEBAR_PAGINATION_WARNING =
+  "WARN: Could not identify the sidebar pagination contract — skipping the sidebar pagination retry guard";
+
+function sidebarPaginationObserver(source) {
+  if (!SIDEBAR_PAGINATION_ASSET_NEEDLES.every((needle) => source.includes(needle))) return null;
+  return new RegExp(SIDEBAR_PAGINATION_OBSERVER_SOURCE).exec(source);
+}
+
+function matchesLinuxSidebarPaginationContract(source) {
+  return sidebarPaginationObserver(source) !== null
+    || source.includes(SIDEBAR_PAGINATION_MARKER);
+}
+
+// Rebuild the observer so the page request only goes out when the owning
+// list has grown since the last attempt. The owner is the list container the
+// sentinel sits in; the row count is stable while the spinner and the spacer
+// trade places, so an unchanged count means the last request delivered
+// nothing and asking again would only repeat it. The rows are counted rather
+// than the owner's element children, because the sidebar groups its threads
+// under section containers and the element children do not change when the
+// list grows.
+function sidebarPaginationReplacement(match) {
+  const { entries, argument, observer, load, root, margin } = match.groups;
+  const parameter = argument.split("=>")[0];
+  const guard = SIDEBAR_PAGINATION_INTERSECTING.test(argument)
+    ? `if(!${parameter}.isIntersecting)return!1;`
+    : "";
+  return (
+    `new IntersectionObserver(${entries}=>{${entries}.some(${parameter}=>{${guard}` +
+    `let codexLinuxPaginationElement=${parameter}.target,` +
+    "codexLinuxPaginationOwner=codexLinuxPaginationElement&&codexLinuxPaginationElement.parentElement" +
+    "&&codexLinuxPaginationElement.parentElement.parentElement;" +
+    `if(!codexLinuxPaginationOwner||"list"!==codexLinuxPaginationOwner.getAttribute("role"))` +
+    `return(${observer}.disconnect(),${load}()),!0;` +
+    "let codexLinuxPaginationRows=codexLinuxPaginationOwner.querySelectorAll('[role=\"listitem\"]').length;" +
+    "if(null!=codexLinuxPaginationOwner.__codexLinuxSidebarPaginationRows" +
+    "&&codexLinuxPaginationRows<=codexLinuxPaginationOwner.__codexLinuxSidebarPaginationRows)return!1;" +
+    "codexLinuxPaginationOwner.__codexLinuxSidebarPaginationRows=codexLinuxPaginationRows;" +
+    `return(${observer}.disconnect(),${load}()),!0})},{root:${root}?.current,rootMargin:${margin}})`
+  );
+}
+
+function applyLinuxSidebarPaginationPatch(source) {
+  if (source.includes(SIDEBAR_PAGINATION_MARKER)) {
+    recordStrategy("sidebar-pagination", "already-applied");
+    return source;
+  }
+  const rule = sidebarPaginationObserver(source);
+  if (!rule) {
+    if (SIDEBAR_PAGINATION_ASSET_NEEDLES.every((needle) => source.includes(needle))) {
+      console.warn(SIDEBAR_PAGINATION_WARNING);
+    }
+    return source;
+  }
+  const pattern = new RegExp(SIDEBAR_PAGINATION_OBSERVER_SOURCE, "g");
+  let patched = "";
+  let copied = 0;
+  let changed = 0;
+  for (const match of source.matchAll(pattern)) {
+    patched += source.slice(copied, match.index);
+    patched += sidebarPaginationReplacement(match);
+    copied = match.index + match[0].length;
+    changed += 1;
+  }
+  if (changed === 0) {
+    console.warn(SIDEBAR_PAGINATION_WARNING);
+    return source;
+  }
+  patched += source.slice(copied);
+  recordStrategy("sidebar-pagination", "upstream");
+  return patched;
+}
+
+// The scroll-linked edge fades keep the compositor producing frames even when
+// the page is idle. The fade is a scroll-driven animation, so the compositor
+// re-evaluates it as the scroll position moves, and on a guest without
+// accelerated compositing every one of those frames costs the GPU process a
+// software raster of the whole window. Measured on that guest: cancelling the
+// scroll-driven fades dropped the GPU process from 28-43% of a core to 0.6%.
+// Disable the scroll-driven fade animations. The fade distances are
+// registered custom properties with an initial value of 0, so the mask stays
+// applied but without the gradient, which is what upstream serves to browsers
+// that do not support scroll-driven animations.
+const SCROLL_FADE_STYLESHEET_NEEDLES = [
+  "animation-name:edge-fade-horizontal",
+  "animation-name:edge-fade;",
+  "animation-timeline:scroll(self x)",
+  "animation-timeline:scroll(self y)",
+];
+const SCROLL_FADE_ANIMATION = /animation-name:edge-fade(-horizontal)?(?![\w-])/g;
+const SCROLL_FADE_WARNING =
+  "WARN: Could not identify the scroll-linked edge fade rules — skipping the scroll fade performance workaround";
+
+function scrollFadeAnimationCount(source) {
+  return (source.match(/animation-name:edge-fade(-horizontal)?(?![\w-])/g) || []).length;
+}
+
+function matchesLinuxScrollFadePerformanceContract(source) {
+  if (!SCROLL_FADE_STYLESHEET_NEEDLES.every((needle) => source.includes(needle))) return false;
+  return scrollFadeAnimationCount(source) === 2;
+}
+
+function applyLinuxScrollFadePerformancePatch(source) {
+  if (!matchesLinuxScrollFadePerformanceContract(source)) return source;
+  return source.replace(SCROLL_FADE_ANIMATION, "animation-name:none");
+}
+
+// The scroll-linked fade rules live in a stylesheet the script-only
+// webview-asset index does not cover, so this workaround discovers the
+// stylesheets itself and patches every owner or none.
+function applyLinuxScrollFadeStylesheetPatch(extractedDir) {
+  const assetsDir = path.join(extractedDir, "webview", "assets");
+  const owners = listWebviewStylesheets(extractedDir)
+    .map((assetName) => ({ assetName, source: fs.readFileSync(path.join(assetsDir, assetName), "utf8") }))
+    .filter(({ source }) => SCROLL_FADE_STYLESHEET_NEEDLES.every((needle) => source.includes(needle)));
+  const drifted = owners.filter(({ source }) => !matchesLinuxScrollFadePerformanceContract(source));
+  if (owners.length === 0 || drifted.length > 0) {
+    console.warn(
+      `WARN: Could not identify the scroll-linked edge fade stylesheets in ${assetsDir} ` +
+        `(${owners.length} found, ${drifted.length} drifted${drifted.length ? `: ${drifted.map(({ assetName }) => assetName).join(", ")}` : ""}) — skipping scroll fade performance workaround`,
+    );
+    return { changed: false, assetNames: [] };
+  }
+  const writes = owners.map(({ assetName, source }) => ({
+    assetName,
+    patched: applyLinuxScrollFadePerformancePatch(source),
+  }));
+  for (const { assetName, patched } of writes) {
+    fs.writeFileSync(path.join(assetsDir, assetName), patched, "utf8");
+  }
+  recordStrategy("scroll-fade", "upstream");
+  return { changed: true, assetNames: writes.map(({ assetName }) => assetName) };
+}
+
 module.exports = {
+  BACKDROP_BLUR_VARIABLES,
+  BROWSER_PAGE_PERFORMANCE_CSS,
+  BROWSER_PAGE_PERFORMANCE_INJECTOR,
+  BROWSER_PAGE_PERFORMANCE_STYLE_ID,
+  BROWSER_PAGE_PRELOAD_NEEDLES,
+  BROWSER_PAGE_PRELOAD_RELATIVE_PATH,
+  IMAGE_EDITOR_CURSOR_ASSET_NEEDLES,
+  LEGACY_SIDEBAR_STYLES,
   MARKDOWN_STYLESHEET_NEEDLES,
   SIDEBAR_ASSET_NEEDLES,
+  SCROLL_FADE_STYLESHEET_NEEDLES,
+  SIDEBAR_PAGINATION_ASSET_NEEDLES,
   TAB_ASSET_NEEDLES,
   applyLinuxAppShellTabLayoutPerformancePatch,
+  applyLinuxBackdropBlurStylesheetPatch,
+  applyLinuxBrowserPagePerformancePatch,
+  applyLinuxImageEditorCursorPatch,
+  applyLinuxImageSheetBackdropStylesheetPatch,
   applyLinuxMarkdownAnimationPerformancePatch,
   applyLinuxMarkdownAnimationStylesheetPatch,
+  applyLinuxScrollFadePerformancePatch,
+  applyLinuxScrollFadeStylesheetPatch,
+  applyLinuxSidebarPaginationPatch,
   applyLinuxSidebarScrollPerformancePatch,
   matchesLinuxAppShellTabLayoutPerformanceContract,
+  matchesLinuxImageEditorCursorContract,
   matchesLinuxMarkdownAnimationPerformanceContract,
+  matchesLinuxScrollFadePerformanceContract,
+  matchesLinuxSidebarPaginationContract,
   matchesLinuxSidebarScrollPerformanceContract,
+  patchBackdropBlurStylesheet,
 };

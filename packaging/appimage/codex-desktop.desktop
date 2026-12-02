@@ -9,8 +9,8 @@ Categories=Development;
 MimeType=x-scheme-handler/codex;x-scheme-handler/codex-browser-sidebar;
 Keywords=codex;openai;ai;coding;
 StartupNotify=true
-StartupWMClass=codex-desktop
-X-GNOME-WMClass=codex-desktop
+StartupWMClass=__PACKAGE_NAME__
+X-GNOME-WMClass=__PACKAGE_NAME__
 X-AppImage-Version=__VERSION__
 Actions=new-window;
 

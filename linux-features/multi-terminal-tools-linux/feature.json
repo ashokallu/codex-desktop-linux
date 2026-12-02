@@ -1,0 +1,9 @@
+{
+  "id": "multi-terminal-tools-linux",
+  "title": "Multi-terminal Tools",
+  "description": "Expose thread-scoped app-native tools for creating, reading, waiting on, writing to, and closing individual integrated terminals.",
+  "defaultEnabled": false,
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
+}

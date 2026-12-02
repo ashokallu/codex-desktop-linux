@@ -1,0 +1,17 @@
+diff --git a/packages/opencode/src/acp/agent.ts b/packages/opencode/src/acp/agent.ts
+--- a/packages/opencode/src/acp/agent.ts
++++ b/packages/opencode/src/acp/agent.ts
+@@ -1414,5 +1414,5 @@ export class Agent implements ACPAgent {
+       return {
+-        stopReason: "end_turn" as const,
++        stopReason: msg?.error?.name === "MessageAbortedError" ? "cancelled" as const : "end_turn" as const,
+         usage: msg ? buildUsage(msg) : undefined,
+         _meta: {},
+       }
+@@ -1437,5 +1437,5 @@ export class Agent implements ACPAgent {
+       return {
+-        stopReason: "end_turn" as const,
++        stopReason: msg?.error?.name === "MessageAbortedError" ? "cancelled" as const : "end_turn" as const,
+         usage: msg ? buildUsage(msg) : undefined,
+         _meta: {},
+       }

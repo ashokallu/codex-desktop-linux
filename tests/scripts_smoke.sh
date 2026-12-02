@@ -8,20 +8,39 @@ fail() { echo "[smoke][ERROR] $*" >&2; exit 1; }
 assert_file() { [ -f "$1" ] || fail "missing file: $1"; }
 assert_executable() { [ -x "$1" ] || fail "not executable: $1"; }
 assert_contains() { rg -q -- "$2" "$1" || fail "$1 does not contain $2"; }
-assert_absent() { ! rg -q -- "$2" "$1" || fail "$1 unexpectedly contains $2"; }
+assert_absent() {
+  local status
+  # Remaining arguments are rg options, for example -F for literal text.
+  if rg -q "${@:3}" -- "$2" "$1"; then
+    fail "$1 unexpectedly contains $2"
+  else
+    status=$?
+    [[ "$status" == 1 ]] || fail "$1 absence check failed (rg exit $status)"
+  fi
+}
 
 assert_executable install.sh
 assert_executable scripts/rebuild-candidate.sh
+assert_executable scripts/run-generated-runtime-handover.sh
 assert_executable scripts/select-latest-package.sh
 assert_executable scripts/ci/update-nix-hashes.sh
 assert_executable scripts/ci/validate-nix-pins.sh
 assert_file assets/openai-codex-linux-repository-key.gpg.base64
 assert_file nix/upstream-linux-packages.json
 
+git check-ignore -q --no-index codex-app-alpha-smoke/ || \
+    fail "custom generated app directories must be ignored"
+git check-ignore -q --no-index .codex-app-alpha-smoke.candidate-123/ || \
+    fail "custom transactional app directories must be ignored"
+git check-ignore -q --no-index .codex-app-alpha-smoke.promotion.lock || \
+    fail "custom app promotion locks must be ignored"
+
 bash -n install.sh launcher/start.sh.template scripts/install-deps.sh \
   scripts/rebuild-candidate.sh scripts/select-latest-package.sh \
+  scripts/run-generated-runtime-handover.sh \
   tests/install_deps_pacman_rust_matrix.sh
 bash -n scripts/lib/*.sh scripts/build-deb.sh scripts/build-rpm.sh scripts/build-pacman.sh scripts/build-appimage.sh
+python3 -c 'from pathlib import Path; path = Path("scripts/lib/runtime-handover.py"); compile(path.read_text(encoding="utf-8"), str(path), "exec")'
 bash -n scripts/build-gentoo.sh scripts/install-gentoo.sh
 node --test scripts/gentoo-native.test.js scripts/gentoo-install.test.js scripts/lib/gentoo-feature-support.test.js
 
@@ -37,7 +56,7 @@ desktop_fixture="$(mktemp -d "${TMPDIR:-/tmp}/codex-desktop-entry-smoke.XXXXXX")
 (
     source scripts/lib/package-common.sh
     APP_DIR="$desktop_fixture/app"
-    PACKAGE_NAME=codex-desktop
+    PACKAGE_NAME=rosterloom
     DESKTOP_TEMPLATE=packaging/linux/codex-desktop.desktop
     PACKAGE_WITH_UPDATER=1 render_desktop_entry "$desktop_fixture/with-updater.desktop"
     PACKAGE_WITH_UPDATER=0 render_desktop_entry "$desktop_fixture/without-updater.desktop"
@@ -52,10 +71,10 @@ desktop_fixture="$(mktemp -d "${TMPDIR:-/tmp}/codex-desktop-entry-smoke.XXXXXX")
 )
 assert_contains "$desktop_fixture/with-updater.desktop" '^Actions=CheckForUpdates;InstallReadyUpdate;$'
 assert_absent "$desktop_fixture/without-updater.desktop" '^Actions=|^\[Desktop Action '
-assert_contains "$desktop_fixture/without-updater.desktop" '^Exec=.*/usr/bin/codex-desktop %u$'
+assert_contains "$desktop_fixture/without-updater.desktop" '^Exec=.*/usr/bin/rosterloom %u$'
 assert_contains "$desktop_fixture/new-window-and-updater.desktop" '^Actions=new-window;CheckForUpdates;InstallReadyUpdate;$'
 assert_contains "$desktop_fixture/new-window-only.desktop" '^Actions=new-window;$'
-assert_contains "$desktop_fixture/new-window-only.desktop" '^Exec=.*/usr/bin/codex-desktop --codex-community-new-window$'
+assert_contains "$desktop_fixture/new-window-only.desktop" '^Exec=.*/usr/bin/rosterloom --codex-community-new-window$'
 assert_absent "$desktop_fixture/new-window-only.desktop" 'CheckForUpdates|InstallReadyUpdate'
 assert_contains "$desktop_fixture/appimage.desktop" '^Exec=AppRun --codex-community-new-window$'
 assert_absent "$desktop_fixture/drifted.desktop" 'new-window'
@@ -78,9 +97,21 @@ assert_contains launcher/start.sh.template 'https://gary.goatcounter.com/count'
 assert_contains launcher/start.sh.template 'CODEX_LINUX_DISABLE_USAGE_REPORTING'
 assert_contains launcher/start.sh.template 'codexLinuxPerUserBrowserSocketDir|codexLinuxIabSocketScope'
 assert_contains launcher/start.sh.template '.plugin-appserver'
+assert_contains launcher/start.sh.template 'libcodex-sigchld-guard.so'
+assert_contains launcher/start.sh.template 'CODEX_LINUX_DISABLE_SIGCHLD_GUARD'
+assert_contains install.sh 'stage_sigchld_guard'
+assert_contains scripts/lib/package-common.sh 'stage_update_builder_sigchld_guard'
+assert_contains scripts/lib/package-common.sh 'sigchld-guard.sh'
+assert_file launcher/sigchld-guard/sigchld-guard.c
+assert_file launcher/sigchld-guard/README.md
+if command -v cc >/dev/null 2>&1; then
+    cc -std=c11 -Wall -Wextra -Werror -fsyntax-only launcher/sigchld-guard/sigchld-guard.c ||
+        fail "SIGCHLD guard source does not compile"
+fi
 assert_contains Makefile 'scripts/select-latest-package.sh'
 assert_contains Makefile 'build-native-feature-helpers'
 assert_contains Makefile 'global-dictation-linux/Cargo.toml --target-dir global-dictation-linux/target'
+assert_contains scripts/ci/container-entrypoint.sh 'local flake_ref="path:\$REPO_DIR"'
 assert_absent Makefile "compgen -G \"\$\$1\" | sort -V"
 
 # A positional .deb argument equal to the UPSTREAM_DEB environment value must be
@@ -128,7 +159,7 @@ assert_absent launcher/start.sh.template 'local content server'
 assert_contains packaging/linux/control 'official Linux runtime'
 assert_contains packaging/linux/codex-desktop.spec 'official runtime'
 assert_contains flake.nix 'systemd util-linux xdg-utils'
-assert_contains packaging/linux/codex-packaged-runtime.sh 'codex-update-manager check-now'
+assert_contains packaging/linux/codex-packaged-runtime.sh 'rosterloom-update-manager check-now'
 assert_absent packaging/linux/codex-packaged-runtime.sh '--if-stale'
 assert_contains scripts/lib/install-helpers.sh 'sudo apt install nodejs npm curl dpkg-dev gnupg'
 # Anchored guards: assert executable code lines, not comment prose, so a
@@ -143,14 +174,30 @@ assert_contains scripts/lib/asar-patch.sh 'list --is-pack "\$app_asar" > "\$WORK
 assert_contains scripts/lib/asar-patch.sh 'scripts/patches/lib/asar-layout.js'
 assert_contains scripts/lib/asar-patch.sh 'scripts/patches/lib/asar-layout.js" verify'
 assert_absent scripts/lib/asar-patch.sh 'cmp -s "\$WORK_DIR/app.asar.upstream-layout" "\$WORK_DIR/app.asar.output-layout"'
-assert_absent scripts/lib/asar-patch.sh "find . -type f -printf '%P\\n' | LC_ALL=C sort"
+assert_absent scripts/lib/asar-patch.sh "find . -type f -printf '%P\\n' | LC_ALL=C sort" -F
 
 selector_fixture="$(mktemp -d)"
 trap 'rm -rf -- "$selector_fixture"' EXIT
-touch -t 202608120900 "$selector_fixture/codex-desktop_2026.08.12.community_amd64.deb"
-touch -t 202608121000 "$selector_fixture/codex-desktop_2026.08.12.100000_amd64.deb"
-selected_package="$(scripts/select-latest-package.sh "$selector_fixture/codex-desktop_*.deb")"
-[ "$selected_package" = "$selector_fixture/codex-desktop_2026.08.12.100000_amd64.deb" ] ||
+absence_fixture="$selector_fixture/absence-check.txt"
+printf '%s\n' "find . -type f -printf '%P\\n' | LC_ALL=C sort" > "$absence_fixture"
+assert_absent "$absence_fixture" 'not present'
+assert_absent "$absence_fixture" 'literal \n not present' -F
+if (assert_absent "$absence_fixture" '[') > "$selector_fixture/absence-error.txt" 2>&1; then
+    fail "absence checker accepted an invalid regular expression"
+fi
+assert_contains "$selector_fixture/absence-error.txt" 'absence check failed'
+if (assert_absent "$selector_fixture/missing.txt" 'not present') > "$selector_fixture/absence-error.txt" 2>&1; then
+    fail "absence checker accepted an unreadable input"
+fi
+assert_contains "$selector_fixture/absence-error.txt" 'absence check failed'
+if (assert_absent "$absence_fixture" "find . -type f -printf '%P\\n' | LC_ALL=C sort" -F) > "$selector_fixture/absence-error.txt" 2>&1; then
+    fail "literal absence checker missed text that is present"
+fi
+assert_contains "$selector_fixture/absence-error.txt" 'unexpectedly contains'
+touch -t 202608120900 "$selector_fixture/rosterloom_2026.08.12.community_amd64.deb"
+touch -t 202608121000 "$selector_fixture/rosterloom_2026.08.12.100000_amd64.deb"
+selected_package="$(scripts/select-latest-package.sh "$selector_fixture/rosterloom_*.deb")"
+[ "$selected_package" = "$selector_fixture/rosterloom_2026.08.12.100000_amd64.deb" ] ||
     fail "package selector did not choose the newest artifact: $selected_package"
 
 SCRIPT_DIR="$REPO_DIR"
@@ -215,7 +262,10 @@ NODE
 node - <<'NODE'
 const { corePatchDescriptors } = require("./scripts/patches/runner.js");
 const descriptors = corePatchDescriptors();
-if (descriptors.length !== 0) {
+if (descriptors.length !== 1 ||
+    descriptors[0].id !== "shell-env-startup" ||
+    descriptors[0].ciPolicy !== "required-upstream" ||
+    descriptors[0].phase !== "extracted-app:pre-webview") {
   throw new Error(`Unexpected default core patch registry: ${descriptors.map(({ id }) => id).join(", ")}`);
 }
 NODE
@@ -249,6 +299,7 @@ node --test launcher/start.test.js tests/deb-prerm.test.js scripts/lib/upstream-
   scripts/patches/lib/global-shortcuts-portal.test.js \
   scripts/patches/lib/minified-js.test.js scripts/patches/lib/assets.test.js \
   scripts/patches/core/*/test.js \
+  scripts/throughput-report.test.mjs \
   scripts/lib/linux-features.test.js
 
 echo "[smoke] official Linux-package source, launcher, feature registry, packages, and pins are coherent"

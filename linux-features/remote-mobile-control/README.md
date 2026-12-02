@@ -36,24 +36,8 @@ nix run .#codex-desktop-computer-use-ui-remote-mobile-control
 
 ## Gentoo local ebuild
 
-Gentoo accepts this feature in the generated local ebuild after it is explicitly
-listed in `linux-features/features.json`. Use the existing `make bootstrap-native`
-or `make install-native` workflow; `make gentoo` generates the package without
-installing it after the app has been built. The feature remains disabled by
-default.
-
-The device-key store needs `flock`, supplied by the feature's
-`sys-apps/util-linux` runtime dependency. The cold-start hook is a declarative
-resource, so Gentoo validates its presence and executable mode and preserves
-that mode in the packaged payload. The feature adds no bootstrap or Portage
-build/merge dependency. Portage continues to own native updates with
-`PACKAGE_WITH_UPDATER=0`.
-
-This ebuild uses the existing Desktop-owned app-server path and does not install
-or enable an OpenRC or systemd remote-control service. Package builds have been
-audited on amd64 OpenRC; phone pairing and account-side enrollment still require
-separate runtime validation. Gentoo ARM64 and systemd runtime environments have
-not been tested.
+Rosterloom does not support Gentoo. The inherited ebuild declares
+`sys-apps/util-linux` for the device-key store's use of `flock`.
 
 What it changes:
 
@@ -78,8 +62,6 @@ What it changes:
 - Keeps the current abortable Remote status subscriptions and their disposable
   cleanup; skips the initial status RPC for Linux Remote SSH and outbound-control
   hosts while preserving local-host reads and notification delivery.
-- Recovers stale remote terminal status when `waitingOnUserInput` remains active
-  after the matching input request has already cleared.
 - Keeps local Linux Remote turns on `summary = "none"` unless a turn explicitly
   requests a reasoning summary, preventing Desktop's rollout gate from adding
   repeated English reasoning titles to the mobile transcript. Outside local
@@ -120,6 +102,10 @@ What it changes:
   `codex app-server proxy` when a declarative service owns the control socket.
   The proxy forwards the complete Desktop RPC stream instead of splitting
   enablement, pairing, status, and conversation RPCs between two processes.
+  One-shot `app-server --print-startup-config` policy reads, including startup
+  sign-out, always use the native CLI without `--remote-control` or proxy/socket
+  arguments. CLI 0.164 rejects Remote Control on that one-shot command; Desktop
+  otherwise receives usage text instead of its required startup JSON.
 - Updates Remote settings and mobile setup copy so the experimental Linux flow
   is not described as Mac-only.
 - Declaratively stages `.codex-linux/cold-start.d/remote-mobile-control`, a
@@ -129,6 +115,15 @@ What it changes:
   lifecycle.
 
 ## Control topology boundaries
+
+The opt-in `startup-compatibility.test.js` reuses the fixture format documented
+by [native CLI compatibility](../structured-user-decisions/README.md). Set
+`CODEX_STRUCTURED_USER_DECISIONS_NATIVE_FIXTURE` and run through the guarded
+JavaScript validation phase with an on-disk `TMPDIR`. It patches the signed
+launch bundle, evaluates its actual argument producer/consumer, invokes the real
+upstream and custom CLIs for native/proxy policy reads and disposable-home
+sign-out, then passes their JSON through the signed Desktop policy reader and
+its schema implementation. Networking is blocked and no model prompts run.
 
 This feature touches three different control paths. They must stay independent:
 

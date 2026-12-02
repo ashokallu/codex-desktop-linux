@@ -9,17 +9,25 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
+const { pathToFileURL } = require("node:url");
 const { makeSocketTempDir } = require("../../scripts/lib/unix-socket-dir.test-helpers.js");
+const { drainStrategies } = require("../../scripts/patches/strategy-telemetry.js");
 
 const {
   loadLinuxFeaturePatchDescriptors,
 } = require("../../scripts/lib/linux-features.js");
 const {
   applyLinuxAppshotAvailabilityPatch,
+  applyLinuxAppshotCodexComposerPatch,
+  applyLinuxAppshotCurrentWindowMenuPatch,
   applyLinuxAppshotHotkeyPatch,
   applyLinuxAppshotMainProcessPatch,
+  patchLinuxAppshotCodexComposerAssets,
+  patchLinuxAppshotCurrentWindowMenuAssets,
   descriptors,
   matchesLinuxAppshotAvailabilityContract,
+  matchesLinuxAppshotCodexComposerContract,
+  matchesLinuxAppshotCurrentWindowMenuContract,
   matchesLinuxAppshotHotkeyContract,
 } = require("./patch.js");
 
@@ -43,7 +51,13 @@ function captureWarnings(callback) {
 }
 
 function appshotAvailabilityAtomBundleFixture() {
-  return 'let l=["appshot-hotkey-state"];async function _({scope:e,hostId:t,queryClient:n}){let i=await n.ensureQueryData({queryKey:(0,c.UA)({hostId:t}),queryFn:()=>(0,c.Wr)(e,t)});return i.requirements?.allowAppshots!==!1}function y(e){return"macOS"===e||"windows"===e}';
+  return [
+    'let l=["appshot-hotkey-state"];',
+    'async function q1o({scope:e,hostId:t,queryClient:n}){let r=e.get(platform);return!J1o(r)||!flag(e,"1304276663")||r==="windows"&&(!flag(e,"2124127696")||!(await e.query.getOrFetch(support)).supported)?!1:(await n.ensureQueryData({queryKey:Adn({hostId:t}),queryFn:()=>Mdn(e,t)})).requirements?.allowAppshots!==!1}',
+    'function J1o(e){return"macOS"===e||"windows"===e}',
+    'var availableAtom=atom(hostKey,(e,{get:t})=>{let n=t(platform);if(!J1o(n)||!t(flags,"1304276663")||n==="windows"&&!t(flags,"2124127696"))return!1;let{data:r}=t(hostRequirements,{hostId:e});return r!=null&&r.requirements?.allowAppshots!==!1}),available=atom(hostKey,(e,{get:t})=>t(availableAtom,e)&&(t(platform)!=="windows"||t(support).data?.supported===!0));',
+    "globalThis.availabilityAsync=q1o;globalThis.availabilityAtom=available;",
+  ].join("");
 }
 
 function appshotMainProcessBundleFixture() {
@@ -62,20 +76,78 @@ function appshotMainProcessBundleFixture() {
   ].join("");
 }
 
+function appshotComposerMenuBundleFixture() {
+  const handlerSource = [
+    "function createHandler(refetch){let t,input={},r={useEffectEvent:e=>e},s={Hl:(type,input,fn)=>globalThis.onAppshot=fn};",
+    "t=async function(){try{let e=performance.now();logger.info(`Appshot shortcut received`);",
+    "let{data:t}=await refetch(),n=Math.round(performance.now()-e);",
+    "if(null==t){logger.info(`Appshot shortcut had no target`);return}",
+    'globalThis.target=t}catch(e){logger.error(e)}};let effect=(0,r.useEffectEvent)(t);',
+    'let register=()=>(0,s.Hl)("appshot-shortcut",input,()=>{effect()});register();return t}',
+  ].join("");
+  const menuSource = [
+    "function s({disabled:e,disabledReason:t,intl:n,key:l,onCapture:c,target:d}){",
+    'return{action:c??(()=>r.O1.dispatchHostMessage({type:"appshot-shortcut"})),',
+    "disabled:e||null==d,key:l,label:null==d?n.formatMessage({id:`attach`}):n.formatMessage({id:`attachApp`},{appName:d.name}),",
+    "detail:e?t??null:null,iconElement:d?.iconSmallDataURL==null?(0,i.jsx)(a.I,{asset:o.l}):null,type:`action`}}",
+    "globalThis.messages=[];var i={jsx:(component,props)=>({component,props})},a={I:`icon`},o={l:`icon`},r={O1:{dispatchHostMessage:message=>globalThis.messages.push(message)}},o8={E:s};",
+    "function menu(){let n={name:`Terminal`,iconSmallDataURL:null},ex=!1,eP=!1,eI=!0,ny={formatMessage:message=>message.defaultMessage??message.id},ey=n,Ue;",
+    'Ue=eI?[(0,o8.E)({disabled:ex||eP,intl:ny,key:"chatgpt-context:attach-appshot",target:ey})]:[];return Ue}',
+  ].join("");
+  return { menuSource, handlerSource };
+}
+
 function currentAppshotHotkeyMainBundleFixture() {
   return [
     "var R8=`DoubleCommand`,T8=`DoubleAlt`;",
-    "var Yk=new Set([`cmdorctrl`,`command`,`cmd`,`control`,`ctrl`,`alt`,`option`]),Jk=new Set([...Yk,`shift`]);",
-    "function zk(e){return e}",
-    "function Qk(){return null}",
-    "function Nk(e,t,n){globalThis.registered={hotkey:e,handlers:t,trigger:n};return{unregister(){}}}",
-    "function Lk(e,t=process.platform){return t===`darwin`&&zk(e)!=null}",
-    "function Mk(e,t,n=`press`){if(process.platform!==`darwin`)return null;let r=zk(e)??Qk(e);return r==null?null:Nk(r,t,n)}",
+    "var qO=new Set([\"cmdorctrl\",\"command\",\"cmd\",\"control\",\"ctrl\",\"alt\",\"option\",\"super\"]),qF=new Set([...qO,\"shift\"]);",
+    "function ot(e){return e.replace(/[\\s_-]/g,``).toLowerCase()}",
+    'function oe(e){return"doublealt"===ot(e)?`DoubleOption`:null}',
+    'function a7(e){return"Alt+Space"===e?`Alt+Space`:null}',
+    'function a6(e,t=process.platform){return"darwin"===t&&null!=a7(e)}',
+    'function a8(e,t=process.platform){return"darwin"===t&&null!=oe(e)}',
+    'function a9(e){return null!=oe(e)||ot(e).split("+").includes("fn")}',
+    'function qN(e,t,r){if(a9(e)||a6(e))return a8(e)||a6(e)?function(e,t,r=`press`){var n;if("darwin"!==process.platform)return null;let m=oe(e)??a7(e);if(null==m)return null;globalThis.registered={hotkey:m,handlers:t,trigger:r};return{unregister(){}}}(e,t,r?.bareModifierTrigger):null;return null}',
     "var B8=class{configuredHotkey;registration=null;windowsCaptureNativeBridgeFailed=!1;constructor(e){this.enabled=!0,this.windowsCaptureNativeBridge=null;let a=e.getStored(`appshotHotkey`);this.configuredHotkey=a===void 0?process.platform===`win32`?T8:R8:a;this.sync()}getState(){return{supported:this.enabled&&(process.platform===`darwin`||process.platform===`win32`&&this.windowsCaptureNativeBridge!=null&&!this.windowsCaptureNativeBridgeFailed),configuredHotkey:this.configuredHotkey,isActive:this.registration!=null}}sync(){if(!this.getState().supported||this.configuredHotkey==null)return;this.registration=Mk(this.configuredHotkey,{onPressed(){}})}};",
-    "globalThis.hotkeyEligible=Lk;globalThis.modifiers=Jk;",
-    "globalThis.AppshotHotkeys=B8;",
+    "globalThis.hotkeyEligible=a8;globalThis.modifiers=qF;globalThis.AppshotHotkeys=B8;",
     "globalThis.appshotHotkeyState=`appshot-hotkey-state`;",
+  ].join("").replace(
+    /var B8=class\{[^]*?\};(?=globalThis\.hotkeyEligible)/,
+    'var B8=class{configuredHotkey;registration=null;windowsCaptureNativeBridgeFailed=!1;constructor(e){this.enabled=!0;this.windowsCaptureNativeBridge=null;let o=e.getStored("appshotHotkey");void 0===o?this.configuredHotkey="win32"===process.platform?"DoubleAlt":"DoubleCommand":this.configuredHotkey=o;this.sync()}getState(){return{supported:this.enabled&&("darwin"===process.platform||"win32"===process.platform&&null!=this.windowsCaptureNativeBridge&&!this.windowsCaptureNativeBridgeFailed),configuredHotkey:this.configuredHotkey,isActive:null!=this.registration}}sync(){if(!this.getState().supported||null==this.configuredHotkey)return;this.registration=qN(this.configuredHotkey,{onPressed(){}},{bareModifierTrigger:"immediatePress"})}};',
+  );
+}
+
+// The Codex composer owns its own context menu. Upstream keeps its appshot
+// entry disabled until the frontmost-window query resolves, and Linux never
+// resolves it, so the action stays greyed out.
+function appshotCodexComposerBundleFixture() {
+  return [
+    "function VW(e){let t=[{disabled:!1,icon:`paperclip`,id:`pick-local-files`,label:e.labels.filesAndFolders,run:()=>{}}];",
+    'if(null!=e.appshot){let{capture:n,target:o}=e.appshot;t.push({disabled:null==o,icon:"appshot",iconDataUrl:o?.iconSmallDataURL,id:"capture-appshot",label:null==o?e.labels.attachAppshot:e.labels.attachApp(o.name),run:async()=>{null!=o&&await n(o)}})}',
+    "return t}",
+    "function buildCodexComposerMenu({data,isFetching,appshotEnabled}){",
+    "let E=data,L=isFetching,P=appshotEnabled,h=`local`,p=function(){},t;",
+    "t=P&&null!=p?{target:L?null:E??null,capture:e=>{globalThis.__capturedTarget=e}}:null;",
+    "let m={appshot:t,executionTargetHostId:h,supportsFileAttachments:!0,labels:{addPhotos:`Add photos`,filesAndFolders:`Files and folders`,addRemoteFiles:`Add remote files`,attachAppshot:`Attach appshot`,attachApp:name=>`Attach ${name}`}};",
+    "return VW(m)}",
   ].join("");
+}
+
+function runCodexComposerMenu(source, options) {
+  const context = vm.createContext({});
+  vm.runInContext(`${source}\nthis.buildCodexComposerMenu=buildCodexComposerMenu;`, context);
+  return context.buildCodexComposerMenu(options);
+}
+
+function applyCodexComposerPatchTwice(source) {
+  const once = applyLinuxAppshotCodexComposerPatch(source);
+  assert.notEqual(once, null);
+  assert.equal(once.changed, true);
+  const twice = applyLinuxAppshotCodexComposerPatch(once.source);
+  assert.notEqual(twice, null);
+  assert.equal(twice.changed, false);
+  assert.equal(twice.source, once.source);
+  return once.source;
 }
 
 for (const location of ["installed", "cache", "retired only"]) {
@@ -152,13 +224,16 @@ test("appshots stays disabled until listed in features.json", () => {
     fs.writeFileSync(configPath, '{"enabled":["appshots"]}\n');
     const loaded = loadLinuxFeaturePatchDescriptors({ featuresRoot });
 
-    assert.equal(loaded.length, 3);
+    assert.equal(loaded.length, 6);
     assert.deepEqual(
       loaded.map((descriptor) => descriptor.id).sort(),
       [
         "feature:appshots:linux-appshots-availability",
+        "feature:appshots:linux-appshots-codex-composer",
+        "feature:appshots:linux-appshots-current-window-menu",
         "feature:appshots:linux-appshots-hotkey",
         "feature:appshots:linux-appshots-main-process",
+        "feature:appshots:linux-appshots-settings",
       ].sort(),
     );
     assert.ok(loaded.every((descriptor) => descriptor.ciPolicy === "optional"));
@@ -173,8 +248,274 @@ test("appshots stays disabled until listed in features.json", () => {
 });
 
 test("appshots feature descriptors are optional", () => {
-  assert.equal(descriptors.length, 3);
+  assert.equal(descriptors.length, 6);
   assert.ok(descriptors.every((descriptor) => descriptor.ciPolicy == null));
+  assert.deepEqual(
+    descriptors.map((descriptor) => descriptor.id),
+    [
+      "linux-appshots-main-process",
+      "linux-appshots-hotkey",
+      "linux-appshots-availability",
+      "linux-appshots-current-window-menu",
+      "linux-appshots-codex-composer",
+      "linux-appshots-settings",
+    ],
+  );
+});
+
+test("supports an anonymous upstream AppShot menu helper", () => {
+  const fixture = appshotComposerMenuBundleFixture();
+  const menu = fixture.menuSource.replace("function s(", "let s=function(")
+    .replace("type:`action`}}globalThis.messages", "type:`action`}};globalThis.messages");
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(menu, fixture.handlerSource);
+  assert.equal(patched.changed, true);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.handlerSource).changed, false);
+  assert.doesNotThrow(() => new vm.Script(patched.menuSource));
+});
+
+test("adds an exact current-Community-window AppShot menu route", () => {
+  const fixture = appshotComposerMenuBundleFixture();
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, fixture.handlerSource);
+  assert.equal(patched.changed, true);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.handlerSource).changed, false);
+
+  assert.match(patched.menuSource, /chatgpt-context:attach-current-community-appshot/);
+  assert.match(patched.menuSource, /Attach current ChatGPT Community window/);
+  assert.match(patched.menuSource, /target:null,codexLinuxAppshotTarget:`self`/);
+  assert.match(patched.menuSource, /searchTerms:\[`appshot`,`screenshot`,`ChatGPT Community`,`current window`\]/);
+  assert.match(patched.menuSource, /codexLinuxAppshotTarget==null\?\{\}:\{codexLinuxAppshotTarget\}/);
+  assert.match(patched.handlerSource, /bundleIdentifier:`codex-linux-appshot-self`/);
+  assert.ok(patched.menuSource.includes('(0,o8.E)({disabled:ex||eP,intl:ny,key:"chatgpt-context:attach-appshot",target:ey})'));
+  assert.equal(matchesLinuxAppshotCurrentWindowMenuContract(patched.menuSource, patched.handlerSource), true);
+  assert.doesNotThrow(() => new vm.Script(patched.menuSource));
+  assert.doesNotThrow(() => new vm.Script(patched.handlerSource));
+
+  const descriptor = descriptors.find(
+    (candidate) => candidate.id === "linux-appshots-current-window-menu",
+  );
+  assert.equal(descriptor.phase, "extracted-app:post-webview");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-appshots-rspack-"));
+  try {
+    const assets = path.join(root, "webview", "assets", "async");
+    fs.mkdirSync(assets, { recursive: true });
+    const menuPath = path.join(assets, "207329.test.js");
+    const handlerPath = path.join(assets, "559161.test.js");
+    fs.writeFileSync(menuPath, fixture.menuSource);
+    fs.writeFileSync(handlerPath, fixture.handlerSource);
+    drainStrategies();
+    assert.deepEqual(patchLinuxAppshotCurrentWindowMenuAssets(root), { matched: 1, changed: 2 });
+    assert.deepEqual(drainStrategies(), [{ group: "linux-appshots-current-window-menu", strategy: "upstream" }]);
+    assert.deepEqual(patchLinuxAppshotCurrentWindowMenuAssets(root), { matched: 1, changed: 0 });
+    assert.deepEqual(drainStrategies(), [{ group: "linux-appshots-current-window-menu", strategy: "already-applied" }]);
+    fs.writeFileSync(menuPath, fixture.menuSource);
+    fs.writeFileSync(handlerPath, fixture.handlerSource);
+    fs.writeFileSync(path.join(assets, "207330.test.js"), fixture.menuSource);
+    assert.deepEqual(patchLinuxAppshotCurrentWindowMenuAssets(root), {
+      matched: 0, changed: 0, reason: "AppShots menu or handler asset not unique",
+    });
+    assert.deepEqual(drainStrategies(), [{ group: "linux-appshots-current-window-menu", strategy: "none" }]);
+    assert.equal(fs.readFileSync(menuPath, "utf8"), fixture.menuSource);
+    assert.equal(fs.readFileSync(handlerPath, "utf8"), fixture.handlerSource);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("current AppShots shared helper preserves ordinary capture and routes self capture", { timeout: 3000 }, async () => {
+  const fixture = appshotComposerMenuBundleFixture();
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, fixture.handlerSource);
+  const context = vm.createContext({});
+  const items = vm.runInNewContext(`${patched.menuSource};menu()`, context);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].disabled, false);
+  assert.equal(items[1].disabled, false);
+  assert.equal(items[1].label, "Attach current ChatGPT Community window");
+  assert.deepEqual(items[1].iconElement, items[0].iconElement);
+  items[0].action(); items[1].action();
+  assert.deepEqual(JSON.parse(JSON.stringify(context.messages)), [
+    { type: "appshot-shortcut" }, { type: "appshot-shortcut", codexLinuxAppshotTarget: "self" },
+  ]);
+
+  const messages = [];
+  let fetches = 0;
+  let target, resolveOrdinary;
+  const ordinaryCaptured = new Promise(resolve => { resolveOrdinary = resolve; });
+  const handlerContext = {
+    logger: { info(message) { messages.push(message); }, error(error) { throw error; } },
+    performance: { now: () => 10 },
+    refetch: async () => { fetches++; return { data: { bundleIdentifier: "ordinary-app" } }; },
+  };
+  Object.defineProperty(handlerContext, "target", {
+    get() { return target; },
+    set(value) { target = value; if (value?.bundleIdentifier === "ordinary-app") resolveOrdinary(); },
+  });
+  vm.runInNewContext(`${patched.handlerSource};createHandler(refetch)`, handlerContext);
+  handlerContext.onAppshot({ codexLinuxAppshotTarget: "self" });
+  assert.equal(handlerContext.target.bundleIdentifier, "codex-linux-appshot-self");
+  assert.equal(fetches, 0);
+  handlerContext.onAppshot({ type: "appshot-shortcut" });
+  await ordinaryCaptured;
+  assert.equal(handlerContext.target.bundleIdentifier, "ordinary-app");
+  assert.equal(fetches, 1);
+  assert.deepEqual(messages, ["Appshot shortcut received", "Appshot shortcut received"]);
+});
+
+test("AppShots preserves optional capture callbacks in the current shared helper", () => {
+  const fixture = appshotComposerMenuBundleFixture();
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, fixture.handlerSource);
+  assert.equal(patched?.changed, true);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.handlerSource).changed, false);
+  const custom = () => "custom";
+  const context = { custom, intl: { formatMessage: () => "capture" } };
+  vm.createContext(context);
+  const item = vm.runInContext(
+    `${patched.menuSource};s({disabled:false,intl,key:"capture",target:{name:"App"},onCapture:custom})`,
+    context,
+  );
+  assert.equal(item.action, custom);
+  assert.equal(context.messages.length, 0);
+});
+
+test("current AppShots menu rejects missing, duplicate, partial and mismatched owners", () => {
+  const fixture = appshotComposerMenuBundleFixture();
+  const changes = [
+    [fixture.menuSource + fixture.menuSource, fixture.handlerSource],
+    [fixture.menuSource.replace("chatgpt-context:attach-appshot", "chatgpt-context:attach-other"), fixture.handlerSource],
+    [fixture.menuSource, fixture.handlerSource + fixture.handlerSource],
+    [fixture.menuSource, fixture.handlerSource.replace(
+      "let{data:t}=await refetch()",
+      "let{data:t}=await refetch();let{data:t}=await refetch()",
+    )],
+    [fixture.menuSource, fixture.handlerSource.replace('input,()=>{effect()}', 'input,()=>{other()}')],
+    [fixture.menuSource, fixture.handlerSource + '(0,s.Hl)("appshot-shortcut",input,()=>{effect()})'],
+    [fixture.menuSource.replace('type:"appshot-shortcut"', 'type:"other-shortcut"'), fixture.handlerSource],
+    [fixture.menuSource + "/*codexLinuxAppshotCurrentWindowMenuV1*/", fixture.handlerSource],
+  ];
+  for (const [menu, handler] of changes) {
+    assert.notDeepEqual([menu, handler], [fixture.menuSource, fixture.handlerSource]);
+    assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(menu, handler), null);
+  }
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, fixture.handlerSource);
+  const missingForward = patched.handlerSource.replace(
+    'codexLinuxAppshotEvent=>{effect(codexLinuxAppshotEvent)}', '()=>{effect()}');
+  assert.notEqual(missingForward, patched.handlerSource);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, missingForward), null);
+});
+
+test("the signed AppShots menu routes the current-window event", {
+  skip: !process.env.CODEX_DESKTOP_TEST_APPSHOT_ASAR || !process.env.CODEX_DESKTOP_TEST_ASAR_MODULE,
+}, async () => {
+  const asar = await import(pathToFileURL(process.env.CODEX_DESKTOP_TEST_ASAR_MODULE).href);
+  const archive = process.env.CODEX_DESKTOP_TEST_APPSHOT_ASAR;
+  const menus = [], handlers = [];
+  for (const file of asar.listPackage(archive).filter(name => name.startsWith("/webview/assets/") && name.endsWith(".js"))) {
+    const source = asar.extractFile(archive, file.slice(1)).toString();
+    if (source.includes("chatgpt-context:attach-appshot")) menus.push(source);
+    if (source.includes("Appshot shortcut received")) handlers.push(source);
+  }
+  assert.equal(menus.length, 1);
+  assert.equal(handlers.length, 1);
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(menus[0], handlers[0]);
+  assert.equal(patched?.changed, true);
+  assert.equal(matchesLinuxAppshotCurrentWindowMenuContract(patched.menuSource, patched.handlerSource), true);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.handlerSource).changed, false);
+  assert.deepEqual(patched.handlerSource.match(/Appshot shortcut [a-z ]+/g),
+    handlers[0].match(/Appshot shortcut [a-z ]+/g));
+  for (const source of [patched.menuSource, patched.handlerSource]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "--check"], { input: source, maxBuffer: 1024 * 1024 });
+    assert.equal(result.status, 0, "patched packed asset must parse as an ES module");
+  }
+});
+
+test("Codex composer AppShot action captures the ChatGPT Community window", async () => {
+  const fixture = appshotCodexComposerBundleFixture();
+  const before = runCodexComposerMenu(fixture, { data: undefined, isFetching: false, appshotEnabled: true });
+  const beforeEntry = before.find((entry) => entry.id === "capture-appshot");
+  assert.ok(beforeEntry, "the Codex composer owns its own AppShot menu entry");
+  assert.equal(beforeEntry.disabled, true, "upstream leaves the Codex composer AppShot action disabled");
+  assert.equal(beforeEntry.label, "Attach appshot");
+
+  const patched = applyCodexComposerPatchTwice(fixture);
+  assert.match(patched, /codexLinuxAppshotCodexComposerTarget/);
+  assert.equal(patched.split("codexLinuxAppshotCodexComposerTarget").length - 1, 1);
+  assert.match(patched, /bundleIdentifier:`codex-linux-appshot-self`/);
+  assert.equal(matchesLinuxAppshotCodexComposerContract(patched), true);
+
+  const context = vm.createContext({});
+  const after = vm.runInNewContext(
+    `${patched};buildCodexComposerMenu({data:undefined,isFetching:false,appshotEnabled:true})`,
+    context,
+  );
+  const afterEntry = after.find((entry) => entry.id === "capture-appshot");
+  assert.ok(afterEntry, "the upstream menu entry keeps its own key");
+  assert.equal(afterEntry.disabled, false, "the Codex composer AppShot action must be usable");
+  assert.equal(afterEntry.label, "Attach ChatGPT Community");
+  await afterEntry.run();
+  assert.equal(context.__capturedTarget.bundleIdentifier, "codex-linux-appshot-self");
+});
+
+test("Codex composer AppShot patch keeps the upstream external-window and fetching behaviour", async () => {
+  const patched = applyCodexComposerPatchTwice(appshotCodexComposerBundleFixture());
+  const context = vm.createContext({});
+  const external = vm.runInNewContext(
+    `${patched};buildCodexComposerMenu({data:{name:"Terminal",iconSmallDataURL:null},isFetching:false,appshotEnabled:true})`,
+    context,
+  ).find((entry) => entry.id === "capture-appshot");
+  assert.ok(external);
+  assert.equal(external.disabled, false);
+  assert.equal(external.label, "Attach Terminal", "a resolved upstream target still wins");
+  await external.run();
+  assert.equal(context.__capturedTarget.name, "Terminal");
+
+  const fetching = runCodexComposerMenu(patched, { data: undefined, isFetching: true, appshotEnabled: true })
+    .find((entry) => entry.id === "capture-appshot");
+  assert.ok(fetching);
+  assert.equal(fetching.disabled, true, "upstream keeps the action disabled while the target is loading");
+
+  const disabled = runCodexComposerMenu(patched, { data: undefined, isFetching: false, appshotEnabled: false })
+    .find((entry) => entry.id === "capture-appshot");
+  assert.equal(disabled, undefined, "the AppShot entry stays absent when the feature is unavailable");
+});
+
+test("Codex composer AppShot patch fails closed for drifted contracts", () => {
+  const fixture = appshotCodexComposerBundleFixture();
+  const changes = [
+    fixture + fixture,
+    fixture.replace("target:L?null:E??null,capture:", "target:L?null:E??null,other:"),
+    fixture.replace('id:"capture-appshot"', 'id:"capture-appshot-v2"'),
+    fixture.replace("await n(o)", "await n(o,o)"),
+    fixture.replace("label:null==o?e.labels.attachAppshot:", "label:o===null?e.labels.attachAppshot:"),
+    fixture + "/*codexLinuxAppshotCodexComposerTarget*/",
+    fixture.replace("target:L?null:E??null,capture:", "target:L?null:E??null,codexLinuxAppshotCodexComposerTarget,capture:"),
+  ];
+  for (const source of changes) {
+    assert.notEqual(source, fixture);
+    assert.equal(applyLinuxAppshotCodexComposerPatch(source), null);
+  }
+});
+
+test("Codex composer AppShot asset patch selects exactly one composer owner", () => {
+  const fixture = appshotCodexComposerBundleFixture();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "appshots-codex-composer-"));
+  try {
+    const assets = path.join(workspace, "webview", "assets", "async");
+    fs.mkdirSync(assets, { recursive: true });
+    const ownerPath = path.join(assets, "589850.test.js");
+    fs.writeFileSync(ownerPath, fixture);
+    fs.writeFileSync(path.join(assets, "other.test.js"), "globalThis.other=1;");
+    const result = patchLinuxAppshotCodexComposerAssets(workspace);
+    assert.deepEqual(result, { matched: 1, changed: 1 });
+    const patched = fs.readFileSync(ownerPath, "utf8");
+    assert.match(patched, /codexLinuxAppshotCodexComposerTarget/);
+    assert.equal(patchLinuxAppshotCodexComposerAssets(workspace).changed, 0);
+
+    fs.writeFileSync(path.join(assets, "589851.test.js"), fixture);
+    const duplicate = patchLinuxAppshotCodexComposerAssets(workspace);
+    assert.equal(duplicate.matched, 0);
+    assert.match(duplicate.reason, /not unique/);
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
 });
 
 test("appshots availability descriptor matches the current bundle", () => {
@@ -575,6 +916,8 @@ test("enables AppShots availability atom on Linux", () => {
     patched,
     /"linux"===e\/\*codexLinuxAppshotsPlatformAvailable\*\/\|\|"macOS"===e\|\|"windows"===e\}/,
   );
+  assert.match(patched, /"windows"===e/);
+  assert.equal(patched.split("codexLinuxAppshotsRolloutAvailable").length - 1, 2);
   assert.equal(matchesLinuxAppshotAvailabilityContract(patched), true);
   assert.doesNotThrow(() => new Function(patched));
   const legacy = "requirements?.allowAppshots!==!1}function J(e){return e===`macOS`||e===`windows`}";
@@ -600,6 +943,71 @@ test(
     const patched = applyLinuxAppshotAvailabilityPatch(source);
     assert.notEqual(patched, source);
     assert.equal(patched.split("codexLinuxAppshotsPlatformAvailable").length - 1, 1);
+});
+
+test("Linux AppShots gates preserve managed policy and all non-Linux rollout requirements", async () => {
+  const original = appshotAvailabilityAtomBundleFixture();
+  const patched = applyLinuxAppshotAvailabilityPatch(original);
+  async function availability(source, { operatingSystem, rollout, windowsRollout, supported, allowed }) {
+    const platform = "platform", flags = "flags", support = "support", hostRequirements = "hostRequirements";
+    function flag(_scope, id) { return id === "1304276663" ? rollout : windowsRollout; }
+    function get(key, argument) {
+      if (typeof key === "function") return key(argument, { get });
+      if (key === platform) return operatingSystem;
+      if (key === flags) return flag(null, argument);
+      if (key === support) return { data: { supported } };
+      if (key === hostRequirements) return { data: { requirements: { allowAppshots: allowed } } };
+      throw new Error("unexpected availability key");
+    }
+    const scope = { get, query: { getOrFetch: async () => ({ supported }) } };
+    const context = { platform, flags, support, hostRequirements, flag, hostKey: "host",
+      atom: (_key, fn) => fn, Adn: value => value, Mdn: async () => ({ requirements: { allowAppshots: allowed } }) };
+    vm.runInNewContext(source, context);
+    return {
+      async: await context.availabilityAsync({ scope, hostId: "local", queryClient: {
+        ensureQueryData: ({ queryFn }) => queryFn(),
+      } }),
+      atom: context.availabilityAtom("local", { get }),
+    };
+  }
+  for (const operatingSystem of ["linux", "macOS", "windows", "other"]) {
+    for (const rollout of [false, true]) for (const windowsRollout of [false, true]) {
+      for (const supported of [false, true]) for (const allowed of [false, true]) {
+        const inputs = { operatingSystem, rollout, windowsRollout, supported, allowed };
+        const before = await availability(original, inputs);
+        const after = await availability(patched, inputs);
+        const expected = allowed && (operatingSystem === "linux" || rollout &&
+          (operatingSystem === "macOS" || operatingSystem === "windows" && windowsRollout && supported));
+        assert.deepEqual(after, { async: expected, atom: expected }, JSON.stringify(inputs));
+        if (operatingSystem !== "linux") assert.deepEqual(after, before, "non-Linux policy is unchanged");
+      }
+    }
+  }
+});
+
+test("AppShots availability patch rejects missing, duplicate and partial owners atomically", () => {
+  const source = appshotAvailabilityAtomBundleFixture();
+  const variants = [
+    source + source,
+    source + source.slice(0, source.indexOf("function J1o")),
+    source + source.slice(source.indexOf("var availableAtom"), source.indexOf(",available=atom")) + ";",
+    source.replace("async function q1o", "function q1o"),
+    source.replace("1304276663", "changed-rollout"),
+    source.replace("{get:t}", "{read:t}"),
+    source.replace('!flag(e,"1304276663")',
+      'r!=="linux"/*codexLinuxAppshotsRolloutAvailable*/&&!flag(e,"1304276663")'),
+    source + "/*codexLinuxAppshotsPlatformAvailable*/",
+  ];
+  for (const variant of variants) {
+    assert.equal(matchesLinuxAppshotAvailabilityContract(variant), false);
+    captureWarnings(() => assert.equal(applyLinuxAppshotAvailabilityPatch(variant), variant));
+  }
+  const platformOnly = source.replace('return"macOS"===e||"windows"===e',
+    'return"linux"===e/*codexLinuxAppshotsPlatformAvailable*/||"macOS"===e||"windows"===e');
+  assert.equal(matchesLinuxAppshotAvailabilityContract(platformOnly), true);
+  const upgraded = applyPatchTwice(applyLinuxAppshotAvailabilityPatch, platformOnly);
+  assert.equal(upgraded.split("codexLinuxAppshotsPlatformAvailable").length - 1, 1);
+  assert.equal(upgraded.split("codexLinuxAppshotsRolloutAvailable").length - 1, 2);
 });
 
 test("rejects the obsolete raw renderer message sender shape", () => {
@@ -652,6 +1060,9 @@ test("routes AppShots capture through the self-contained Linux feature", () => {
     /codexLinuxAppshotBackendJson\(e\.startsWith\(`-`\)\?\[`state`,`--`,e\]:\[`state`,e\],10000\)/,
   );
   assert.match(patched, /function codexLinuxAppshotPreviousExternalWindow/);
+  assert.match(patched, /function codexLinuxAppshotExactOwnWindow/);
+  assert.match(patched, /function codexLinuxAppshotSelfWindow/);
+  assert.match(patched, /n===`codex-linux-appshot-self`/);
   assert.match(patched, /function codexLinuxAppshotHyprlandPickerData/);
   assert.match(patched, /`hyprland-preview-share-picker`,`hyprland-share-picker`/);
   assert.match(patched, /function codexLinuxAppshotHyprlandPickerConfig/);
@@ -664,6 +1075,8 @@ test("routes AppShots capture through the self-contained Linux feature", () => {
   assert.match(patched, /\[`dispatch`,`hl\.dsp\.focus/);
   assert.match(patched, /\[`dispatch`,`focuswindow`,t\]/);
   assert.match(patched, /function codexLinuxAppshotPrepareWindowForCapture/);
+  assert.match(patched, /function codexLinuxAppshotNativeGnomeCapture/);
+  assert.match(patched, /appshot-capture/);
   assert.match(patched, /let codexLinuxAppshotCaptureQueue=Promise\.resolve\(\)/);
   assert.match(patched, /codexLinuxAppshotVerifyCapturedWindow/);
   assert.match(patched, /codexLinuxAppshotRestoreWindow/);
@@ -705,7 +1118,74 @@ test("routes AppShots capture through the self-contained Linux feature", () => {
   assert.match(patched, /type:`completed`,transitionSnapshotDataURL:u\.dataURL/);
 });
 
-test("AppShots maps an explicit Hyprland picker selection and keeps X11 stacking fallback", () => {
+test("AppShots presents desktop application ids as human-readable names", () => {
+  const patched = applyLinuxAppshotMainProcessPatch(appshotMainProcessBundleFixture());
+  const helperStart = patched.lastIndexOf(";function codexLinuxAppshotRequire");
+  const context = vm.createContext({
+    process: { env: {}, platform: "linux", resourcesPath: "" },
+    require() {
+      throw new Error("No module access expected");
+    },
+  });
+  vm.runInContext(patched.slice(helperStart), context, { timeout: 1_000 });
+
+  assert.deepEqual(
+    structuredClone(context.codexLinuxAppshotWindowForRenderer({
+      app_id: "org.gnome.Terminal.desktop",
+      pid: 123,
+      title: "shell",
+      wm_class: "gnome-terminal-server",
+    })),
+    {
+      appIconDataUrl: null,
+      appName: "Terminal",
+      bundleIdentifier: "org.gnome.Terminal.desktop",
+      iconSmallDataURL: null,
+      name: "Terminal",
+      windowTitle: "shell",
+    },
+  );
+  assert.equal(
+    context.codexLinuxAppshotWindowForRenderer({
+      app_id: "sublime_text.desktop",
+    }).name,
+    "Sublime Text",
+  );
+});
+
+test("AppShots uses launcher identity for picker and return windows without compositor PIDs", () => {
+  const patched = applyLinuxAppshotMainProcessPatch(appshotMainProcessBundleFixture());
+  for (const [appId, displayName, otherId] of [
+    ["codex-desktop", "ChatGPT Community", "rosterloom"],
+    ["rosterloom", "Rosterloom", "codex-desktop"],
+  ]) {
+    const context = vm.createContext({
+      process: { pid: process.pid, env: { CODEX_LINUX_APP_ID: appId, CODEX_LINUX_APP_DISPLAY_NAME: displayName } },
+    });
+    vm.runInContext(patched.slice(patched.lastIndexOf(";function codexLinuxAppshotRequire")), context);
+    const win = { window_id: 1, focused: true, bounds: { x: 0, y: 0, width: 800, height: 600 } };
+    for (const own of [{ ...win, app_id: appId + ".desktop" }, { ...win, wm_class: displayName.toUpperCase() }]) {
+      assert.equal(context.codexLinuxAppshotValidReturnWindow(own), true);
+      assert.equal(context.codexLinuxAppshotHyprlandPickerData([own]).windowsById.size, 0);
+      assert.equal(context.codexLinuxAppshotExactOwnWindow(own), false);
+      for (const pid of [process.pid, String(process.pid + 1), 0]) {
+        const candidate = { ...own, pid };
+        const expectedOwn = pid === process.pid || pid === 0;
+        assert.equal(context.codexLinuxAppshotValidReturnWindow(candidate), expectedOwn);
+        assert.equal(context.codexLinuxAppshotHyprlandPickerData([candidate]).windowsById.size, expectedOwn ? 0 : 1);
+        assert.equal(context.codexLinuxAppshotExactOwnWindow(candidate), pid === process.pid);
+      }
+    }
+    for (const external of [otherId, appId + "-helper", appId + "Xdesktop"]) {
+      const candidate = { ...win, app_id: external };
+      assert.equal(context.codexLinuxAppshotValidReturnWindow(candidate), false);
+      assert.equal(context.codexLinuxAppshotHyprlandPickerData([candidate]).windowsById.size, 1);
+    }
+    assert.equal(context.codexLinuxAppshotExactOwnWindow({ ...win, pid: process.pid }), true);
+  }
+});
+
+test("AppShots maps explicit picker and compositor stacking selections", async () => {
   const patched = applyLinuxAppshotMainProcessPatch(appshotMainProcessBundleFixture());
   const helperStart = patched.lastIndexOf(";function codexLinuxAppshotRequire");
   const context = vm.createContext({
@@ -736,6 +1216,27 @@ test("AppShots maps an explicit Hyprland picker selection and keeps X11 stacking
     },
   ];
   vm.runInContext(patched.slice(helperStart), context, { timeout: 1_000 });
+
+  const exactSelf = {
+    ...windows[0],
+    bounds: { height: 800, width: 1200, x: 0, y: 0 },
+    hidden: false,
+    mapped: true,
+  };
+  const selfCapture = context.codexLinuxAppshotSelfWindow({
+    backend: "gnome-shell-extension",
+    windows: [exactSelf, windows[1]],
+  });
+  assert.equal(selfCapture.selfCapture, true);
+  assert.equal(selfCapture.focusedWindow.window_id, exactSelf.window_id);
+  assert.equal(selfCapture.returnWindow.window_id, exactSelf.window_id);
+  assert.throws(
+    () => context.codexLinuxAppshotSelfWindow({
+      backend: "gnome-shell-extension",
+      windows: [{ ...exactSelf, pid: 999 }],
+    }),
+    /exact focused capture target/,
+  );
 
   const portalWindow = {
     app_id: "Xdg-desktop-portal-gtk",
@@ -813,10 +1314,79 @@ test("AppShots maps an explicit Hyprland picker selection and keeps X11 stacking
     ),
     null,
   );
+  assert.equal(
+    (await context.codexLinuxAppshotResolvedWindow({
+      backend: "gnome-shell-extension",
+      windows: [
+        { ...windows[1], app_id: "terminal", pid: 303, window_id: 0x300 },
+        windows[1],
+        windows[0],
+      ],
+    })).focusedWindow?.app_id,
+    "chromium",
+  );
   context.process.env = { DISPLAY: ":0", XDG_SESSION_TYPE: "x11" };
   assert.equal(context.codexLinuxAppshotX11Session(), true);
   context.process.env = { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-1" };
   assert.equal(context.codexLinuxAppshotX11Session(), false);
+});
+
+test("AppShots never treats external window titles as app or portal identity", async () => {
+  const patched = applyLinuxAppshotMainProcessPatch(appshotMainProcessBundleFixture());
+  const helperStart = patched.lastIndexOf(";function codexLinuxAppshotRequire");
+  const context = vm.createContext({
+    process: { env: {}, pid: 101, platform: "linux", resourcesPath: "" },
+    require() { throw new Error("No module access expected"); },
+  });
+  vm.runInContext(patched.slice(helperStart), context, { timeout: 1_000 });
+
+  const community = {
+    app_id: "codex-desktop",
+    bounds: { height: 800, width: 1200, x: 0, y: 0 },
+    focused: true, hidden: false, mapped: true, pid: 101,
+    title: "ChatGPT", window_id: 0x100, wm_class: "codex-desktop",
+  };
+  const terminal = {
+    ...community, app_id: "org.gnome.Terminal.desktop", focused: false,
+    pid: 202, title: "ubuntu@host: ~/work/codex-desktop-linux",
+    window_id: 0x200, wm_class: "gnome-terminal-server",
+  };
+  const externalWindows = [
+    terminal,
+    { ...terminal, app_id: "chromium", wm_class: "chromium", title: "ChatGPT Community" },
+    { ...terminal, app_id: "chatgpt", wm_class: "chatgpt", title: "codex-desktop discussion" },
+    { ...terminal, title: "Inspect xdg-desktop-portal logs" },
+  ];
+  for (const external of externalWindows) {
+    assert.equal(context.codexLinuxAppshotOwnWindow(external), false);
+    assert.equal(context.codexLinuxAppshotOwnOrPortalWindow(external), false);
+    assert.equal(context.codexLinuxAppshotValidReturnWindow(external), false);
+    assert.equal(context.codexLinuxAppshotExactOwnWindow({ ...external, focused: true }), false);
+    assert.equal(context.codexLinuxAppshotPreviousExternalWindow(
+      [external, community], [{ window_id: external.window_id }],
+    ), external);
+    assert.equal(context.codexLinuxAppshotHyprlandPickerData([community, external])
+      .windowsById.get("1"), external);
+  }
+  assert.equal((await context.codexLinuxAppshotResolvedWindow({
+    backend: "gnome-shell-extension", windows: [terminal, community],
+  })).focusedWindow, terminal);
+  context.codexLinuxAppshotBackendJson = async () => ({
+    backend: "gnome-shell-extension",
+    windows: [{ ...terminal, focused: true }, { ...community, focused: false }],
+  });
+  const selected = await context.codexLinuxAppshotFocusedWindow();
+  assert.equal(selected.focusedWindow.window_id, terminal.window_id);
+  assert.equal(selected.returnWindow.window_id, community.window_id);
+
+  assert.equal(context.codexLinuxAppshotOwnWindow(community), true);
+  assert.equal(context.codexLinuxAppshotExactOwnWindow(community), true);
+  assert.equal(context.codexLinuxAppshotValidReturnWindow(community), true);
+  assert.equal(context.codexLinuxAppshotOwnWindow({ ...community, pid: undefined }), true);
+  assert.equal(context.codexLinuxAppshotOwnWindow({ ...community, app_id: "", wm_class: "" }), true);
+  assert.equal(context.codexLinuxAppshotOwnOrPortalWindow({
+    ...terminal, app_id: "Xdg-desktop-portal-gtk", title: "Select a window",
+  }), true);
 });
 
 test("AppShots keeps custom pickers argument-free and forces native Wayland backends", async () => {
@@ -1270,7 +1840,7 @@ for (const backend of ["x11", "i3"]) {
   test(`AppShots activates the covered ${backend} target and restores Desktop before delivery`, async () => {
     const fixture = x11AppshotCaptureFixture({ backend });
     await fixture.capture();
-    assert.equal(fixture.updates.find((update) => update.type === "metadata").app.name, "chromium");
+    assert.equal(fixture.updates.find((update) => update.type === "metadata").app.name, "Chromium");
     assert.equal(fixture.updates.find((update) => update.type === "screenshot").screenshotDataURL,
       "data:image/png;base64,CHROMIUM");
     assert.deepEqual(fixture.activations, [0x200, 0x100]);
@@ -1406,6 +1976,162 @@ test("AppShots rejects an unfocused X11 fallback from an unsupported compositor 
   assert.deepEqual(fixture.updates, []);
   assert.deepEqual(fixture.activations, []);
   assert.equal(fixture.screenshots(), 0);
+});
+
+test("AppShots binds previous windows and AX subtrees without falling back to same-process siblings", () => {
+  const patched = applyLinuxAppshotMainProcessPatch(appshotMainProcessBundleFixture());
+  const context = vm.createContext({
+    process: { env: {}, pid: 101, platform: "linux", resourcesPath: "" },
+    require() { throw new Error("No module access expected"); },
+  });
+  vm.runInContext(patched.slice(patched.lastIndexOf(";function codexLinuxAppshotRequire")), context);
+  const selected = { app_id: "chromium", wm_class: "chromium", pid: 202, title: "Selected", window_id: 512 };
+  const sibling = { ...selected, title: "Sibling", window_id: 513 };
+  const windows = [sibling, selected];
+  assert.equal(context.codexLinuxAppshotPreviousExternalWindow(windows,
+    [{ wm_class: selected.wm_class, pid: selected.pid, address: "0x200" }]), selected);
+  assert.equal(context.codexLinuxAppshotPreviousExternalWindow([sibling], [selected]), null);
+  assert.equal(context.codexLinuxAppshotPreviousExternalWindow(windows,
+    [{ wm_class: selected.wm_class, pid: selected.pid }]), null);
+
+  const nodes = [
+    { index: 0, depth: 0, role: "application" },
+    { index: 1, parent_index: 0, depth: 1, role: "frame", name: selected.title },
+    { index: 2, parent_index: 1, depth: 2, role: "panel" },
+    { index: 3, parent_index: 2, depth: 3, role: "label", name: "Selected content" },
+    { index: 4, parent_index: 0, depth: 1, role: "frame", name: sibling.title },
+    { index: 5, parent_index: 4, depth: 2, role: "label", name: "Sibling content" },
+  ];
+  const scoped = context.codexLinuxAppshotWindowScopedNodes(selected, nodes);
+  assert.equal(scoped.error, null);
+  const unnamedSibling = nodes.map(node => node.index === 4 ? { ...node, name: "" } : node);
+  const unnamedScoped = context.codexLinuxAppshotWindowScopedNodes(selected, unnamedSibling);
+  assert.equal(unnamedScoped.error, null);
+  assert.ok(unnamedScoped.nodes.every(node => node.index < 4), "an unnamed sibling must still be excluded");
+  for (const role of ["dialog", "frame", "window", "file chooser"]) {
+    const mixed = nodes.map(node => node.index === 1 ? { ...node, role } : node);
+    const exact = context.codexLinuxAppshotWindowScopedNodes(selected, mixed);
+    assert.equal(exact.error, null);
+    assert.ok(exact.nodes.every(node => node.index < 4), role + " capture leaked a sibling");
+    assert.deepEqual(Array.from(exact.nodes, node => node.index), [1, 2, 3]);
+    const ambiguous = mixed.map(node => node.index === 4 ? { ...node, name: selected.title } : node);
+    assert.equal(context.codexLinuxAppshotAccessibilityText(selected, ambiguous), null,
+      "duplicate titles across supported window roles must suppress AX text");
+  }
+  assert.equal(context.codexLinuxAppshotAccessibilityText({ ...selected, title: "Missing" },
+    nodes.slice(0, 4)), null, "a single unmatched window cannot supply AX text");
+});
+
+test("AppShots uses one protected native GNOME focus-capture-restore transaction", async () => {
+  const patched = applyLinuxAppshotMainProcessPatch(appshotMainProcessBundleFixture());
+  const helperStart = patched.lastIndexOf(";function codexLinuxAppshotRequire");
+  const ownWindow = {
+    app_id: "codex-desktop",
+    bounds: { height: 800, width: 1200, x: 0, y: 0 },
+    focused: true,
+    pid: 101,
+    window_id: 0x100,
+    wm_class: "codex-desktop",
+  };
+  const selected = {
+    app_id: "chromium",
+    bounds: { height: 700, width: 1100, x: 50, y: 50 },
+    focused: false,
+    pid: 202,
+    title: "Example - Chromium",
+    window_id: 0x200,
+    wm_class: "chromium",
+  };
+  const updates = [];
+  const commands = [];
+  let nativeResult = {
+    backend: "gnome-shell-extension",
+    focus_restored: true,
+    screenshot: {
+      data_url: "data:image/png;base64,GNOME",
+      height: 700,
+      source: "gnome-shell-extension",
+      width: 1100,
+    },
+    window: { ...selected, focused: true, title: "Changed title" },
+  };
+  const context = vm.createContext({
+    Buffer,
+    console: { warn() {} },
+    process: { env: {}, pid: 101, platform: "linux", resourcesPath: "" },
+    require() {
+      throw new Error("No module access expected");
+    },
+    setTimeout,
+  });
+  vm.runInContext(patched.slice(helperStart), context, { timeout: 1_000 });
+  context.codexLinuxAppshotFocusedWindow = async () => ({
+    backend: "gnome-shell-extension",
+    focusedWindow: selected,
+    returnWindow: ownWindow,
+    windows: [selected, ownWindow],
+  });
+  context.codexLinuxAppshotBackendJson = async (args, timeout) => {
+    commands.push({ args: Array.from(args), timeout });
+    return nativeResult;
+  };
+  let ambiguousAx = false;
+  context.codexLinuxAppshotAccessibilityNodes = async () => ({ error: null, nodes: [
+    { index: 0, depth: 0, role: "application" },
+    { index: 1, parent_index: 0, depth: 1, role: "frame", name: selected.title },
+    { index: 2, parent_index: 1, depth: 2, role: "label", name: "Selected content" },
+    { index: 3, parent_index: 0, depth: 1, role: "frame", name: ambiguousAx ? selected.title : "Changed title" },
+    { index: 4, parent_index: 3, depth: 2, role: "label", name: "Sibling content" },
+  ] });
+  context.codexLinuxAppshotPrepareWindowForCapture = async () => {
+    throw new Error("GNOME must not use the unprotected JavaScript focus path");
+  };
+  context.codexLinuxAppshotScreenshot = async () => {
+    throw new Error("GNOME must not use the JavaScript screenshot path");
+  };
+  context.codexLinuxAppshotRestoreWindow = async () => {
+    throw new Error("GNOME restoration belongs to the native transaction");
+  };
+  context.codexLinuxAppshotSend = (_manager, _origin, _requestId, update) => {
+    updates.push(update);
+  };
+
+  await context.codexLinuxAppshotCapture({
+    bundleIdentifier: "chromium",
+    origin: "view",
+    requestId: "success",
+    windowManager: {},
+  });
+  assert.deepEqual(commands, [{ args: ["appshot-capture", "512", "256"], timeout: 130000 }]);
+  assert.deepEqual(updates.map((update) => update.type), [
+    "metadata", "axText", "screenshot", "completed",
+  ]);
+  assert.equal(updates.find(update => update.type === "metadata").app.windowTitle, "Changed title");
+  const ax = updates.find(update => update.type === "axText").text;
+  assert.ok(ax.includes("Selected content"), "AX must use the window identity observed with its snapshot");
+  assert.ok(!ax.includes("Sibling content"), "a newer capture title must not select an older sibling frame");
+  assert.equal(updates.find((update) => update.type === "screenshot").screenshotDataURL,
+    "data:image/png;base64,GNOME");
+
+  updates.length = 0;
+  ambiguousAx = true;
+  await context.codexLinuxAppshotCapture({ bundleIdentifier: "chromium", origin: "view",
+    requestId: "duplicate-title", windowManager: {} });
+  assert.deepEqual(updates.map(update => update.type), ["metadata", "screenshot", "completed"]);
+
+  commands.length = 0;
+  updates.length = 0;
+  nativeResult = { ...nativeResult, focus_restored: false };
+  await assert.rejects(
+    context.codexLinuxAppshotCapture({
+      bundleIdentifier: "chromium",
+      origin: "view",
+      requestId: "invalid-restoration",
+      windowManager: {},
+    }),
+    /did not verify capture and focus restoration/,
+  );
+  assert.deepEqual(updates, []);
 });
 
 test("AppShots verifies an already focused X11 target without a focus handoff", async () => {
@@ -1853,10 +2579,10 @@ test("current AppShots hotkey owner supports Linux and registers a saved bare-mo
 
   assert.equal(matchesLinuxAppshotHotkeyContract(pristine), true);
   assert.equal(matchesLinuxAppshotHotkeyContract(patched), true);
-  assert.match(patched, /process\.platform===`linux`\|\|process\.platform===`darwin`/);
-  assert.match(patched, /process\.platform!==`darwin`&&process\.platform!==`linux`/);
-  assert.match(patched, /`shift`,`super`,`meta`,`win`/);
-  assert.match(patched, /process\.platform===`linux`\?null:R8/);
+  assert.match(patched, /process\.platform==="linux"\|\|"darwin"===process\.platform/);
+  assert.match(patched, /process\.platform!=="darwin"&&\(process\.platform!=="linux"\|\|codexLinuxAppshotIsWayland\(\)\)/);
+  assert.match(patched, /"super","meta","win"/);
+  assert.match(patched, /process\.platform==="linux"\?null:"DoubleCommand"/);
 
   const context = vm.createContext({
     process: { env: { XDG_SESSION_TYPE: "x11" }, platform: "linux" },
@@ -1871,9 +2597,11 @@ test("current AppShots hotkey owner supports Linux and registers a saved bare-mo
   const savedShortcut = new context.AppshotHotkeys({ getStored: () => "DoubleAlt" });
   assert.equal(savedShortcut.getState().supported, true);
   assert.equal(savedShortcut.getState().isActive, true);
-  assert.equal(context.registered.hotkey, "DoubleAlt");
+  assert.equal(context.registered.hotkey, "DoubleOption");
+  assert.equal(context.registered.trigger, "immediatePress");
   assert.equal(context.hotkeyEligible("DoubleAlt"), true);
-  assert.deepEqual(Array.from(context.modifiers).slice(-4), ["shift", "super", "meta", "win"]);
+  assert.deepEqual(new Set(context.modifiers), new Set(["cmdorctrl", "command", "cmd", "control", "ctrl",
+    "alt", "option", "super", "meta", "win", "shift"]));
 });
 
 test("AppShots hotkey Linux eligibility remains disabled for Wayland bare modifiers", () => {
@@ -1889,13 +2617,10 @@ test("AppShots hotkey Linux eligibility remains disabled for Wayland bare modifi
 test("AppShots hotkey patch fails closed for missing, partial, duplicate, and ambiguous owners", () => {
   const pristine = currentAppshotHotkeyMainBundleFixture();
   const patched = applyLinuxAppshotHotkeyPatch(pristine);
-  const partial = patched.replace(
-    "process.platform===`linux`||process.platform===`darwin`",
-    "process.platform===`darwin`",
-  );
+  const partial = patched.replace('process.platform==="linux"||', "");
   const missing = "globalThis.appshotHotkeyState=`appshot-hotkey-state`";
-  const retired = pristine.replace("let r=zk(e)??Qk(e)", "let r=zk(e)");
-  const mixedContracts = `${pristine}function retired(e,t,n=\`press\`){if(process.platform!==\`darwin\`)return null;let r=zk(e);}`;
+  const retired = pristine.replace("let m=oe(e)??a7(e)", "let m=oe(e)");
+  const mixedContracts = `${pristine}function duplicate(e,t=process.platform){return"darwin"===t&&null!=oe(e)}`;
   for (const source of [
     missing,
     retired,
@@ -1935,3 +2660,64 @@ test(
     assert.equal(changed.length, 1, changed.join(", "));
   },
 );
+
+test("AppShots refuses global electron fallback, desktop-origin crop fallback, and leaks of context markers", async () => {
+  const patched = applyLinuxAppshotMainProcessPatch(appshotMainProcessBundleFixture());
+  const helperStart = patched.lastIndexOf(";function codexLinuxAppshotRequire");
+  const context = vm.createContext({
+    Buffer,
+    console: { warn() {} },
+    process: { env: {}, pid: 101, platform: "linux", resourcesPath: "" },
+    require() {
+      throw new Error("No module access expected");
+    },
+    setTimeout,
+  });
+  vm.runInContext(patched.slice(helperStart), context, { timeout: 1_000 });
+
+  const stateCalls = [];
+  context.codexLinuxAppshotBackendJson = async (args) => {
+    stateCalls.push(Array.from(args));
+    return [];
+  };
+  const axResult = await context.codexLinuxAppshotAccessibilityNodes(
+    { app_id: "org.example.App", wm_class: "ExampleApp", title: "Window" },
+    "org.example.App",
+  );
+  assert.deepEqual(Array.from(axResult.nodes), []);
+  assert.equal(stateCalls.some((args) => args.includes("electron")), false);
+
+  const line = context.codexLinuxAppshotNodeLine({
+    role: "panel",
+    depth: 1,
+    name: "codex-linux-desktop-context:v1:eyJzZWNyZXQiOiJ0b2tlbiJ9 extra",
+  });
+  assert.equal(line.includes("eyJzZWNyZXQiOiJ0b2tlbiJ9"), false);
+  assert.match(line, /codex-linux-desktop-context:v1:<redacted>/);
+
+  const rects = context.codexLinuxAppshotCropRects(
+    { bounds: { x: 400, y: 300, width: 200, height: 150 } },
+    [{ bounds: { x: 100, y: 50, width: 1000, height: 800 } }],
+  );
+  assert.deepEqual(
+    Array.from(rects, ({ x, y, width, height }) => ({ x, y, width, height })),
+    [
+      { x: 400, y: 300, width: 200, height: 150 },
+      { x: 300, y: 250, width: 200, height: 150 },
+    ],
+  );
+  assert.equal(rects.some((rect) => rect.x === 0 && rect.y === 0), false);
+});
+
+test("Neon AppShots three-term shortcut registration patches and repeats", () => {
+  const source = currentAppshotHotkeyMainBundleFixture().replace(
+    "??a7(e);", '??a7(e)??fallbackShortcut(e);',
+  );
+  assert.notEqual(source, currentAppshotHotkeyMainBundleFixture());
+  const patched = applyLinuxAppshotHotkeyPatch(source);
+  assert.notEqual(patched, source);
+  assert.match(patched, /\?\?a7\(e\)\?\?fallbackShortcut\(e\)/);
+  assert.equal(applyLinuxAppshotHotkeyPatch(patched), patched);
+  const drifted = source.replace("fallbackShortcut(e)", "fallbackShortcut(other)");
+  assert.equal(applyLinuxAppshotHotkeyPatch(drifted), drifted);
+});

@@ -1,0 +1,9 @@
+{
+  "id": "vibe-check-status-bar",
+  "title": "Vibe Check Status Bar",
+  "description": "Show intentional assistant commentary that starts with Quick vibe check: as a compact status bar at the conversation seam.",
+  "defaultEnabled": false,
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
+}

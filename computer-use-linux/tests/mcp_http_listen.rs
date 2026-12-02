@@ -482,22 +482,27 @@ fn slow_headers_are_dropped() {
 }
 
 #[test]
-fn http_index_click_without_snapshot_id_is_refused() {
+fn http_element_actions_without_snapshot_id_are_refused_before_input() {
     let hermetic = Hermetic::new();
     let mut child = spawn(&hermetic, Some(TOKEN));
     let port = bound_port(&mut child);
     let session = initialize(port, "cul");
-    let (status, body, _) = post(
-        port,
-        Some(TOKEN),
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"click","arguments":{"element_index":0}}}"#,
-        Some(&session),
-    );
-    assert_eq!(status, 200, "{body}");
-    assert!(
-        body.contains("click was not sent: snapshot_id is required over HTTP for element_index and selector calls, because another client's get_app_state can replace the cached tree. Pass the snapshot_id from your get_app_state result."),
-        "{body}"
-    );
+    for (name, arguments) in [
+        ("click", serde_json::json!({"element_index": 0})),
+        ("scroll", serde_json::json!({"element_index": 0, "direction": "down"})),
+        ("perform_action", serde_json::json!({"element_index": 0})),
+        ("set_value", serde_json::json!({"element_index": 0, "value": "test"})),
+    ] {
+        let request = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).to_string();
+        let (status, body, _) = post(port, Some(TOKEN), &request, Some(&session));
+        assert_eq!(status, 200, "{name}: {body}");
+        let expected = if matches!(name, "perform_action" | "set_value") {
+            "requires the snapshot_id".to_string()
+        } else {
+            format!("{name} was not sent: snapshot_id is required over HTTP")
+        };
+        assert!(body.contains(&expected), "{name}: {body}");
+    }
     let _ = child.kill();
     assert_eq!(hermetic.recorded(), "");
 }
@@ -541,5 +546,45 @@ fn http_screenshot_file_path_is_refused_before_any_capture_or_input() {
     }
     let _ = child.kill();
     assert!(!std::path::Path::new(target).exists());
+    assert_eq!(hermetic.recorded(), "");
+}
+
+#[test]
+fn http_sublime_tools_cannot_read_or_delete_a_host_file() {
+    let hermetic = Hermetic::new();
+    let victim = hermetic.dir.join("victim");
+    std::fs::write(&victim, b"keep this file").unwrap();
+    std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut child = spawn(&hermetic, Some(TOKEN));
+    let port = bound_port(&mut child);
+    let session = initialize(port, "cul");
+    for (id, name) in ["sublime_text_state", "sublime_text_transaction"].iter().enumerate() {
+        let request = serde_json::json!({"jsonrpc":"2.0", "id":id + 2, "method":"tools/call", "params":{
+            "name":name, "arguments":{"file_path":victim, "staged_path":victim}
+        }}).to_string();
+        let (status, body, _) = post(port, Some(TOKEN), &request, Some(&session));
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("Sublime file access is unavailable over HTTP"), "{body}");
+        assert!(body.contains(r#""isError":true"#), "{body}");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep this file");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(hermetic.recorded(), "");
+}
+
+#[test]
+fn incomplete_http_request_body_times_out_before_a_tool_runs() {
+    let hermetic = Hermetic::new();
+    let mut child = spawn(&hermetic, Some(TOKEN));
+    let port = bound_port(&mut child);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(22))).unwrap();
+    write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{{").unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    assert!(response.starts_with("HTTP/1.1 408"), "{response}");
+    let _ = child.kill();
+    let _ = child.wait();
     assert_eq!(hermetic.recorded(), "");
 }

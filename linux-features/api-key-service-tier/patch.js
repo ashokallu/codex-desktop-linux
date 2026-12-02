@@ -1,5 +1,8 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+const { rspackModules } = require("../../scripts/patches/lib/rspack-modules.js");
+
 const JS_IDENT = "[A-Za-z_$][\\w$]*";
 const PATCH_MARKER = "codexLinuxApiKeyFastTier";
 const MODEL_MARKER = "codexLinuxApiKeyServiceTierModel";
@@ -8,18 +11,14 @@ const API_KEY_ACCESS = "{fast:!0,ultrafast:!1}";
 // rspack chunks have no stable filenames, so every owner is found by content.
 // The speed-mode access hook is copied into every chunk that renders a speed
 // control; each copy is patched independently.
-const GATE_NEEDLES = [
-  "serviceTierAccess:",
-  'authMethod==="personalAccessToken"',
-  'authMethod==="amazonBedrock"',
-];
+const GATE_NEEDLES = ["serviceTierAccess:", 'authMethod==="personalAccessToken"', 'authMethod==="amazonBedrock"'];
 const MODEL_NEEDLES = [
   "hasModelSupportingUltraReasoningEffort",
   "apiKeyDaybreakSupported",
   "codex-auto-review",
 ];
 const RESOLVER_NEEDLES = ["serviceTiers?.find(", "supportsIndependentSpeedModes"];
-const FALLBACK_NEEDLES = ["serviceTiers?.find(", "supportsIndependentSpeedModes"];
+const FALLBACK_NEEDLES = ["serviceTiers", "iconKind:"];
 
 const FALLBACK_FAST_TIER_HELPER =
   `function ${PATCH_MARKER}(e){return null==e||e.serviceTiers?.length||` +
@@ -77,27 +76,6 @@ function serviceTierGateState(source) {
 }
 
 function applyApiKeyServiceTierGatePatch(source) {
-  const currentGate = new RegExp(
-    `(?<account>${JS_IDENT})=(?<host>${JS_IDENT})\\?\\.authMethod==="chatgpt"\\|\\|\\k<host>\\?\\.authMethod==="personalAccessToken"\\|\\|\\k<host>\\?\\.authMethod==="amazonBedrock",` +
-      `(?<auth>${JS_IDENT})=\\k<host>\\?\\.authMethod\\?\\?null;[\\s\\S]{0,600}?` +
-      `(?<loading>${JS_IDENT})=!!\\k<host>\\?\\.isLoading\\|\\|\\k<account>&&${JS_IDENT};` +
-      `(?<prefix>${JS_IDENT}\\[3\\]!==${JS_IDENT}\\|\\|${JS_IDENT}\\[4\\]!==\\k<loading>\\|\\|(?<cache>${JS_IDENT})\\[5\\]!==)(?<key>\\k<account>|\\k<auth>)\\?` +
-      `\\((?<result>${JS_IDENT})=\\k<account>&&!\\k<loading>&&null!=${JS_IDENT}\\?(?<resolver>\\(0,${JS_IDENT}\\.${JS_IDENT}\\)|${JS_IDENT})\\(${JS_IDENT}\\):(?<fallback>null|"apikey"===\\k<auth>&&!\\k<loading>\\?${escapeRegExp(API_KEY_ACCESS)}:null),` +
-      `(?<updates>[\\s\\S]{0,180}?\\k<cache>\\[5\\]=)(?<stored>\\k<account>|\\k<auth>),`,
-    "g",
-  );
-  const currentMatches = [...source.matchAll(currentGate)];
-  if (currentMatches.length === 1) {
-    const match = currentMatches[0];
-    if (match.groups.key === match.groups.auth && match.groups.stored === match.groups.auth && match.groups.fallback !== "null") return source;
-    if (match.groups.key === match.groups.account && match.groups.stored === match.groups.account && match.groups.fallback === "null") {
-      let replacement = match[0]
-        .replace(`${match.groups.prefix}${match.groups.account}?`, `${match.groups.prefix}${match.groups.auth}?`)
-        .replace(":null,", `:"apikey"===${match.groups.auth}&&!${match.groups.loading}?${API_KEY_ACCESS}:null,`)
-        .replace(`${match.groups.updates}${match.groups.account},`, `${match.groups.updates}${match.groups.auth},`);
-      return spliceMatch(source, match, replacement);
-    }
-  }
   const state = serviceTierGateState(source);
   if (state.kind === "patched") return source;
   if (state.kind === "current") {
@@ -129,36 +107,43 @@ function applyApiKeyServiceTierGatePatch(source) {
 
 // --- Model catalog marker ----------------------------------------------------
 
-const PATCHED_MODEL_MARKER = new RegExp(`${MODEL_MARKER}:"apikey"===${JS_IDENT}\\}`);
-
-function modelListPattern() {
+function modelListPattern(patched = false) {
+  const marker = patched ? `,${MODEL_MARKER}:"apikey"===\\2` : "";
   return new RegExp(
     `(function(?: ${JS_IDENT})?\\(\\{additionalAvailableModels:${JS_IDENT},apiKeyDaybreakSupported:${JS_IDENT}=!1,` +
       `authMethod:(${JS_IDENT}),availableModels:${JS_IDENT},defaultModel:${JS_IDENT},` +
       `enabledReasoningEfforts:${JS_IDENT},hasConfiguredModelCatalog:${JS_IDENT},` +
       `includeUltraReasoningEffort:${JS_IDENT},isCustomModelProvider:${JS_IDENT}=!1,` +
       `models:${JS_IDENT},useHiddenModels:${JS_IDENT}\\}\\)` +
-      `\\{[\\s\\S]{0,2400}?[,;]${JS_IDENT}=\\{\\.\\.\\.${JS_IDENT},supportedReasoningEfforts:${JS_IDENT})(\\})` +
+      `\\{[\\s\\S]{0,2400}?[,;]${JS_IDENT}=\\{\\.\\.\\.${JS_IDENT},supportedReasoningEfforts:${JS_IDENT}${marker})(\\})` +
       `(?=[\\s\\S]{0,1200}?hasModelSupportingUltraReasoningEffort)`,
     "g",
   );
 }
 
+function modelListState(source) {
+  const current = [...source.matchAll(modelListPattern())];
+  const patched = [...source.matchAll(modelListPattern(true))];
+  const markers = source.split(`${MODEL_MARKER}:`).length - 1;
+  if (current.length === 1 && patched.length === 0 && markers === 0) return { kind: "current", match: current[0] };
+  if (current.length === 0 && patched.length === 1 && markers === 1) return { kind: "patched", match: patched[0] };
+  return { kind: current.length + patched.length + markers === 0 ? "missing" : "invalid" };
+}
+
 function applyApiKeyModelMarkerPatch(source) {
-  if (PATCHED_MODEL_MARKER.test(source)) {
-    return source;
-  }
-  const matches = [...source.matchAll(modelListPattern())];
-  if (matches.length === 1) {
-    const [, prefix, authMethodVar, suffix] = matches[0];
-    return spliceMatch(
+  const state = modelListState(source);
+  if (state.kind === "patched") return source;
+  if (state.kind === "current") {
+    const [, prefix, authMethodVar, suffix] = state.match;
+    const patched = spliceMatch(
       source,
-      matches[0],
+      state.match,
       `${prefix},${MODEL_MARKER}:"apikey"===${authMethodVar}${suffix}`,
     );
+    if (modelListState(patched).kind === "patched") return patched;
   }
   warn(
-    matches.length > 1 ? "Model list mapping is ambiguous" : "Could not find model list mapping",
+    state.kind === "invalid" ? "Model list mapping is ambiguous or partially patched" : "Could not find model list mapping",
     "API key model service tier marker patch",
   );
   return source;
@@ -231,15 +216,16 @@ function applyApiKeyServiceTierResolverPatch(source) {
 
 function fallbackOptionsPattern() {
   return new RegExp(
-    `(?:function (?<wrapper>${JS_IDENT})|${JS_IDENT}:function)\\((?<model>${JS_IDENT})\\)\\{` +
-      `(?<helper>${escapeRegExp(FALLBACK_FAST_TIER_HELPER)})?return (?<options>${JS_IDENT})` +
+    `(?<helper>${escapeRegExp(FALLBACK_FAST_TIER_HELPER)})?` +
+      `function(?: (?<wrapper>${JS_IDENT}))?\\((?<model>${JS_IDENT})\\)\\{` +
+      `(?<inlineHelper>${escapeRegExp(FALLBACK_FAST_TIER_HELPER)})?return (?<options>${JS_IDENT})` +
       `\\(\\k<model>\\?\\.model,(?:\\k<model>\\?\\.serviceTiers|(?<fallback>\\k<model>\\?\\.serviceTiers\\?\\.length` +
       `\\?\\k<model>\\.serviceTiers:\\[${PATCH_MARKER}\\(\\k<model>\\)\\]\\.filter\\(Boolean\\)))\\)\\}`,
     "g",
   );
 }
 
-function optionsOwnerMatches(source, optionsVar) {
+function optionsOwner(source, optionsVar) {
   // The option builder prepends the Standard option, maps every advertised
   // tier into a picker option and keeps the tier object as `tier`.
   const pattern = new RegExp(
@@ -248,38 +234,50 @@ function optionsOwnerMatches(source, optionsVar) {
       `iconKind:${JS_IDENT},label:[\\s\\S]{0,300}?tier:\\2,value:\\2\\.id\\}\\}\\)\\]\\}`,
     "g",
   );
-  return [...source.matchAll(pattern)].length === 1;
+  const matches = [...source.matchAll(pattern)];
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function fallbackFastTierState(source) {
-  const matches = [...source.matchAll(fallbackOptionsPattern())]
-    .filter((match) => optionsOwnerMatches(source, match.groups.options));
+  const wrappers = [...source.matchAll(fallbackOptionsPattern())];
+  if (wrappers.length === 0) return { kind: "missing" };
+  const factories = rspackModules(source);
+  const factoryAt = index => factories.find(({ start, end }) => start < index && index < end);
+  const matches = wrappers
+    .filter((match) => {
+      const owner = optionsOwner(source, match.groups.options);
+      if (owner == null) return false;
+      const ownerFactory = factoryAt(owner.index);
+      const wrapperFactory = factoryAt(match.index);
+      if (source.includes("__webpack_modules__=") && (ownerFactory == null || wrapperFactory == null)) return false;
+      return ownerFactory === wrapperFactory;
+    });
   if (matches.length !== 1) return { kind: matches.length === 0 ? "missing" : "invalid" };
   const [match] = matches;
-  const { helper, fallback } = match.groups;
-  if (helper != null && fallback != null) return { kind: "patched", match };
-  if (helper == null && fallback == null) return { kind: "current", match };
+  const { helper, inlineHelper, fallback } = match.groups;
+  if ((helper != null) !== (inlineHelper != null) && fallback != null) return { kind: "patched", match };
+  if (helper == null && inlineHelper == null && fallback == null) return { kind: "current", match };
   return { kind: "invalid" };
 }
 
 function applyFallbackFastTierPatch(source) {
-  // The current picker resolves every speed option through the shared service
-  // tier resolver. Once that resolver owns the synthetic Fast fallback there
-  // is no second option-list wrapper to patch.
-  if (source.includes(FALLBACK_FAST_TIER_HELPER) && serviceTierResolverState(source).kind === "patched") return source;
   const state = fallbackFastTierState(source);
   if (state.kind === "patched") return source;
   if (state.kind === "current") {
-    const { model } = state.match.groups;
-    const replacement = replaceOnce(
+    const { model, wrapper } = state.match.groups;
+    let replacement = replaceOnce(
       state.match[0],
       `${model}?.model,${model}?.serviceTiers)}`,
       `${model}?.model,${model}?.serviceTiers?.length?${model}.serviceTiers:` +
         `[${PATCH_MARKER}(${model})].filter(Boolean))}`,
     );
     if (replacement != null) {
-      const withHelper = replacement.replace("{return ", `{${FALLBACK_FAST_TIER_HELPER}return `);
-      const patched = spliceMatch(source, state.match, withHelper);
+      replacement = wrapper == null
+        ? replaceOnce(replacement, `function(${model}){return `, `function(${model}){${FALLBACK_FAST_TIER_HELPER}return `)
+        : FALLBACK_FAST_TIER_HELPER + replacement;
+    }
+    if (replacement != null) {
+      const patched = spliceMatch(source, state.match, replacement);
       if (fallbackFastTierState(patched).kind === "patched") return patched;
     }
   }
@@ -292,6 +290,83 @@ function applyFallbackFastTierPatch(source) {
   return source;
 }
 
+function applyApiKeyServiceTierPatch(source) {
+  return applyFallbackFastTierPatch(
+    applyApiKeyServiceTierResolverPatch(
+      applyApiKeyModelMarkerPatch(applyApiKeyServiceTierGatePatch(source)),
+    ),
+  );
+}
+
+function applyCurrentGatePatch(source) {
+  const gateAlreadyPatched = serviceTierGateState(source).kind === "patched";
+  const gateCandidate = gateAlreadyPatched ? source : applyApiKeyServiceTierGatePatch(source);
+  const gateReady = gateAlreadyPatched || gateCandidate !== source;
+
+  if (gateAlreadyPatched) {
+    recordStrategy("api-key-service-tier-gate", "already-applied");
+    return gateCandidate;
+  }
+  if (gateReady) {
+    recordStrategy("api-key-service-tier-gate", "upstream");
+    return gateCandidate;
+  }
+  recordStrategy("api-key-service-tier-gate", "none");
+  return gateCandidate;
+}
+
+function applyCurrentModelPatch(source) {
+  const modelAlreadyPatched = modelListState(source).kind === "patched";
+  const modelCandidate = modelAlreadyPatched ? source : applyApiKeyModelMarkerPatch(source);
+  const modelReady = modelAlreadyPatched || modelCandidate !== source;
+
+  if (modelAlreadyPatched) {
+    recordStrategy("api-key-service-tier-model", "already-applied");
+    return modelCandidate;
+  }
+  if (modelReady) {
+    recordStrategy("api-key-service-tier-model", "upstream");
+    return modelCandidate;
+  }
+  recordStrategy("api-key-service-tier-model", "none");
+  return modelCandidate;
+}
+
+function applyCurrentResolverPatch(source) {
+  const resolverState = serviceTierResolverState(source);
+  const resolverCandidate = resolverState.kind === "patched"
+    ? source
+    : applyApiKeyServiceTierResolverPatch(source);
+  const resolverReady = resolverState.kind === "patched" || resolverCandidate !== source;
+
+  if (resolverState.kind === "patched") {
+    recordStrategy("api-key-service-tier-resolver", "already-applied");
+    return resolverCandidate;
+  }
+  if (resolverReady) {
+    recordStrategy("api-key-service-tier-resolver", "upstream");
+    return resolverCandidate;
+  }
+  recordStrategy("api-key-service-tier-resolver", "none");
+  warn("Could not identify current service tier resolver", "API key service tier resolver patch");
+  return resolverCandidate;
+}
+
+function applyCurrentFallbackFastTierPatch(source) {
+  if (fallbackFastTierState(source)?.kind === "patched") {
+    recordStrategy("api-key-service-tier-fallback", "already-applied");
+    return source;
+  }
+  if (
+    !source.includes(PATCH_MARKER) &&
+    !source.includes("serviceTiers")
+  ) {
+    warn("Could not identify current service tier option helpers", "API key fallback fast tier patch");
+  }
+  const patched = applyFallbackFastTierPatch(source);
+  recordStrategy("api-key-service-tier-fallback", patched === source ? "none" : "upstream");
+  return patched;
+}
 const descriptors = [
   {
     id: "api-key-service-tier-gate",
@@ -301,7 +376,7 @@ const descriptors = [
     assetNeedles: GATE_NEEDLES,
     missingDescription: "current API key service tier gate bundle",
     skipDescription: "API key service tier gate patch",
-    apply: applyApiKeyServiceTierGatePatch,
+    apply: applyCurrentGatePatch,
   },
   {
     id: "api-key-service-tier-model",
@@ -311,7 +386,7 @@ const descriptors = [
     assetNeedles: MODEL_NEEDLES,
     missingDescription: "current API key service tier model bundle",
     skipDescription: "API key model service tier marker patch",
-    apply: applyApiKeyModelMarkerPatch,
+    apply: applyCurrentModelPatch,
   },
   {
     id: "api-key-service-tier-resolver",
@@ -321,7 +396,7 @@ const descriptors = [
     assetNeedles: RESOLVER_NEEDLES,
     missingDescription: "current API key service tier resolver bundle",
     skipDescription: "API key service tier resolver patch",
-    apply: applyApiKeyServiceTierResolverPatch,
+    apply: applyCurrentResolverPatch,
   },
   {
     id: "api-key-service-tier-fallback",
@@ -329,9 +404,10 @@ const descriptors = [
     order: 20610,
     ciPolicy: "optional",
     assetNeedles: FALLBACK_NEEDLES,
+    assetMatch: source => ["current", "patched"].includes(fallbackFastTierState(source).kind),
     missingDescription: "current API key service tier fallback bundle",
     skipDescription: "API key fallback fast tier patch",
-    apply: applyFallbackFastTierPatch,
+    apply: applyCurrentFallbackFastTierPatch,
   },
 ];
 

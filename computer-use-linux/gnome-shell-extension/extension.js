@@ -1,18 +1,111 @@
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
-import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
+
+import {
+    ActivityPolicy,
+    EXTENSION_CONTRACT_VERSION,
+    DecisionPolicy,
+    EXPECTED_SEQUENCE_TIMEOUT_MS,
+} from './activity-policy.mjs';
+import {
+    loadClearedPauseRecord,
+    loadTrustedPersistedPause,
+    pausePathBlocksInput,
+    persistPauseRecord,
+} from './pause-store.mjs';
 
 const SERVICE_NAME = 'com.openai.Codex.WindowControl';
 const OBJECT_PATH = '/com/openai/Codex/WindowControl';
 const BACKEND = 'gnome-shell-extension';
+const WARNING_SOUND_PLAYER = '/usr/bin/canberra-gtk-play';
+const DEFAULT_RESUME_SHORTCUT = 'Super+Shift+F12';
+const RESUME_MODIFIERS = ['Super', 'Ctrl', 'Alt', 'Shift'];
+const RESUME_NAMED_KEYS = {
+    backspace: 'BackSpace', delete: 'Delete', end: 'End', escape: 'Escape',
+    home: 'Home', insert: 'Insert', down: 'Down', left: 'Left', right: 'Right',
+    up: 'Up', pagedown: 'Page_Down', pageup: 'Page_Up', return: 'Return',
+    space: 'space', tab: 'Tab',
+};
+
+function parseResumeShortcut(value) {
+    if (typeof value !== 'string' || value.length > 64)
+        return null;
+    const parts = value.trim().toLowerCase().split(/\s*\+\s*/);
+    const key = parts.pop();
+    const modifiers = RESUME_MODIFIERS.filter(modifier => parts.includes(modifier.toLowerCase()));
+    if (modifiers.length !== parts.length || !modifiers.some(modifier => modifier !== 'Shift'))
+        return null;
+    const namedKey = key.replace('_', '');
+    let keyName = null;
+    if (/^[a-z0-9]$|^f(?:[1-9]|[12][0-9]|3[0-5])$/.test(key))
+        keyName = key.toUpperCase();
+    else if (Object.hasOwn(RESUME_NAMED_KEYS, namedKey))
+        keyName = RESUME_NAMED_KEYS[namedKey];
+    if (!keyName)
+        return null;
+    return {
+        label: [...modifiers, keyName].join('+'),
+        accelerator: modifiers.map(modifier => `<${modifier}>`).join('') + keyName,
+    };
+}
+
+function resumeShortcutFile() {
+    return GLib.build_filenamev([GLib.get_user_config_dir(), 'codex-desktop',
+        'gnome-resume-shortcut.ini']);
+}
+
+function readResumeShortcut() {
+    try {
+        const file = new GLib.KeyFile();
+        file.load_from_file(resumeShortcutFile(), GLib.KeyFileFlags.NONE);
+        const shortcut = parseResumeShortcut(file.get_string('ComputerUse', 'ResumeShortcut'));
+        if (shortcut)
+            return shortcut;
+    } catch (_) {}
+    return parseResumeShortcut(DEFAULT_RESUME_SHORTCUT);
+}
+
+function saveResumeShortcut(shortcut) {
+    const path = resumeShortcutFile();
+    if (GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o700) !== 0)
+        return false;
+    const file = new GLib.KeyFile();
+    file.set_string('ComputerUse', 'ResumeShortcut', shortcut.label);
+    try {
+        return file.save_to_file(path);
+    } catch (_) {
+        return false;
+    }
+}
+
+function playHumanControlWarningSound() {
+    if (GLib.file_test(WARNING_SOUND_PLAYER, GLib.FileTest.IS_EXECUTABLE)) {
+        try {
+            const process = Gio.Subprocess.new(
+                [WARNING_SOUND_PLAYER, '-i', 'dialog-warning'],
+                Gio.SubprocessFlags.STDOUT_SILENCE |
+                    Gio.SubprocessFlags.STDERR_SILENCE);
+            process.wait_async(null, (completedProcess, result) => {
+                try {
+                    completedProcess.wait_finish(result);
+                } catch (_) {}
+            });
+            return;
+        } catch (_) {}
+    }
+
+    new MessageTray.Sound(null, 'dialog-warning').play();
+}
 
 const WINDOW_CONTROL_XML = `
 <node>
@@ -57,6 +150,99 @@ const WINDOW_CONTROL_XML = `
     <method name="GetMonitorLayout">
       <arg name="json" type="s" direction="out"/>
     </method>
+    <method name="GetActivityState">
+      <arg name="json" type="s" direction="out"/>
+    </method>
+    <method name="BeginInputLease">
+      <arg name="lease_id" type="s" direction="in"/>
+      <arg name="purpose_code" type="s" direction="in"/>
+      <arg name="runtime_session_marker" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="EndInputLease">
+      <arg name="lease_id" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="ArmExpectedPointerSequence">
+      <arg name="action_id" type="s" direction="in"/>
+      <arg name="lease_id" type="s" direction="in"/>
+      <arg name="expected_json" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="CancelExpectedPointerSequence">
+      <arg name="action_id" type="s" direction="in"/>
+      <arg name="lease_id" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="AuthorizeSyntheticScroll">
+      <arg name="action_id" type="s" direction="in"/>
+      <arg name="lease_id" type="s" direction="in"/>
+      <arg name="event_index" type="u" direction="in"/>
+      <arg name="source_device" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="authorization_id" type="s" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="ConfirmSyntheticScroll">
+      <arg name="authorization_id" type="s" direction="in"/>
+      <arg name="action_id" type="s" direction="in"/>
+      <arg name="lease_id" type="s" direction="in"/>
+      <arg name="event_index" type="u" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="NotifyDiscreteScroll">
+      <arg name="direction" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="NotifyAbsoluteMotion">
+      <arg name="x" type="d" direction="in"/>
+      <arg name="y" type="d" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="NotifyPointerButton">
+      <arg name="button" type="u" direction="in"/>
+      <arg name="pressed" type="b" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="GetResumeShortcut">
+      <arg name="binding" type="s" direction="out"/>
+      <arg name="active" type="b" direction="out"/>
+      <arg name="error_code" type="s" direction="out"/>
+    </method>
+    <method name="SetResumeShortcut">
+      <arg name="shortcut" type="s" direction="in"/>
+      <arg name="binding" type="s" direction="out"/>
+      <arg name="active" type="b" direction="out"/>
+      <arg name="error_code" type="s" direction="out"/>
+    </method>
+    <method name="PresentHumanControlNotification">
+      <arg name="pause_id" type="s" direction="in"/>
+      <arg name="purpose_code" type="s" direction="in"/>
+      <arg name="runtime_session_marker" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="RecoverHumanControlNotification">
+      <arg name="pause_id" type="s" direction="in"/>
+      <arg name="purpose_code" type="s" direction="in"/>
+      <arg name="runtime_session_marker" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <method name="ConsumeHumanControlDecision">
+      <arg name="pause_id" type="s" direction="in"/>
+      <arg name="session_marker" type="s" direction="in"/>
+      <arg name="runtime_session_marker" type="s" direction="in"/>
+      <arg name="json" type="s" direction="out"/>
+    </method>
   </interface>
 </node>
 `;
@@ -65,6 +251,56 @@ const WindowControlDBus = GObject.registerClass(
 class WindowControlDBus extends GObject.Object {
     constructor() {
         super();
+
+        this._sessionMarker = GLib.uuid_string_random();
+        this._decisionPolicy = new DecisionPolicy(
+            this._sessionMarker, () => GLib.uuid_string_random());
+        this._expectationTimerId = 0;
+        this._focusExpectationTimerId = 0;
+        this._pointerPollTimerId = 0;
+        this._trustedEventTimerId = 0;
+        this._trustedEvent = null;
+        this._virtualPointer = null;
+        this._pressedVirtualButtons = new Map();
+        this._sampledPointer = {x: null, y: null};
+        this._virtualInputSequence = 0;
+        this._lastVirtualInputDelivery = null;
+        this._notificationSources = new Map();
+        this._notifications = new Map();
+        this._activityPolicy = new ActivityPolicy(this._sessionMarker, {
+            pauseIdFactory: () => GLib.uuid_string_random(),
+            authorizationIdFactory: () => GLib.uuid_string_random(),
+            wallClockMs: () => Date.now(),
+            pauseFilePresent: () => pausePathBlocksInput(
+                GLib.getenv('XDG_RUNTIME_DIR')),
+            clearedPauseRecord: () => loadClearedPauseRecord(
+                GLib.getenv('XDG_RUNTIME_DIR')),
+            persistPause: payload => persistPauseRecord(
+                GLib.getenv('XDG_RUNTIME_DIR'), payload),
+            presentNotification: (pauseId, purposeCode) =>
+                this._presentPauseNotification(pauseId, purposeCode).ok,
+            takeResumeAuthorization: (pauseId, sessionMarker) =>
+                this._decisionPolicy.takeConsumedResumeAuthorization(
+                    pauseId, sessionMarker),
+            callerIsAlive: callerId => dbusUniqueNameHasOwner(callerId),
+        });
+        const hydratedPause = loadTrustedPersistedPause(
+            GLib.getenv('XDG_RUNTIME_DIR'));
+        if (hydratedPause)
+            this._activityPolicy.hydratePersistedPause(hydratedPause);
+        this._resumeShortcut = readResumeShortcut();
+        this._resumeAccelerator = this._registerResumeAccelerator(this._resumeShortcut);
+        this._pollPointerPosition();
+        this._activityPolicy.initializeFocus(this._currentFocus());
+        this._capturedEventId = global.stage.connect(
+            'captured-event', this._onCapturedEvent.bind(this));
+        this._focusWindowId = global.display.connect(
+            'notify::focus-window', this._onFocusWindowChanged.bind(this));
+        this._pointerPollTimerId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT, 25, () => {
+                this._pollPointerPosition();
+                return GLib.SOURCE_CONTINUE;
+            });
 
         this._indicator = new ActivityIndicator();
         this._dbusObject = Gio.DBusExportedObject.wrapJSObject(
@@ -78,6 +314,43 @@ class WindowControlDBus extends GObject.Object {
     }
 
     destroy() {
+        this._unregisterResumeAccelerator(this._resumeAccelerator);
+        this._resumeAccelerator = null;
+        this._clearExpectationTimer();
+        this._clearFocusExpectationTimer();
+        this._clearTrustedEvent();
+        if (this._virtualPointer) {
+            for (const button of this._pressedVirtualButtons.keys()) {
+                try {
+                    this._virtualPointer.notify_button(
+                        Clutter.CURRENT_TIME,
+                        button,
+                        Clutter.ButtonState.RELEASED);
+                } catch (_) {
+                    // Extension teardown cannot retain a virtual button.
+                }
+            }
+        }
+        this._pressedVirtualButtons.clear();
+        if (this._pointerPollTimerId) {
+            GLib.source_remove(this._pointerPollTimerId);
+            this._pointerPollTimerId = 0;
+        }
+        if (this._capturedEventId) {
+            global.stage.disconnect(this._capturedEventId);
+            this._capturedEventId = 0;
+        }
+        if (this._focusWindowId) {
+            global.display.disconnect(this._focusWindowId);
+            this._focusWindowId = 0;
+        }
+        for (const source of [...this._notificationSources.values()]) {
+            source.destroy(
+                MessageTray.NotificationDestroyedReason.SOURCE_CLOSED);
+        }
+        this._notificationSources.clear();
+        this._notifications.clear();
+
         this._indicator.destroy();
         if (this._nameId) {
             Gio.DBus.session.unown_name(this._nameId);
@@ -113,6 +386,11 @@ class WindowControlDBus extends GObject.Object {
     }
 
     ActivateWindowAsync([windowId], invocation) {
+        if (!this._guardWindowMutation(
+            invocation, ['window_management', 'screenshot_capture',
+                'appshot_capture']))
+            return;
+        const callerId = invocation.get_sender();
         const requestedId = Number(windowId);
         const window = this._listMetaWindows().find(
             candidate => Number(candidate.get_id()) === requestedId);
@@ -125,6 +403,19 @@ class WindowControlDBus extends GObject.Object {
             return;
         }
 
+        const expectedFocus = {
+            window_id: Number(window.get_id()),
+            pid: Number(window.get_pid?.()) || null,
+        };
+        if (!this._activityPolicy.armExpectedFocus(
+            callerId, expectedFocus, monotonicMilliseconds())) {
+            this._returnResult(invocation, false, 'Activation rejected');
+            return;
+        }
+        if (this._activityPolicy.publicState(
+            monotonicMilliseconds()).focus_expectation)
+            this._scheduleFocusExpectationTimeout();
+
         try {
             if (Main.overview.visible)
                 Main.overview.hide();
@@ -133,11 +424,16 @@ class WindowControlDBus extends GObject.Object {
                 window.unminimize();
 
             Main.activateWindow(window, global.get_current_time());
+            // Reconcile synchronous activation before replying. If the shell
+            // is still switching, the exact-focus expectation remains armed.
+            this._onFocusWindowChanged();
             invocation.return_value(new GLib.Variant('(bs)', [
                 true,
                 `Activated window_id ${requestedId}`,
             ]));
         } catch (error) {
+            this._activityPolicy.cancelExpectedFocus(callerId);
+            this._clearFocusExpectationTimer();
             invocation.return_value(new GLib.Variant('(bs)', [
                 false,
                 `Activation failed: ${error.message}`,
@@ -198,7 +494,7 @@ class WindowControlDBus extends GObject.Object {
     }
 
     MoveWindowAsync([windowId, x, y], invocation) {
-        this._withWindow(windowId, invocation, window => {
+        this._withWindow(windowId, invocation, ['window_management'], window => {
             // move_frame positions the frame rect (what list_windows reports).
             window.move_frame(true, x, y);
             return `Moved window_id ${Number(windowId)} to ${x},${y}`;
@@ -206,7 +502,7 @@ class WindowControlDBus extends GObject.Object {
     }
 
     ResizeWindowAsync([windowId, width, height], invocation) {
-        this._withWindow(windowId, invocation, window => {
+        this._withWindow(windowId, invocation, ['window_management'], window => {
             if (width <= 0 || height <= 0)
                 throw new Error(`invalid size ${width}x${height}`);
             // GNOME 49 removed Meta.Window.get_maximized() (use is_maximized())
@@ -235,7 +531,410 @@ class WindowControlDBus extends GObject.Object {
         this._returnJson(invocation, monitors);
     }
 
-    _withWindow(windowId, invocation, action) {
+    GetActivityStateAsync(_params, invocation) {
+        this._pollPointerPosition();
+        const state = this._activityPolicy.publicState(monotonicMilliseconds());
+        state.extension_contract_version = EXTENSION_CONTRACT_VERSION;
+        state.sampled_pointer = {...this._sampledPointer};
+        state.virtual_input_delivery = this._lastVirtualInputDelivery
+            ? {...this._lastVirtualInputDelivery}
+            : null;
+        this._returnJson(invocation, state);
+    }
+
+    BeginInputLeaseAsync(
+        [leaseId, purposeCode, runtimeSessionMarker], invocation) {
+        if (!this._pollPointerPosition()) {
+            this._returnResult(
+                invocation, false,
+                'Input lease rejected because pointer state is unavailable');
+            return;
+        }
+        this._activityPolicy.sampleFocusBeforeLease(this._currentFocus());
+        const result = this._activityPolicy.beginInputLease(
+            leaseId, purposeCode, runtimeSessionMarker,
+            invocation.get_sender());
+        this._returnResult(invocation, result.ok, result.ok
+            ? 'Input lease registered'
+            : 'Input lease rejected');
+    }
+
+    EndInputLeaseAsync([leaseId], invocation) {
+        const result = this._activityPolicy.endInputLease(
+            leaseId, invocation.get_sender());
+        if (result.ok) {
+            this._clearExpectationTimer();
+            this._clearFocusExpectationTimer();
+        }
+        this._returnResult(invocation, result.ok, result.ok
+            ? 'Input lease ended'
+            : 'Input lease rejected');
+    }
+
+    ArmExpectedPointerSequenceAsync(
+        [actionId, leaseId, expectedJson], invocation) {
+        try {
+            const expected = JSON.parse(expectedJson);
+            this._activityPolicy.arm(
+                actionId, leaseId, expected, monotonicMilliseconds(),
+                invocation.get_sender());
+            this._scheduleExpectationTimeout();
+            this._returnResult(
+                invocation, true, 'Expected pointer sequence armed');
+        } catch (_) {
+            this._returnResult(
+                invocation, false, 'Expected pointer sequence rejected');
+        }
+    }
+
+    CancelExpectedPointerSequenceAsync([actionId, leaseId], invocation) {
+        const cancelled = this._activityPolicy.cancel(
+            actionId, leaseId, invocation.get_sender());
+        if (cancelled) {
+            this._clearExpectationTimer();
+            this._clearTrustedEvent();
+        }
+        this._returnResult(invocation, cancelled, cancelled
+            ? 'Expected pointer sequence cancelled'
+            : 'No matching expected pointer sequence');
+    }
+
+    AuthorizeSyntheticScrollAsync(
+        [actionId, leaseId, eventIndex, sourceDevice], invocation) {
+        const result = this._activityPolicy.authorizeSyntheticScroll(
+            actionId, leaseId, Number(eventIndex), sourceDevice,
+            monotonicMilliseconds(), invocation.get_sender());
+        invocation.return_value(new GLib.Variant('(bss)', [
+            result.ok,
+            result.authorizationId,
+            result.ok
+                ? 'Synthetic scroll emission authorized'
+                : `Synthetic scroll authorization rejected: ${result.status}`,
+        ]));
+    }
+
+    ConfirmSyntheticScrollAsync(
+        [authorizationId, actionId, leaseId, eventIndex], invocation) {
+        const result = this._activityPolicy.confirmSyntheticScroll(
+            authorizationId, actionId, leaseId, Number(eventIndex),
+            monotonicMilliseconds(), invocation.get_sender());
+        if (result.ok && this._activityPolicy.publicState(
+            monotonicMilliseconds()).expectation?.status !== 'armed')
+            this._clearExpectationTimer();
+        this._returnResult(invocation, result.ok, result.ok
+            ? `Synthetic scroll emission ${result.status}`
+            : `Synthetic scroll confirmation rejected: ${result.status}`);
+    }
+
+    NotifyDiscreteScrollAsync([direction], invocation) {
+        if (!this._guardWindowMutation(invocation, ['pointer_scroll']))
+            return;
+        if (this._trustedEvent?.class === 'motion')
+            this._clearTrustedEvent();
+        const normalizedDirection = String(direction ?? '').toLowerCase();
+        const delta = scrollContinuousDelta(normalizedDirection);
+        if (delta === null || this._trustedEvent) {
+            this._returnResult(
+                invocation, false, 'Protected scroll request rejected');
+            return;
+        }
+        try {
+            this._ensureVirtualPointer();
+            const pointer = this._activityPolicy.publicState(
+                monotonicMilliseconds()).pointer;
+            const trustedEvent = {
+                class: 'scroll',
+                x: pointer.x,
+                y: pointer.y,
+                button: null,
+                scroll_direction: normalizedDirection,
+            };
+            if (!this._activityPolicy.observePointer(
+                trustedEvent, monotonicMilliseconds(), true))
+                throw new Error('trusted scroll expectation was rejected');
+            const sequence = this._beginVirtualInputDelivery('scroll');
+            this._armTrustedEvent({
+                class: 'scroll',
+                direction: normalizedDirection,
+                sourceDevice: null,
+                sequence,
+            });
+            this._virtualPointer.notify_scroll_continuous(
+                Clutter.CURRENT_TIME, delta.x, delta.y,
+                Clutter.ScrollSource.FINGER,
+                Clutter.ScrollFinishFlags.NONE);
+            this._returnResult(
+                invocation, true, 'Protected scroll event requested');
+        } catch (error) {
+            this._clearTrustedEvent();
+            this._returnResult(
+                invocation, false,
+                `Protected scroll request failed: ${error.message}`);
+        }
+    }
+
+    NotifyAbsoluteMotionAsync([x, y], invocation) {
+        if (!this._guardWindowMutation(
+            invocation, ['pointer_scroll', 'pointer_click']))
+            return;
+        const targetX = Number(x);
+        const targetY = Number(y);
+        if (!Number.isFinite(targetX) || !Number.isFinite(targetY) ||
+            this._trustedEvent) {
+            this._returnResult(
+                invocation, false, 'Protected motion request rejected');
+            return;
+        }
+        try {
+            this._ensureVirtualPointer();
+            const trustedEvent = {
+                class: 'motion',
+                x: targetX,
+                y: targetY,
+                button: null,
+            };
+            if (!this._activityPolicy.observePointer(
+                trustedEvent, monotonicMilliseconds(), true))
+                throw new Error('trusted motion expectation was rejected');
+            if (this._activityPolicy.publicState(
+                monotonicMilliseconds()).expectation?.status === 'armed')
+                this._scheduleExpectationTimeout();
+            const sequence = this._beginVirtualInputDelivery('motion');
+            this._armTrustedEvent({
+                class: 'motion',
+                x: targetX,
+                y: targetY,
+                sequence,
+            });
+            this._virtualPointer.notify_absolute_motion(
+                Clutter.CURRENT_TIME, targetX, targetY);
+            this._returnResult(
+                invocation, true, 'Protected motion event requested');
+        } catch (error) {
+            this._clearTrustedEvent();
+            this._returnResult(
+                invocation, false,
+                `Protected motion request failed: ${error.message}`);
+        }
+    }
+
+    NotifyPointerButtonAsync([button, pressed], invocation) {
+        const callerId = invocation.get_sender();
+        const clutterButton = Number(button);
+        const isPressed = Boolean(pressed);
+        const eventClass = isPressed ? 'button_press' : 'button_release';
+        const trustedMotionReachedTarget =
+            this._trustedEvent?.class === 'motion' &&
+            this._sampledPointer.x === this._trustedEvent.x &&
+            this._sampledPointer.y === this._trustedEvent.y;
+        if (trustedMotionReachedTarget)
+            this._clearTrustedEvent();
+        const existingOwner = this._pressedVirtualButtons.get(clutterButton);
+        if (isPressed && existingOwner &&
+            !dbusUniqueNameHasOwner(existingOwner)) {
+            let staleReleased = false;
+            try {
+                this._ensureVirtualPointer();
+                this._virtualPointer.notify_button(
+                    Clutter.CURRENT_TIME, clutterButton,
+                    Clutter.ButtonState.RELEASED);
+                staleReleased = true;
+            } catch (_) {
+                // The new press remains rejected below if cleanup did not run.
+            }
+            if (staleReleased)
+                this._pressedVirtualButtons.delete(clutterButton);
+        }
+        const ownsPressedButton =
+            this._pressedVirtualButtons.get(clutterButton) === callerId;
+        const normalEligibility = this._activityPolicy.mutationEligibility(
+            callerId, ['pointer_click']).allowed;
+        const cleanupOnly = !isPressed && ownsPressedButton &&
+            (!normalEligibility || this._trustedEvent !== null);
+        const pointer = this._activityPolicy.publicState(
+            monotonicMilliseconds()).pointer;
+        if (!Number.isSafeInteger(clutterButton) || clutterButton < 1 ||
+            clutterButton > 3 || !Number.isFinite(pointer.x) ||
+            !Number.isFinite(pointer.y) ||
+            isPressed && this._pressedVirtualButtons.has(clutterButton) ||
+            !isPressed && !ownsPressedButton ||
+            !cleanupOnly && (!normalEligibility || this._trustedEvent)) {
+            this._returnResult(
+                invocation, false, 'Protected button request rejected');
+            return;
+        }
+        try {
+            this._ensureVirtualPointer();
+            if (cleanupOnly) {
+                this._clearTrustedEvent();
+                this._virtualPointer.notify_button(
+                    Clutter.CURRENT_TIME, clutterButton,
+                    Clutter.ButtonState.RELEASED);
+                this._pressedVirtualButtons.delete(clutterButton);
+                this._returnResult(
+                    invocation, true,
+                    'Protected button release cleanup requested');
+                return;
+            }
+            const trustedEvent = {
+                class: eventClass,
+                x: pointer.x,
+                y: pointer.y,
+                button: clutterButton,
+            };
+            if (!this._activityPolicy.observePointer(
+                trustedEvent, monotonicMilliseconds(), true))
+                throw new Error('trusted button expectation was rejected');
+            if (this._activityPolicy.publicState(
+                monotonicMilliseconds()).expectation?.status === 'armed')
+                this._scheduleExpectationTimeout();
+            const sequence = this._beginVirtualInputDelivery(eventClass);
+            this._armTrustedEvent({
+                class: eventClass,
+                button: clutterButton,
+                callerId,
+                sequence,
+            });
+            this._virtualPointer.notify_button(
+                Clutter.CURRENT_TIME,
+                clutterButton,
+                isPressed
+                    ? Clutter.ButtonState.PRESSED
+                    : Clutter.ButtonState.RELEASED);
+            if (isPressed)
+                this._pressedVirtualButtons.set(clutterButton, callerId);
+            else
+                this._pressedVirtualButtons.delete(clutterButton);
+            this._returnResult(
+                invocation, true, `Protected ${eventClass} requested`);
+        } catch (error) {
+            // A failed release must retain ownership so teardown or a later
+            // cleanup-only release can still unwind the virtual button.
+            this._clearTrustedEvent();
+            this._returnResult(
+                invocation, false,
+                `Protected button request failed: ${error.message}`);
+        }
+    }
+
+    GetResumeShortcutAsync(_params, invocation) {
+        this._returnResumeShortcut(invocation);
+    }
+
+    SetResumeShortcutAsync([value], invocation) {
+        if (Main.sessionMode.isLocked || Main.sessionMode.isGreeter) {
+            this._returnResumeShortcut(invocation, 'locked');
+            return;
+        }
+        const shortcut = parseResumeShortcut(value);
+        if (!shortcut) {
+            this._returnResumeShortcut(invocation, 'invalid');
+            return;
+        }
+        if (this._resumeAccelerator && shortcut.label === this._resumeShortcut.label) {
+            this._returnResumeShortcut(invocation);
+            return;
+        }
+        const registration = this._registerResumeAccelerator(shortcut);
+        if (!registration) {
+            this._returnResumeShortcut(invocation, 'conflict');
+            return;
+        }
+        if (!saveResumeShortcut(shortcut)) {
+            this._unregisterResumeAccelerator(registration);
+            this._returnResumeShortcut(invocation, 'save-failed');
+            return;
+        }
+
+        const previous = this._resumeAccelerator;
+        this._resumeAccelerator = registration;
+        this._resumeShortcut = shortcut;
+        this._unregisterResumeAccelerator(previous);
+        this._returnResumeShortcut(invocation);
+    }
+
+    _returnResumeShortcut(invocation, error = '') {
+        invocation.return_value(new GLib.Variant('(sbs)', [
+            this._resumeShortcut.label, Boolean(this._resumeAccelerator), error,
+        ]));
+    }
+
+    PresentHumanControlNotificationAsync(
+        [pauseId, purposeCode, runtimeSessionMarker], invocation) {
+        this._hydrateMatchingPersistedPause(
+            pauseId, purposeCode, runtimeSessionMarker);
+        if (!this._activityPolicy.authorizePauseCaller(
+            pauseId, runtimeSessionMarker, invocation.get_sender(),
+            purposeCode)) {
+            this._returnResult(
+                invocation, false, 'Human control notification rejected');
+            return;
+        }
+        const result = this._presentPauseNotification(pauseId, purposeCode);
+        if (result.ok) {
+            this._activityPolicy.claimHydratedPausePresenter(
+                pauseId, runtimeSessionMarker, invocation.get_sender(),
+                purposeCode);
+        }
+        this._activityPolicy.recordNotificationDelivery(pauseId, result.ok);
+        this._returnResult(invocation, result.ok, result.ok
+            ? (result.created
+                ? 'Human control notification presented'
+                : 'Human control notification already presented')
+            : 'Human control notification rejected');
+    }
+
+    RecoverHumanControlNotificationAsync(
+        [pauseId, purposeCode, runtimeSessionMarker], invocation) {
+        this._hydrateMatchingPersistedPause(
+            pauseId, purposeCode, runtimeSessionMarker);
+        if (!this._activityPolicy.authorizePauseNotification(
+            pauseId, runtimeSessionMarker, purposeCode)) {
+            this._returnResult(
+                invocation, false, 'Human control notification recovery rejected');
+            return;
+        }
+        const result = this._recoverPauseNotification(pauseId, purposeCode);
+        this._activityPolicy.recordNotificationDelivery(pauseId, result.ok);
+        this._returnResult(invocation, result.ok, result.ok
+            ? (result.created
+                ? 'Human control notification recovered'
+                : 'A native human-control decision is already pending')
+            : 'Human control notification recovery rejected');
+    }
+
+    _hydrateMatchingPersistedPause(
+        pauseId, purposeCode, runtimeSessionMarker) {
+        const persisted = loadTrustedPersistedPause(
+            GLib.getenv('XDG_RUNTIME_DIR'));
+        if (!persisted || persisted.pause_id !== pauseId ||
+            persisted.purpose !== purposeCode ||
+            persisted.session_marker !== runtimeSessionMarker)
+            return false;
+        return this._activityPolicy.hydratePersistedPause(persisted);
+    }
+
+    ConsumeHumanControlDecisionAsync(
+        [pauseId, sessionMarker, runtimeSessionMarker], invocation) {
+        const callerId = invocation.get_sender();
+        if (!this._activityPolicy.authorizePauseCaller(
+            pauseId, runtimeSessionMarker, callerId)) {
+            this._returnJson(invocation, emptyDecision(
+                this._sessionMarker, pauseId));
+            return;
+        }
+        const decision = this._decisionPolicy.consume(pauseId, sessionMarker);
+        decision.caller_authorized = true;
+        if (decision.decision !== null) {
+            this._activityPolicy.claimPauseCaller(
+                pauseId, runtimeSessionMarker, callerId);
+        }
+        this._returnJson(invocation, decision);
+    }
+
+    _withWindow(windowId, invocation, allowedPurposes, action) {
+        if (!this._guardWindowMutation(invocation, allowedPurposes))
+            return;
         const requestedId = Number(windowId);
         const window = this._listMetaWindows().find(
             candidate => Number(candidate.get_id()) === requestedId);
@@ -266,6 +965,389 @@ class WindowControlDBus extends GObject.Object {
         invocation.return_value(new GLib.Variant('(s)', [
             JSON.stringify(value),
         ]));
+    }
+
+    _returnResult(invocation, ok, message) {
+        invocation.return_value(new GLib.Variant('(bs)', [ok, message]));
+    }
+
+    _guardWindowMutation(invocation, allowedPurposes) {
+        const eligibility = this._activityPolicy.mutationEligibility(
+            invocation.get_sender(), allowedPurposes);
+        if (eligibility.allowed)
+            return true;
+        this._returnResult(invocation, false, 'Window operation rejected');
+        return false;
+    }
+
+    _onCapturedEvent(_actor, event) {
+        const observed = capturedPointerEvent(event);
+        if (!observed)
+            return Clutter.EVENT_PROPAGATE;
+
+        const nowMs = monotonicMilliseconds();
+        const trustedEvent = this._trustedEvent;
+        const sameTrustedSource = trustedEvent?.sourceDevice === null ||
+            observed.source_device === trustedEvent?.sourceDevice;
+        if (trustedEvent?.class === 'scroll' && observed.class === 'scroll' &&
+            sameTrustedSource &&
+            generatedScrollMatches(observed, trustedEvent.direction)) {
+            trustedEvent.sourceDevice ??= observed.source_device;
+            this._recordVirtualInputEcho(
+                trustedEvent.sequence, observed.class, nowMs,
+                observed.scroll_direction, observed.source_device);
+        }
+        const trustedButton = trustedEvent !== null &&
+            (trustedEvent.class === 'button_press' ||
+                trustedEvent.class === 'button_release') &&
+            observed.class === trustedEvent.class &&
+            observed.button === trustedEvent.button;
+        const trusted = trustedEvent !== null &&
+            nowMs <= trustedEvent.deadlineMs &&
+            (observed.class === 'motion'
+                ? observed.class === trustedEvent.class &&
+                    observed.x === trustedEvent.x && observed.y === trustedEvent.y
+                : trustedButton || observed.class === 'scroll' &&
+                    observed.class === trustedEvent.class &&
+                    sameTrustedSource &&
+                    generatedScrollMatches(
+                        observed, trustedEvent.direction));
+        if (trusted) {
+            if (observed.class !== 'scroll') {
+                this._recordVirtualInputEcho(
+                    trustedEvent.sequence, observed.class, nowMs,
+                    null, observed.source_device);
+            }
+            if (observed.class !== 'scroll' ||
+                observed.scroll_direction === trustedEvent.direction)
+                this._clearTrustedEvent();
+        }
+        if (!trusted)
+            this._activityPolicy.observePointer(observed, nowMs);
+        if (this._activityPolicy.publicState(
+            monotonicMilliseconds()).expectation?.status === 'armed')
+            this._scheduleExpectationTimeout();
+        else
+            this._clearExpectationTimer();
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _ensureVirtualPointer() {
+        this._virtualPointer ??= Clutter.get_default_backend()
+            .get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    }
+
+    _beginVirtualInputDelivery(eventClass) {
+        const sequence = ++this._virtualInputSequence;
+        this._lastVirtualInputDelivery = {
+            sequence,
+            class: eventClass,
+            requested_at_ms: monotonicMilliseconds(),
+            echo_observed: false,
+            echo_at_ms: null,
+            echo_direction: null,
+            echo_source_device: null,
+            echo_count: 0,
+        };
+        return sequence;
+    }
+
+    _recordVirtualInputEcho(
+        sequence, eventClass, nowMs, direction, sourceDevice) {
+        const delivery = this._lastVirtualInputDelivery;
+        if (delivery?.sequence !== sequence || delivery.class !== eventClass)
+            return;
+        delivery.echo_observed = true;
+        delivery.echo_at_ms = nowMs;
+        delivery.echo_direction = direction;
+        delivery.echo_source_device = sourceDevice;
+        delivery.echo_count += 1;
+    }
+
+    _armTrustedEvent(event) {
+        this._trustedEvent = {
+            ...event,
+            deadlineMs: monotonicMilliseconds() +
+                EXPECTED_SEQUENCE_TIMEOUT_MS,
+        };
+        this._trustedEventTimerId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            EXPECTED_SEQUENCE_TIMEOUT_MS + 1,
+            () => {
+                this._trustedEventTimerId = 0;
+                this._trustedEvent = null;
+                return GLib.SOURCE_REMOVE;
+            });
+    }
+
+    _clearTrustedEvent() {
+        if (this._trustedEventTimerId) {
+            GLib.source_remove(this._trustedEventTimerId);
+            this._trustedEventTimerId = 0;
+        }
+        this._trustedEvent = null;
+    }
+
+    _onFocusWindowChanged() {
+        this._activityPolicy.observeFocus(
+            this._currentFocus(), monotonicMilliseconds());
+        if (!this._activityPolicy.publicState(
+            monotonicMilliseconds()).focus_expectation)
+            this._clearFocusExpectationTimer();
+        if (this._activityPolicy.publicState(
+            monotonicMilliseconds()).expectation?.status !== 'armed')
+            this._clearExpectationTimer();
+    }
+
+    _currentFocus() {
+        const window = global.display.focus_window;
+        return {
+            window_id: window ? Number(window.get_id()) : null,
+            pid: window ? Number(window.get_pid?.()) : null,
+        };
+    }
+
+    _pollPointerPosition() {
+        try {
+            const [x, y, modifiers] = global.get_pointer();
+            this._sampledPointer = {x, y};
+            this._activityPolicy.observePointerPosition(x, y);
+            const trustedEvent = this._trustedEvent;
+            const trustedButton = trustedEvent !== null &&
+                (trustedEvent.class === 'button_press' ||
+                    trustedEvent.class === 'button_release') &&
+                this._activityPolicy.mutationEligibility(
+                    trustedEvent.callerId, ['pointer_click']).allowed;
+            const buttonMask = trustedButton
+                ? pointerButtonMask(trustedEvent.button)
+                : null;
+            const pressed = buttonMask === null
+                ? null
+                : (Number(modifiers) & buttonMask) !== 0;
+            const expectedPressed = trustedEvent?.class === 'button_press';
+            if (pressed !== null && pressed === expectedPressed) {
+                this._recordVirtualInputEcho(
+                    trustedEvent.sequence, trustedEvent.class,
+                    monotonicMilliseconds(), null,
+                    'compositor-button-state');
+                this._clearTrustedEvent();
+            }
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    _scheduleExpectationTimeout() {
+        this._clearExpectationTimer();
+        this._expectationTimerId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            EXPECTED_SEQUENCE_TIMEOUT_MS + 1,
+            () => {
+                this._expectationTimerId = 0;
+                this._activityPolicy.tick(monotonicMilliseconds());
+                return GLib.SOURCE_REMOVE;
+            });
+    }
+
+    _clearExpectationTimer() {
+        if (!this._expectationTimerId)
+            return;
+        GLib.source_remove(this._expectationTimerId);
+        this._expectationTimerId = 0;
+    }
+
+    _scheduleFocusExpectationTimeout() {
+        this._clearFocusExpectationTimer();
+        this._focusExpectationTimerId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            EXPECTED_SEQUENCE_TIMEOUT_MS + 1,
+            () => {
+                this._focusExpectationTimerId = 0;
+                this._activityPolicy.tick(monotonicMilliseconds());
+                return GLib.SOURCE_REMOVE;
+            });
+    }
+
+    _clearFocusExpectationTimer() {
+        if (!this._focusExpectationTimerId)
+            return;
+        GLib.source_remove(this._focusExpectationTimerId);
+        this._focusExpectationTimerId = 0;
+    }
+
+    _registerResumeAccelerator(shortcut) {
+        let action = Meta.KeyBindingAction.NONE;
+        let signal = 0;
+        try {
+            action = global.display.grab_accelerator(
+                shortcut.accelerator, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT);
+            if (action !== Meta.KeyBindingAction.NONE) {
+                const name = Meta.external_binding_name_for_action(action);
+                signal = global.display.connect('accelerator-activated',
+                    (_display, activatedAction) => {
+                        if (activatedAction === action && this._resumeAccelerator?.action === action)
+                            this._resumeFromShortcut();
+                    });
+                Main.wm.allowKeybinding(name,
+                    Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW);
+                return {action, signal, name};
+            }
+        } catch (_) {
+            if (signal)
+                global.display.disconnect(signal);
+            if (action !== Meta.KeyBindingAction.NONE)
+                global.display.ungrab_accelerator(action);
+        }
+        log('Codex Computer Use could not register its native resume shortcut');
+        return null;
+    }
+
+    _unregisterResumeAccelerator(registration) {
+        if (!registration)
+            return;
+        const {action, signal, name} = registration;
+        global.display.disconnect(signal);
+        Main.wm.allowKeybinding(name, Shell.ActionMode.NONE);
+        global.display.ungrab_accelerator(action);
+    }
+
+    _resumeFromShortcut() {
+        if (Main.sessionMode.isLocked || Main.sessionMode.isGreeter)
+            return;
+        const pause = loadTrustedPersistedPause(GLib.getenv('XDG_RUNTIME_DIR'));
+        if (!pause)
+            return;
+
+        this._activityPolicy.hydratePersistedPause(pause);
+        if (!this._activityPolicy.authorizePauseNotification(
+            pause.pause_id, pause.session_marker, pause.purpose))
+            return;
+
+        if (this._decisionPolicy.recordNativeResume(pause.pause_id)) {
+            this._notifications.get(pause.pause_id)?.destroy(
+                MessageTray.NotificationDestroyedReason.DISMISSED);
+        }
+    }
+
+    _createNotificationSource(pauseId) {
+        const source = new MessageTray.Source({
+            title: 'Codex Computer Use',
+            iconName: 'dialog-warning-symbolic',
+        });
+        source.connect('destroy', () => {
+            if (this._notificationSources.get(pauseId) === source)
+                this._notificationSources.delete(pauseId);
+        });
+        Main.messageTray.add(source);
+        this._notificationSources.set(pauseId, source);
+        return source;
+    }
+
+    _presentPauseNotification(pauseId, purposeCode) {
+        let presentation = null;
+        try {
+            presentation = this._decisionPolicy.present(
+                pauseId, purposeCode);
+            if (!presentation.created &&
+                !this._notifications.has(pauseId)) {
+                // A source teardown can race its notification destroy signal.
+                // Repair only the missing object here; never churn a still-live
+                // notification during ordinary status polling.
+                this._decisionPolicy.recordDismissed(pauseId);
+                this._notificationSources.get(pauseId)?.destroy(
+                    MessageTray.NotificationDestroyedReason.SOURCE_CLOSED);
+                presentation = this._decisionPolicy.present(
+                    pauseId, purposeCode);
+            }
+            if (presentation.created) {
+                this._showHumanControlNotification(
+                    pauseId, presentation.purpose_label,
+                    presentation.allow_sound);
+            }
+            return {ok: true, created: presentation.created};
+        } catch (_) {
+            if (presentation?.created) {
+                this._decisionPolicy.recordDismissed(pauseId);
+                this._notificationSources.get(pauseId)?.destroy(
+                    MessageTray.NotificationDestroyedReason.SOURCE_CLOSED);
+            }
+            return {ok: false, created: false};
+        }
+    }
+
+    _recoverPauseNotification(pauseId, purposeCode) {
+        let presentation = null;
+        try {
+            presentation = this._decisionPolicy.present(
+                pauseId, purposeCode);
+            if (!presentation.created) {
+                // Recovery is explicit and one-shot. Recreate the same resident
+                // surface without replaying sound or changing pause identity.
+                this._decisionPolicy.recordDismissed(pauseId);
+                this._notifications.get(pauseId)?.destroy(
+                    MessageTray.NotificationDestroyedReason.SOURCE_CLOSED);
+                this._notificationSources.get(pauseId)?.destroy(
+                    MessageTray.NotificationDestroyedReason.SOURCE_CLOSED);
+                presentation = this._decisionPolicy.present(
+                    pauseId, purposeCode);
+            }
+            if (presentation.created) {
+                this._showHumanControlNotification(
+                    pauseId, presentation.purpose_label,
+                    presentation.allow_sound);
+            }
+            return {ok: true, created: presentation.created};
+        } catch (_) {
+            if (presentation?.created) {
+                this._decisionPolicy.recordDismissed(pauseId);
+                this._notificationSources.get(pauseId)?.destroy(
+                    MessageTray.NotificationDestroyedReason.SOURCE_CLOSED);
+            }
+            return {ok: false, created: false};
+        }
+    }
+
+    _showHumanControlNotification(pauseId, purposeLabel, allowSound) {
+        const source = this._createNotificationSource(pauseId);
+        const shortcutHint = this._resumeAccelerator
+            ? ` You can also press ${this._resumeShortcut.label} to resume.`
+            : '';
+        const notificationParams = {
+            source,
+            title: 'Computer Use paused',
+            body: `The agent needs mouse control to ${purposeLabel}. ` +
+                'Are you done using the mouse?' + shortcutHint,
+            iconName: 'dialog-warning-symbolic',
+            urgency: MessageTray.Urgency.CRITICAL,
+            resident: true,
+            forFeedback: true,
+            isTransient: false,
+            acknowledged: false,
+        };
+        const notification = new MessageTray.Notification(notificationParams);
+        notification.addAction('Resume Computer Use', () => {
+            if (this._decisionPolicy.recordResume(pauseId)) {
+                notification.destroy(
+                    MessageTray.NotificationDestroyedReason.DISMISSED);
+            }
+        });
+        notification.addAction('Keep control', () => {
+            if (this._decisionPolicy.recordKeepControl(pauseId)) {
+                notification.body = 'You have control. Select Resume Computer Use when you are ready.' +
+                    shortcutHint;
+                notification.acknowledged = true;
+            }
+        });
+        notification.connect('destroy', () => {
+            this._decisionPolicy.recordDismissed(pauseId);
+            this._notifications.delete(pauseId);
+        });
+        this._notifications.set(pauseId, notification);
+        source.addNotification(notification);
+        if (allowSound && source.policy.enableSound)
+            playHumanControlWarningSound();
     }
 
     _listWindows() {
@@ -322,6 +1404,153 @@ class WindowControlDBus extends GObject.Object {
         return basename.startsWith('computer-use-linux-gnome-extension-');
     }
 });
+
+function emptyDecision(sessionMarker, pauseId) {
+    return {
+        session_marker: sessionMarker,
+        pause_id: pauseId,
+        decision: null,
+        resume_token: null,
+        caller_authorized: false,
+    };
+}
+
+function dbusUniqueNameHasOwner(uniqueName) {
+    if (typeof uniqueName !== 'string' || !uniqueName.startsWith(':'))
+        return true;
+    try {
+        const reply = Gio.DBus.session.call_sync(
+            'org.freedesktop.DBus',
+            '/org/freedesktop/DBus',
+            'org.freedesktop.DBus',
+            'NameHasOwner',
+            new GLib.Variant('(s)', [uniqueName]),
+            new GLib.VariantType('(b)'),
+            Gio.DBusCallFlags.NONE,
+            -1,
+            null);
+        return reply.deep_unpack()[0] === true;
+    } catch (_) {
+        return true;
+    }
+}
+
+function monotonicMilliseconds() {
+    return Math.floor(GLib.get_monotonic_time() / 1_000);
+}
+
+function scrollContinuousDelta(direction) {
+    switch (direction) {
+    case 'up':
+        return {x: 0, y: -10};
+    case 'down':
+        return {x: 0, y: 10};
+    case 'left':
+        return {x: -10, y: 0};
+    case 'right':
+        return {x: 10, y: 0};
+    default:
+        return null;
+    }
+}
+
+function pointerButtonMask(button) {
+    switch (Number(button)) {
+    case 1:
+        return Number(Clutter.ModifierType.BUTTON1_MASK);
+    case 2:
+        return Number(Clutter.ModifierType.BUTTON2_MASK);
+    case 3:
+        return Number(Clutter.ModifierType.BUTTON3_MASK);
+    default:
+        return null;
+    }
+}
+
+function generatedScrollMatches(observed, direction) {
+    if (observed.scroll_direction === direction)
+        return true;
+    if (observed.scroll_direction !== null)
+        return false;
+    switch (direction) {
+    case 'up':
+        return observed.scroll_delta_y < 0;
+    case 'down':
+        return observed.scroll_delta_y > 0;
+    case 'left':
+        return observed.scroll_delta_x < 0;
+    case 'right':
+        return observed.scroll_delta_x > 0;
+    default:
+        return false;
+    }
+}
+
+function scrollDirectionName(value) {
+    switch (value) {
+    case Clutter.ScrollDirection.UP:
+        return 'up';
+    case Clutter.ScrollDirection.DOWN:
+        return 'down';
+    case Clutter.ScrollDirection.LEFT:
+        return 'left';
+    case Clutter.ScrollDirection.RIGHT:
+        return 'right';
+    default:
+        return null;
+    }
+}
+
+function capturedPointerEvent(event) {
+    const eventType = event.type();
+    let eventClass = null;
+    let pointerRelated = true;
+    if (eventType === Clutter.EventType.MOTION)
+        eventClass = 'motion';
+    else if (eventType === Clutter.EventType.BUTTON_PRESS)
+        eventClass = 'button_press';
+    else if (eventType === Clutter.EventType.BUTTON_RELEASE)
+        eventClass = 'button_release';
+    else if (eventType === Clutter.EventType.SCROLL)
+        eventClass = 'scroll';
+    else if (![
+        Clutter.EventType.TOUCH_BEGIN,
+        Clutter.EventType.TOUCH_UPDATE,
+        Clutter.EventType.TOUCH_END,
+        Clutter.EventType.TOUCH_CANCEL,
+    ].includes(eventType))
+        pointerRelated = false;
+
+    if (!pointerRelated)
+        return null;
+
+    const [x, y] = event.get_coords();
+    const device = event.get_source_device?.() ?? event.get_device?.();
+    const sourceDevice = device?.get_device_name?.() ??
+        device?.get_name?.() ?? null;
+    let scrollDeltaX = null;
+    let scrollDeltaY = null;
+    if (eventClass === 'scroll') {
+        try {
+            [scrollDeltaX, scrollDeltaY] = event.get_scroll_delta();
+        } catch (_) {}
+    }
+    return {
+        class: eventClass,
+        x,
+        y,
+        scroll_direction: eventClass === 'scroll'
+            ? scrollDirectionName(event.get_scroll_direction())
+            : null,
+        scroll_delta_x: scrollDeltaX,
+        scroll_delta_y: scrollDeltaY,
+        button: eventClass === 'button_press' ||
+            eventClass === 'button_release'
+            ? Number(event.get_button())
+            : null,
+        source_device: sourceDevice,
+    };
+}
 
 function clientTypeName(value) {
     if (value === undefined || value === null)

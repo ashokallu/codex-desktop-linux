@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-feature-portfolio
+name: Positive - assess optional Linux features
+description: Feature portfolio decisions for the custom package belong to the skill.
+tags: [trigger, positive]
+inputs:
+  prompt: "Review the optional codex-desktop Linux features and recommend which ones belong in our next custom build."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_feature_portfolio
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

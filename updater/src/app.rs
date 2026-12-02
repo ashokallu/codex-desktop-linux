@@ -544,7 +544,7 @@ async fn check(
 
     if config.notifications {
         let _ = notify::send(
-            "codex-desktop update ready",
+            "rosterloom update ready",
             &format!(
                 "Version {} has been rebuilt from OpenAI's signed Linux package.",
                 metadata.version
@@ -705,7 +705,7 @@ async fn install_ready_with_launcher(
         state.waiting_for_app_exit_auto_install =
             !state.install_after_app_exit_requested && config.auto_install_on_app_exit;
         state.save_updater(&paths.state_file)?;
-        println!("Update is ready; close ChatGPT Community to install it.");
+        println!("Update is ready; close Rosterloom to install it.");
         return Ok(());
     }
     if !explicit_retry && auth_retry_blocked {
@@ -797,7 +797,7 @@ async fn install_ready_with_launcher(
     let _ = cache_cleanup::prune(&paths.cache_dir, &config.workspace_root, state);
     if config.notifications {
         let _ = notify::send(
-            "codex-desktop updated",
+            "rosterloom updated",
             &format!("Installed {}.", state.installed_version),
         );
     }
@@ -860,7 +860,7 @@ fn fail_update_with<T>(
 ) -> Result<T> {
     let notification = should_notify_failure(config, state, previous).then(|| {
         format!(
-            "Update check failed{}: {}. Run codex-update-manager diagnose.",
+            "Update check failed{}: {}. Run rosterloom-update-manager diagnose.",
             state
                 .candidate_version
                 .as_deref()
@@ -871,7 +871,7 @@ fn fail_update_with<T>(
     });
     let result = fail(state, paths, error);
     if let Some(body) = notification {
-        send("codex-desktop update failed", &body);
+        send("rosterloom update failed", &body);
     }
     result
 }
@@ -1549,11 +1549,11 @@ if [ "$1" = "-V" ]; then
 fi
 if [ "$1" = "-q" ] || [ "$1" = "-qp" ]; then
   if [ "$3" = "%{NAME}" ]; then
-    printf 'codex-desktop\n'
+    printf 'rosterloom\n'
   elif [ "$3" = "%{VERSION}-%{RELEASE}" ]; then
     printf '2026.09.06-1.fc42\n'
   else
-    printf 'codex-desktop\t2026.09.06-1.fc42\tx86_64\n'
+    printf 'rosterloom\t2026.09.06-1.fc42\tx86_64\n'
   fi
   exit 0
 fi
@@ -1577,12 +1577,12 @@ exit 90
         };
         let script = r#"#!/bin/sh
 set -eu
-if [ "$1" = "-Q" ] && [ "$2" = "codex-desktop" ]; then
-  printf 'codex-desktop 2026.09.06-1\n'
+if [ "$1" = "-Q" ] && [ "$2" = "rosterloom" ]; then
+  printf 'rosterloom 2026.09.06-1\n'
   exit 0
 fi
 if [ "$1" = "-Qip" ] || [ "$1" = "-Qi" ]; then
-  printf 'Name            : codex-desktop\n'
+  printf 'Name            : rosterloom\n'
   printf 'Version         : 2026.09.06-1\n'
   printf 'Architecture    : x86_64\n'
   exit 0
@@ -1625,7 +1625,7 @@ exit 90
         let temp = tempfile::tempdir()?;
         let paths = fixture_paths(temp.path());
         paths.ensure_dirs()?;
-        let package = temp.path().join("codex-desktop.deb");
+        let package = temp.path().join("rosterloom.deb");
         fs::write(&package, b"package")?;
         let fake_pkexec = write_fake_pkexec(temp.path())?;
         let invocation_count = temp.path().join("pkexec-count");
@@ -1728,7 +1728,7 @@ exit 90
         let temp = tempfile::tempdir()?;
         let paths = fixture_paths(temp.path());
         paths.ensure_dirs()?;
-        let package = temp.path().join("codex-desktop.deb");
+        let package = temp.path().join("rosterloom.deb");
         fs::write(&package, b"package")?;
         env::set_var(
             "CODEX_UPDATE_MANAGER_TEST_PKEXEC_PATH",
@@ -1767,7 +1767,7 @@ exit 90
         let temp = tempfile::tempdir()?;
         let paths = fixture_paths(temp.path());
         paths.ensure_dirs()?;
-        let package = temp.path().join("codex-desktop.deb");
+        let package = temp.path().join("rosterloom.deb");
         fs::write(&package, b"package")?;
 
         let mut previous = ready_state(package);
@@ -1886,7 +1886,7 @@ exit 90
 
     #[test]
     fn interrupted_check_keeps_auth_retry_suppressed() {
-        let mut state = ready_state(Path::new("/tmp/codex-desktop.deb").to_path_buf());
+        let mut state = ready_state(Path::new("/tmp/rosterloom.deb").to_path_buf());
         state.block_install_auth_retry();
         state.status = UpdateStatus::CheckingUpstream;
         state.error_message = None;
@@ -2039,7 +2039,7 @@ exit 90
         let dir = tempfile::tempdir()?;
         let paths = fixture_paths(dir.path());
         paths.ensure_dirs()?;
-        let package = dir.path().join("codex-desktop.rpm");
+        let package = dir.path().join("rosterloom.rpm");
         fs::write(&package, b"rpm fixture")?;
         let fake_rpm = write_fake_rpm_recovery_command(dir.path(), true)?;
         let _package_manager_paths = install::test_program_path_overrides(Some(&fake_rpm), None);
@@ -2060,7 +2060,7 @@ exit 90
         let dir = tempfile::tempdir()?;
         let paths = fixture_paths(dir.path());
         paths.ensure_dirs()?;
-        let package = dir.path().join("codex-desktop.rpm");
+        let package = dir.path().join("rosterloom.rpm");
         fs::write(&package, b"rpm fixture")?;
         let fake_rpm = write_fake_rpm_recovery_command(dir.path(), false)?;
         let _package_manager_paths = install::test_program_path_overrides(Some(&fake_rpm), None);
@@ -2082,7 +2082,7 @@ exit 90
         paths.ensure_dirs()?;
         let package = dir
             .path()
-            .join("codex-desktop-2026.09.06-1-x86_64.pkg.tar.zst");
+            .join("rosterloom-2026.09.06-1-x86_64.pkg.tar.zst");
         fs::write(&package, b"pacman fixture")?;
         let fake_pacman = write_fake_pacman_recovery_command(dir.path(), true)?;
         let _package_manager_paths = install::test_program_path_overrides(None, Some(&fake_pacman));
@@ -2105,7 +2105,7 @@ exit 90
         paths.ensure_dirs()?;
         let package = dir
             .path()
-            .join("codex-desktop-2026.09.06-1-x86_64.pkg.tar.zst");
+            .join("rosterloom-2026.09.06-1-x86_64.pkg.tar.zst");
         fs::write(&package, b"pacman fixture")?;
         let fake_pacman = write_fake_pacman_recovery_command(dir.path(), false)?;
         let _package_manager_paths = install::test_program_path_overrides(None, Some(&fake_pacman));
@@ -2497,7 +2497,7 @@ exit 90
     #[test]
     fn failed_executable_staging_preserves_the_destination() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let installed = temp.path().join("codex-update-manager");
+        let installed = temp.path().join("rosterloom-update-manager");
         fs::write(&installed, b"previous executable")?;
 
         let error = stage_executable(&temp.path().join("missing-source"), &installed)
@@ -2521,7 +2521,7 @@ exit 90
 
         let temp = tempfile::tempdir()?;
         let source = temp.path().join("source.fifo");
-        let installed = temp.path().join("codex-update-manager");
+        let installed = temp.path().join("rosterloom-update-manager");
         let source_name = CString::new(source.as_os_str().as_bytes())?;
         // A FIFO keeps the executable writer open until the test closes its
         // input, so the competing fork always falls inside the copy window.
@@ -2679,8 +2679,8 @@ exit 90
     fn successful_self_replacement_restarts_on_new_binary_and_next_build_uses_it() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let source = env::current_exe()?;
-        let installed = temp.path().join("codex-update-manager");
-        let replacement = temp.path().join("codex-update-manager.new");
+        let installed = temp.path().join("rosterloom-update-manager");
+        let replacement = temp.path().join("rosterloom-update-manager.new");
         let package = temp.path().join("candidate.deb");
         let fake_pkexec = temp.path().join("fake-pkexec");
         let install_started = temp.path().join("install-started");
@@ -2786,8 +2786,8 @@ exit 90
     fn self_replacement_requires_installed_state_readback_before_exit() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let source = env::current_exe()?;
-        let installed = temp.path().join("codex-update-manager");
-        let replacement = temp.path().join("codex-update-manager.new");
+        let installed = temp.path().join("rosterloom-update-manager");
+        let replacement = temp.path().join("rosterloom-update-manager.new");
         let package = temp.path().join("candidate.deb");
         let fake_pkexec = temp.path().join("fake-pkexec");
         let install_started = temp.path().join("install-started");

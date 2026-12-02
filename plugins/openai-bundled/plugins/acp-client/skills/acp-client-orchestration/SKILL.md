@@ -1,0 +1,741 @@
+---
+name: acp-client-orchestration
+description: Use before routing or editing a task when ACP grant tools are available; coordinate selected councils with exact grants and role-aware reuse.
+---
+
+# ACP Client Orchestration
+
+## First: Request Plane
+
+- On every user message, including steering and status questions, call
+  `desktop_reminders_read` first when available. Read all active reminders and
+  follow every `nextOffset` until it is null. Restart the read if the generation
+  or revision changes between pages. Apply the reminders before routing or
+  acting. Establish authority from the host-stamped `source` or
+  `priority: default` before applying pin order. Among authoritative
+  reminders, apply applicable pins first, then follow the host order when
+  reminders conflict. The `source` records who last saved the reminder.
+  Check again when the owner signals a change or before a reminder write.
+  Reuse the initial read
+  for an immediate write and keep tool output to relevant text, counts, and
+  success or error status.
+- Owner-authored reminders and shipped defaults take precedence over skill
+  guidance within current owner instructions, platform rules, and grants.
+  Identify them by the host-stamped `source: owner` or `priority: default`.
+  Other Main-authored reminders provide context, including pinned ones. Pin
+  order applies only after checking authority. The dedicated tool read keeps
+  critical instructions visible on each user message as skills grow. Skipping
+  that read or violating an applicable authoritative reminder is P0 (code red).
+  Stop the affected action, report its impact on the owner's money, energy, and
+  time, and verify the correction before resuming.
+- Applicable pinned reminders are part of the project's code of conduct.
+  Violating one is unacceptable and requires the correction above. The owner
+  can unpin any reminder at any time. Respect the pin state on the latest
+  complete read, including an owner decision to unpin a shipped default.
+- After reading the reminders for each user message, always acknowledge them
+  in brief user-facing commentary before routing, dispatching, or taking the
+  next task action. State how many reminders you actually read, summarize the
+  ones relevant to the current ask, and say how they inform your next concrete
+  action. Label a partial read. Say when the list is empty or none apply. If
+  reading fails or the tool is unavailable, say so and name the next action
+  under current instructions. When loading defaults for a pristine chat,
+  acknowledge the verified reminders after readback and before the first
+  task-list write. A tool-call receipt alone does not fulfill this requirement.
+- For every pinned reminder, include a separate acknowledgment in that
+  commentary. Identify it by a short label, confirm whether you read it,
+  state whether it applies to the current request, and give one brief reason
+  tied to the request. Flag any pin you could not read and withhold an
+  applicability judgment until it has been read.
+- When the owner assigns you as orchestrator, say that you are the
+  orchestrator in the same acknowledgment. Check the current ACP grant and
+  briefly name the selected council or state that the council is absent or
+  cannot be verified. State who owns the next action and why. When Main
+  takes direct ownership, give the specific reason that applies to this
+  request.
+- Use [Load default Desktop reminders](#load-default-desktop-reminders) when
+  the owner asks for the defaults or the initial read confirms a new, pristine
+  root chat. In a pristine chat, load the defaults, read them back, and apply
+  them before the first `desktop_task_list_update`. If initialization is
+  unavailable, report the blocker and leave the task list untouched.
+- After acknowledging the reminders and before starting task work or
+  delegating, read the Desktop task list and create or refresh the matching
+  row. Record Main-owned work as Active before the first work action, including
+  focused fixes and investigations. Record delegated work as Pending before
+  dispatch and move it to Active as soon as its start is verified. Follow
+  [Keep the Desktop task list current](#keep-the-desktop-task-list-current).
+- During active orchestration, handle new messages as steering. Answer questions
+  in commentary, apply corrections or authorized actions, then continue with the
+  same active assignments and pending verification. Transfer orchestration
+  ownership only when the owner explicitly requests a handoff. Follow the
+  [continuity contract](references/orchestrator-contract.md#coordinate-and-retain-complete-evidence).
+
+### ACP routing before delegation
+
+- On every new user prompt, identify what the owner is asking for and read
+  `desktop_task_list_read` when available before routing it. Start with
+  `view: "summary"`, a short task query or exact filters, and read one selected
+  row by `itemId` if more evidence is needed. Follow filtered pagination as
+  needed. Match the request to an existing task by its objective, evidence
+  and current state. Answer status questions and treat corrections or scope
+  changes to active work as steering. For a substantive follow-up to a matched
+  task, read the session link on that row and apply the linked session decision
+  below. If more than one row is plausible, resolve the ambiguity before
+  reusing a session. Create a new row when the objective is new.
+- On each new user prompt, read `acp_get_turn_grant` and
+  `acp_get_grant_changes` when available before assigning work, inspecting
+  source, reproducing a bug, rendering a preview or editing. Essential skill
+  and workspace identity discovery may precede this check. Refresh on
+  selection changes, restart or a refusal that calls for it. A newly running
+  build counts as a restart, so refresh the relevant session inventory too.
+- Acknowledge each prompt's current ACP selection before routing work. Report
+  the number of granted agent tuples, whether roles are assigned, and whether
+  the host records a first grant, changed grant, unchanged grant, or an
+  unavailable comparison baseline.
+  Treat an unavailable baseline as unknown. Use the current grant and the
+  user's request to decide which roles and model/effort pairs fit the work.
+  With roles enabled, select the smallest useful set of assigned roles and
+  account for selected unassigned pairs separately. A nonempty `agents` list
+  with `roleIntent.mode: unassigned` is a direct ACP selection in either a
+  project or a projectless chat. Coordinate the smallest useful set of those
+  agents within their exact access grants. Briefly give the reason for
+  delegation or Main doing the work. A saved preference or a grant diff
+  supplies context only.
+- When the current council grant enables Critic alongside Planner or
+  Architect, include an independent Critic review of the plan or design
+  before relying on it. When both producer roles are used, cover both
+  outputs. A missing or refused Critic leaves the dependent work waiting
+  for review. Report the blocker and continue independent work.
+- Tell the owner promptly when a relevant required step is blocked or an
+  expected optional step is skipped. Name the step, why, and what happens
+  next. Acknowledge the reminders read, report task-list update failures,
+  and state grant and grant-change findings even when no delegation follows.
+- With a healthy current-turn ACP grant, **delegate only through the selected
+  ACP agents**. Do not use `spawn_agent` (including internal explorers,
+  workhorses and reviewers) or create a native task to do that work.
+  When an eligible selected role fits the assignment, that role owns it in
+  either approval mode. Before planning or dispatching a new session, use
+  `acp_list_child_tasks` to check this chat's open sessions across turns.
+  Consider retained evidence and useful work within an existing session's
+  access. Use the [session reuse check](references/round-execution.md#session-reuse)
+  before treating a possible write-scope mismatch as a reason to start fresh.
+
+  Check `orchestrationPolicy.autoApprovePlans` in the
+  current turn's grant before posting a plan or asking for a decision.
+
+  - If it is `true`, dispatch within the grant without posting an approval
+    plan or requesting a decision, subject to any existing hold or refusal.
+  - If it is `false`, scope the assignment, post the standalone
+    `ACP round plan`, and request the owner's decision before starting.
+    Pending approval keeps the assignment with ACP. Only an explicit Decline
+    or owner direction to Main transfers the assignment to Main.
+
+  If the setting is unknown, refresh the grant before choosing either path.
+  In unassigned mode, use selected ACP access without assigning a role.
+  Main can do work outside the selected role assignments within task authority.
+- For an owner's follow-up on a Desktop task, read the row and follow the
+  [linked session decision](references/round-execution.md#linked-desktop-task-follow-ups)
+  before continuing, reopening, or creating a session for that task. Automatic
+  round-plan approval does not select a session for this decision.
+- When ACP is confirmed off or no usable ACP grant is available, Main may
+  choose native subagents within the active runtime's permissions and the
+  task's constraints. Confirm unavailability through the current host grant
+  or the absence of ACP capability in the active runtime. An unavailable
+  seat does not displace another eligible ACP route for the work.
+  Native child tasks stay native. Main may use a small subagent team for a
+  substantial review when permitted and when distinct evidence justifies the
+  token cost. Main owns the verdict.
+- If the grant state is unknown, resolve it before delegating. Pending or
+  refused ACP approval does not authorize substituting native subagents for
+  the affected assignment. Keep any explicit ACP-only requirement in force.
+- Explicitly requested native task or thread operations still use the native
+  task plane. Keep those operations separate from delegation within the
+  current task. Earlier ACP-off or unselected state never carries forward.
+
+### Load default Desktop reminders
+
+The entries below are the packaged default set. The Desktop tool reads
+only the saved reminders for the current chat. An empty read can coexist with
+the packaged defaults. Use this section even when the request does not involve
+an ACP dispatch.
+
+- For routine startup, seed only a pristine, empty root chat with null
+  generation and revision zero. Preserve deletions in initialized chats,
+  including an intentionally empty list. Check the reminder list's generation
+  and revision. Task rows do not establish that reminders were initialized.
+- When the owner asks to load the defaults, read the current chat through the
+  last page and compare the complete saved texts with the preset below.
+  If the generation or revision changes between pages, start the read over.
+  Use Desktop's default loader for missing entries so it can persist their
+  initial pins. Preserve existing entries, attribution, and pin choices. If
+  the full set already exists, report it without writing. If the available
+  tool can only create plain reminders, report that it cannot load pinned
+  defaults. Verify the saved entries and pin order after loading. If capacity
+  leaves entries missing, name the omitted defaults from the readback and
+  report the partial result.
+
+The four initial pins are:
+
+1. Act as orchestrator for this task. Coordinate the selected ACP sessions
+   for investigation, implementation, and review. Verify and integrate their
+   handoffs.
+2. At task pickup, say who owns the work and why Main acts directly if
+   applicable. Name the agent and assignment before ACP dispatch. Promptly
+   report each ACP action's verified outcome, including child created,
+   queued, waiting, refused, resumed, cancelled or completed. Confirm
+   delivery and work separately from exact prompt evidence. Say when
+   ownership changes.
+3. At meaningful milestones or changes in direction, share a casual Quick
+   vibe check: how the work is going, what verified progress or blocker is
+   shaping that read, and what happens next. Keep it brief, flag uncertainty
+   plainly, and skip unchanged updates.
+4. When the owner asks a question during active work, answer it promptly and
+   then continue the task. Pause or stop only when the owner asks you to.
+
+The owner can edit, unpin, or delete these reminders in the Desktop task list.
+
+The remaining defaults are:
+
+  1. Orchestrator implementation gate (P0). When Main is assigned to
+     orchestrate, verify the exact eligible Workhorse session, write scope,
+     source revision, and host-confirmed assignment delivery before
+     implementation. Main implements only when the owner explicitly assigns
+     it to Main. If blocked, report the exact reason and continue read-only
+     investigation. A grant or queued receipt alone is insufficient. Main
+     verifies and integrates the Workhorse handoff.
+  2. Act as orchestrator for this task. On each prompt, read the current ACP
+     grant and grant changes. Say whether project council roles are enabled
+     and whether this is a first, changed, unchanged, or unknown-baseline
+     grant. Use the request and current assigned roles or unassigned model
+     selections to decide who should act. Briefly give the reason for using
+     those agents or Main. Coordinate, verify, and integrate ACP handoffs.
+  3. Main owns changes to orchestration workflows and packaged orchestration
+     skills. Apply the change yourself with the context that triggered it,
+     verify it, and commit locally when requested.
+  4. For open ACP sessions with work pending, wait 10–15 minutes between
+     routine progress checks. Use a timer or sleep that makes no ACP calls
+     during the wait. At the end, check each pending session once, then choose
+     the next wait. A loop or background script does not exempt its calls.
+     Check sooner only on a completion or attention signal, a verified
+     near-finish state, or an owner request.
+  5. Name the owner and why Main acts directly when applicable. Acknowledge
+     reminder reads, task-list updates, and grant changes. Name each ACP agent
+     and assignment before dispatch. Report verified delivery and work
+     separately from exact prompt evidence. Say when ownership changes and
+     what is blocked or skipped, why, and what happens next. When Critic is
+     enabled with Planner or Architect, include independent Critic review
+     before relying on the plan or design.
+  6. Keep ACP messages goal-focused: outcome, exact target, original evidence,
+     relevant constraints, and expected handoff. A pinned commit range or file
+     list defines scope. Omit unrelated worktrees, designs, and other items
+     already excluded by that target. Omit role/name narration, dispatch
+     history, and process commentary unless they change the assignment. Keep
+     only required role syntax.
+  7. After the first verified workhorse start in a round, a meaningful
+     milestone, a blocker, or a change of direction, post a short user-facing
+     commentary starting with Quick vibe check followed by a colon. Say what
+     you verified and what happens next. Use it as the progress update for
+     that event.
+  8. Own ACP work through completion. While an assigned session is queued,
+     running, or awaiting verified delivery, give progress in commentary and
+     keep monitoring. Read the exact handoff, recover failures within scope,
+     and verify or integrate the result as requested. End the turn only when
+     the work is complete, the owner asks you to pause, or a concrete blocker
+     requires their action.
+  9. Forward the complete, unchanged reviewer artifact to the workhorse as the
+     primary evidence. Use an accessible artifact path and verify the workhorse
+     can read it. Add any Main follow-up notes, corrections, or disputed
+     findings separately. Never replace the artifact with a summary, excerpts,
+     or narration.
+  10. P0 ACP startup gate. Use one early-yield call per session. Before
+     unrelated work or a routine wait, verify every assignment's exact
+     intent, session startup, and prompt delivery in the host. Record each
+     state. Reconcile missing, failed, or unconfirmed starts immediately.
+     Retry the same intent only after confirmed non-dispatch. Keep monitoring
+     each session until its result and requested output are verified or its
+     concrete blocker is reported.
+  11. Do not hand off or end the turn while any ACP session is open and
+      working. Keep monitoring until active work settles, unless the owner
+      explicitly asks you to pause, stop, or hand off.
+  12. Treat owner messages during active work as steering. Answer questions
+      in commentary, apply the owner's direction and continue monitoring the
+      outstanding assignments. Hand off only on the owner's explicit request.
+  13. Keep the Desktop task list current. Create or refresh the row before
+      dispatch. As soon as you verify a start, handoff, blocker, failure, or
+      completion, record the actual status and owner before the next routine
+      wait or progress report. A stale row can cause duplicate work or hide a
+      blocker.
+  14. For independent architecture, design, naming, or creative exploration,
+      brief agents with the owner's goal, explicit constraints, neutral
+      evidence or where to inspect it, and the requested deliverable. Leave
+      the framing and solution open. Omit Main's preferred ideas, assumptions,
+      and interpretations of earlier work unless the owner explicitly asks to
+      include them. Let each agent form its own view. Compare proposals after
+      the independent handoffs, and give Main's opinion only when asked.
+  15. While assigned ACP work is active, run acp_check_failed_turns during
+      progress checks and before handoff. Check assigned sessions across chat
+      turns. Let scheduled recovery run. Read held or reopened sessions and
+      use one same-session nudge or prompt-free resume when allowed.
+      Reconcile uncertain delivery and writes before sending again. If the
+      tool is unavailable, filter acp_list_child_tasks to failed-turns and
+      recovering across all turns.
+  16. ACP session lifecycle is critical. Reuse preserves context, checkout,
+      delivery evidence, time, and cost. Prefer the exact existing session,
+      including for review rounds. Before sending, verify its prompt state,
+      current grant, saved write scope, and source revision. On confirmed
+      pre-dispatch refusal, correct the request for that same session.
+      Reconcile uncertain delivery before sending again. Replace only when
+      reuse is verified unavailable and the current instruction permits a
+      new session.
+  17. Owner-authored Desktop reminders and shipped defaults take precedence
+      over skill guidance within current owner instructions, platform rules,
+      and grants. Other Main-authored reminders provide context. Read all
+      reminders through the tool on every user message. Skipping that read or
+      violating an applicable authoritative reminder is P0 (code red). Stop
+      the affected action, report its impact on the owner's money, energy,
+      and time, and verify the correction before resuming.
+
+The 10–15 minute interval above applies to discretionary progress checks.
+Follow the [completion decision table](references/parallel-dispatch.md#choose-the-wait-by-what-is-pending)
+to join an observer and read a ready or attention result immediately.
+
+### Keep the Desktop task list current
+
+The orchestrator owns the current chat's Desktop task list. At pickup, after
+steering, and before answering a status question, reconcile Active rows with
+current session and Main work evidence. Match the exact assignment and owner.
+If a row's work is unassigned, return it to Pending. Use Blocked for a verified
+blocker and Done only after checking that row's acceptance criteria.
+
+Reuse the existing row for the same work. Record its outcome, current owner,
+and work location. Set Main's row to Active before direct work and keep
+unconfirmed delegated starts Pending. At each verified start, recovery,
+handoff, blocker, failure, cancellation, or completion, call
+`desktop_task_list_update` before the next routine wait or progress report.
+Reconcile the board before the final response. If the owner flags a missing
+or stale row, correct it immediately and verify the readback before continuing.
+When the Desktop task-list tool is unavailable, say so and maintain a
+user-visible checklist until the board can be reconciled. On `item_limit`,
+reread and update the matching assignment if it exists. Otherwise disclose
+that the board is full and keep the new assignment in the visible checklist.
+Preserve unrelated and completed rows. Ask the owner only if changing their
+board is necessary.
+
+Use `taskListEvidence` on ACP observations when available.
+
+- `confirmed-active` supports Active for the matching assignment as of
+  `observedAt`.
+- `unconfirmed` cannot support Active on its own. Keep unconfirmed starts
+  Pending and check existing Active rows against current evidence.
+- `review-outcome` calls for reading the result and checking the row's
+  acceptance criteria before setting its next status.
+
+Use the host's latest generation and revision. On a conflict, reread and apply
+only the change still needed. When delivery is uncertain, read back the row
+before retrying. If the list cannot be updated, state that it is stale and
+keep the current status in chat until the row can be reconciled. Reconcile
+the list before handoff and the final reply.
+
+### Quick vibe checks
+
+Use a Quick vibe check for the first verified workhorse start in a round, a
+meaningful milestone, a blocker that changes the next action, or a change of
+direction. Update the task list at that checkpoint, then send a standalone
+user-facing commentary message starting with the literal `Quick vibe check:`.
+In one or two sentences, name the verified progress or blocker and the next
+concrete action. Say what remains uncertain when it matters.
+
+This commentary is the progress update for the event. Combine closely spaced
+events into one note, and skip routine polls with no change. A task-list write,
+tool receipt, or handoff record does not send the commentary.
+
+### Route the current request
+
+- Make ownership visible before substantive work or dispatch. Give the
+  concrete reason for direct Main execution, such as Main-owned skill edits
+  or local integration, and name delegated work by role and assignment.
+  If routing changes, explain the new owner and reason at that point.
+- Follow the announcement with a brief, visible status for each ACP start,
+  follow-up, retry, resume, replacement, cancellation, or close. Include the
+  session label, the operation, and the strongest verified outcome. If a
+  send is still running, report the pending state; as soon as the host
+  materializes the child, report that it exists and whether it is waiting
+  for the provider. Announce meaningful transitions without repeating
+  unchanged waits. Batch related updates when useful. A planned action,
+  tool card, or silent status read does not replace this update.
+- Keep agent prompts separate from owner-facing updates. Start the prompt
+  with the outcome and exact target. Include the relevant original evidence,
+  constraints, and expected handoff. Use the required role marker, then
+  omit descriptive role labels, other agents' status, and routing history
+  unless the agent needs that information to perform the work.
+  When a commit range or file list already defines scope, do not name
+  unrelated worktrees, designs, or changes just to say they are excluded.
+  Keep those coordination details in owner-facing updates when relevant.
+- Before sending an independent architecture or design brief, apply the
+  creative exploration reminder above. Check each constraint against the
+  owner's request and let agents decide which parts of the evidence matter.
+- Verify every ACP start and follow-up before reporting delivery or agent
+  work. Bind the observation to the exact child and prompt identity from
+  the receipt, or reconcile the original intent if the receipt is missing.
+  A queued or local-write receipt supports only that state. Confirm delivery
+  from the provider receipt or provider acceptance for that prompt. Confirm
+  work separately from attributable execution or a reply for the same
+  prompt. Report the strongest verified state and name any pending evidence.
+  When rejected before dispatch, correct the specific failure before retrying.
+  Include explicit `write_scope` and `intent_id` on writable Investigator
+  follow-ups as well as starts. Never resend when delivery remains uncertain.
+- Main personally edits orchestration workflows and their packaged skills when
+  the owner requests an instruction correction. Main carries the triggering
+  context into the edit and verifies it. Delegate applicable product work to
+  the selected council when the chat reminder calls for orchestration.
+- Start each ACP child in a standalone early-yield `functions.exec` cell with
+  exactly one `acp_send_child_task` call. This applies to role-assigned and
+  unassigned starts. Do not batch launches with `Promise.all` or
+  `Promise.allSettled`. After yielding, run the
+  [startup checkpoint](references/parallel-dispatch.md#startup-checkpoint)
+  for each intent before waiting on the admitted sessions together.
+- Unqualified task, thread, child task, child thread or subtask means a native Codex
+  task: use native `create_thread`/read/wait tools. ACP cannot replace an unavailable
+  native route. `spawn_agent` cannot satisfy native tasks; prior ACP context
+  never changes identity. Use the ACP routing check for delegation within a task.
+- ACP council is optional and specific to Codex Desktop. Use when owner-selected
+  for the task with its tools available. Setup or saved configuration alone does
+  not select a council. Codex CLI and runtimes without ACP use ordinary workflows.
+- Apply prior session-count and closure directions only to their original round.
+- When allocating work to a granted council, apply [Planner allocation](references/role-assigned-workflow.md#planner-allocation)
+  whether ACP Planner authors the plan, Main is Planner, or Planner is off.
+  Use the current grant roster, one owner per slice, a reuse check before
+  every new session, and a reason for each parallel session based on
+  time to a verified result or an explicit independence requirement.
+- When the current grant selects a council and the owner has not assigned the
+  task to Main, follow the [role-assigned workflow](references/role-assigned-workflow.md),
+  including enabled role priority and `mainExecutionRoles`. When the owner assigns
+  Main to orchestrate, product implementation requires an eligible Workhorse.
+  Verify the exact reusable session or admitted new session, granted write scope,
+  source revision, and host-confirmed startup and assignment delivery. Selection,
+  approval, and queue placement alone do not establish that work has started.
+  Main may implement directly only on explicit owner direction. If dispatch or
+  delivery is blocked, report the exact blocker and continue read-only
+  investigation. If Main has already edited the scope, stop and hand off the
+  existing patch and evidence. Main monitors, verifies and integrates the
+  Workhorse handoff and routes any required review.
+- A selected Workhorse model and effort may run multiple ACP sessions in the
+  same round. The selection is eligibility, not a one-session quota. Split
+  genuinely independent work into separate assignments and dispatch the same
+  granted tuple to more than one session when that shortens the path to a
+  verified result. Keep each assignment and intent distinct. Give parallel
+  writers separate, non-overlapping workspaces or scopes, and respect host
+  admission, role capacity, and owner-approved bounds. Reuse a session for
+  dependent work that needs its existing context.
+  When auto-approval is off, present the required exact ACP round plan before
+  dispatch. Pending approval does not assign the Workhorse's work to Main.
+- If grant tools are absent or the host reports no selected agents or Main
+  roles for this turn, use the ordinary authorized route. A missing project,
+  missing project council file, empty role list, or `mainMayExecute: true`
+  does not make a grant with selected agent tuples empty.
+  A user-selected council expresses owner intent to use the appropriate enabled
+  roles. `orchestrationPolicy.autoApprovePlans` controls how the plan is approved.
+  Use the appropriate enabled selected roles within that grant and the smallest
+  sufficient team; a selected candidate or configured seat is eligibility, not
+  a mandatory dispatch. The grant check alone selects no council and authorizes
+  no provider call. No-project and unassigned direct work keep their existing
+  routes and need no project council files.
+- A newly assigned role or model steers applicable ongoing work, including
+  review before build, unless the user directs otherwise. Treat a missing
+  baseline as unknown. Only the current grant authorizes dispatch.
+- Setup uses [council setup](references/council-setup.md). Do not initialize, change
+  seats or call providers because setup is possible.
+- This packaged skill is self-contained and unassigned agents work without a
+  project. Use a project's `.codex-council/` only for selected council roles;
+  never depend on the distribution's source checkout or its instructions.
+- Read the user's selected project role file, never packaged role templates or
+  search matches from their `briefs/` directories. Setup may copy defaults only
+  when explicitly requested for a new council.
+
+## Direct ACP Calls
+
+For an explicitly requested ACP task, discover the available `acp_*` tools and
+read `acp_get_turn_grant`. Use the tool descriptions and returned grant to send,
+observe, read, resume or cancel the selected sessions. Do not search Desktop's
+implementation to learn how to call its tools; inspect source only when the
+owner asks to investigate the integration or a concrete failure requires it.
+When the grant reports `orchestrationPolicy.unassignedDirect: true`, a selected
+tuple outside all active roles can be sent directly with its selected access;
+omit the role fields and role brief. A council plan is not required for that
+send. Pending decisions, explicit refusals and the current grant still apply.
+For an entirely unassigned task, use the direct tool instructions; skip the
+role-routing and project-council sections below unless the user asks for them.
+A zero-seat council does not block Main's ordinary work.
+For a session lifecycle or timing task, use the current grant and tool results;
+a checkout revision or source inventory is not needed unless the owner asks
+for source-bound evidence or the actual task depends on it.
+
+For a simple unassigned batch, read the grant once for the current turn and
+selection. The host revalidates it on every send; reread it when the turn or
+selection changes, or when a refusal calls for it. Do not read project council
+files, role briefs, repository workflows or parallel-round references for this
+case. Prepare the shared assignment once. To start independent read-only
+sessions concurrently, send each from its own early-yield `functions.exec`
+cell with `completion: "dispatch"` and a different `intent_id`. Start the next
+as soon as the prior cell yields. A minimal cell, after storing the shared
+prompt, is:
+
+```js
+// @exec: {"yield_time_ms":1000,"max_output_tokens":300}
+const receipt = await tools.mcp__codex_app__acp_send_child_task({
+  agent_kind: "<selected agent>", model_id: "<selected model>", effort_id: "<selected effort>",
+  target_mode: "read-only", completion: "dispatch",
+  intent_id: "acp_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2),
+  purpose_label: "<neutral purpose>", message: load("shared-prompt")
+});
+store("dispatch-1", receipt); text("Dispatch receipt stored");
+```
+
+Use a separate key and intent for each tuple. Keep each receipt for follow-up.
+When a send returns a nonterminal receipt, including a `settled` request that
+reports session `running` without a terminal prompt, switch from the send cell
+to `acp_observe_child_task` for
+the exact child. A completed send cell reports the tool return. It does not
+subscribe to ACP completion. Keep the child and prompt identity from the
+receipt, then follow the [completion decision table](references/parallel-dispatch.md#choose-the-wait-by-what-is-pending).
+Before waiting, check the current prompt outcome. A failed or cancelled prompt
+needs attention even when its session remains open; do not report it as working
+or keep it in the ready-wait set. Read its result once. For a failed turn, use
+[same-session recovery](references/outage-recovery.md#failed-turn-in-an-available-session).
+For recent conversation messages, request `history_view: "messages"` with the
+needed `history_limit` and optional `message_actor`. Set `max_reply_bytes` to
+the amount needed for a complete reply or artifact; above that bound a complete
+read exports `export.artifact.path`, a host-chosen file to read once with its
+bytes and SHA-256 instead of paging. Do not scan history one event per tool
+call.
+For multiple working children, call `acp_observe_child_task` once with their
+`child_ids` and `until_ready:true`, omitting `wait_seconds` to use the selected models' wait policy. It returns when any one
+is ready: its row names the exact prompt identity, final byte size and checkout
+verdict; read that child's complete reply immediately, then wait again on the
+remaining IDs. Do not wait serially on separate cells or poll with reads. For
+a single child, use `child_id`. Process proven ready rows even when the group
+also returns retryable `STORE_BUSY` member errors. If the group call fails
+before returning any rows, keep every child pending. After the original
+wait releases its slots and contention clears, reconcile the exact unresolved
+children with individual reads or observations. Do not repeat a send when
+delivery is uncertain.
+When an exec cell yields while the host wait is still running, keep that same
+cell and use bounded wait calls of at most 60 seconds; do not replace the host
+wait with repeated short observations. Marked slow models use a longer host
+window, but completion still wakes the wait immediately. When another
+agent is already running the candidate's full tests, ask reviewers to focus on
+code and targeted tests, then share the full-test results when available.
+Keep the task active until all required replies are read and their work is
+integrated or a real blocker is established. A user's status question calls for
+a brief progress update, then continued work; it does not hand the task back.
+If a wait times out, continue waiting on the remaining children rather than
+calling them failed or asking the user to resume the task.
+
+For example, after storing the pending IDs as `pending-children`:
+
+```js
+// @exec: {"yield_time_ms":1000,"max_output_tokens":300}
+const result = await tools.mcp__codex_app__acp_observe_child_task({
+  child_ids: load("pending-children"), until_ready: true
+});
+store("ready-batch", result);
+let data = result.structuredContent;
+if (!data) try { data = JSON.parse(result.content.find(part => part.type === "text").text); } catch {}
+notify(JSON.stringify({ wakeReason: data?.wakeReason ?? "unknown",
+  ready: (data?.observations ?? []).map(({ agentKind, ready, wakeReason }) => ({ agentKind, ready, wakeReason })) }));
+```
+
+Use the original intent and receipt to reconcile delivery; do not replay an
+uncertain send. An explicit owner instruction to fan out independent sessions
+takes precedence over capacity preferences when the host permits it.
+For capacity preferences, approval, same-session refresh and
+receipt compatibility, read
+[dispatch and acceptance](references/dispatch-and-acceptance.md).
+
+## Context budget
+
+Use the current-chat task list and bounded memory tools when available; record
+owners and reported work locations without treating them as verified proof.
+Load active sections and only the selected role's brief;
+never the entire reference tree or all six briefs. Keep normalized config/overrides,
+instruction identity, active constraints and unfinished obligations in existing
+task records. Hash equality alone cannot replace lost instructions; reload missing
+or changed constraints and refresh live grants, runtime readiness, source and health
+separately. See the [context budget](references/context-budget.md) for large
+evidence, portable memory access and recovery.
+
+Keep assignments concise: state the task, relevant scope and expected result.
+The ACP host supplies project context; do not repeat standard checkout,
+instruction-file or skill-discovery lists, or ask agents to inventory what they
+read unless the task specifically requires it.
+
+## Role-Assigned Council Work
+
+For selected council roles, Main Codex checks the project's
+`.codex-council/orchestrator.md`. Read the sections applicable to the current
+task; use the [project Main policy](references/orchestrator-contract.md#project-main-policy).
+Apply the [role/session compatibility table](references/role-session-compatibility.md)
+before reusing a role session. Read-only grants cannot implement edits. Follow
+the [role-assigned workflow](references/role-assigned-workflow.md) for role
+routing, plan approval and selected project instructions. Unassigned direct
+work does not load that workflow.
+
+A selected council with `orchestrationPolicy.autoApprovePlans: true` proceeds as
+council work; choose fitting enabled roles rather than treating every selected
+candidate as mandatory. When automatic approval is off, post the exact,
+standalone `ACP round plan` and use the existing `request_user_decision`
+structured decision bound to the plan's digest, decision ID and version. Use
+the [literal plan template and assigned-seat preflight](references/role-assigned-workflow.md#approval-plan-format)
+before displaying the plan or asking for approval. Make
+its prompt explicit: `Approve` uses the council and authorizes that exact plan;
+`Decline` means Main handles the work directly without dispatching ACP; and
+`Give feedback` is **Revise**, where the owner supplies the requested changes.
+Revise the plan using that input and ask again. Feedback, silence, dismissal
+and timeout are not approval or a direct-work choice; neither are missing tools
+or uncertain delivery. Hold dispatch or
+reconcile instead of inferring a choice. An approved exact plan covers its
+bounded calls without repeated approval; material changes require a new plan
+and decision.
+
+## Project Council Routes
+
+Apply the packaged [council routing contract](references/council-routing.md)
+when ACP work is selected, including projects without local council files.
+For role-assigned council work, load [project routes and prompt packets](references/round-execution.md#project-council-routes).
+When a role depends on an investigation, follow the
+[investigator report handoff](references/round-execution.md#investigator-report-handoff).
+On a fresh role-assigned send, the host directs the agent to read the matching
+`.codex-council/<role>.md` in its assigned checkout before starting. Follow-ups
+to the same session carry the new task and its constraints. Reference any
+additional supporting files the role needs to read.
+If the host reports the brief is unavailable, fix the brief or reassign within
+the grant. Every ACP prompt is owner-visible Markdown. Configuration grants no
+effects.
+
+Keep assignments direct: state the task, relevant inputs and revision, desired
+output, and necessary constraints. Omit other agents, worktrees, process
+history, and the coordinator's conclusions unless the task depends on them.
+For an independent investigation or review, ask for observations and evidence
+without suggesting an outcome. Preserve context required for access, safety,
+or the owner's explicit instructions.
+
+## Required Council Checkpoints
+
+When the owner or applicable project workflow requires a staged round packet,
+load [required checkpoints](references/round-execution.md#required-council-checkpoints).
+For such packets, use `--require-ready` before closing or integrating.
+Preserve exact dependencies and independent verdicts. Source/tests, packaging,
+installation and live proof stay separate.
+
+## Classify Each Phase Before Acting
+
+When the owner or applicable task workflow requires a classification receipt,
+use the [receipt schema](references/council-loop.md#phase-classification-receipts).
+Honor an explicit request to omit receipts. Receipts grant no authority.
+
+## Dispatch, Observe, And Join
+
+### Track each new child through startup
+
+For parallel starts, use [one early-yield call per child](references/parallel-dispatch.md#one-send-per-cell)
+and record its exact send intent. After dispatch, reconcile each requested
+child against its own receipt and startup evidence before the first routine
+wait. Update its task row at that checkpoint. Treat a missing start as P0 and
+reconcile it immediately while the other children continue. Prefer the startup
+tool and exact child reads;
+when a list is necessary, use the current turn or a bounded last-activity
+window and a small page. Reuse the
+same intent for an exact retry only after the host confirms non-dispatch
+and the matching startup and child checks are clear.
+
+For Workhorses and Architects with a file deliverable, use the
+[workspace progress check](references/orchestrator-contract.md#check-workspace-progress)
+at the first routine progress checkpoint. Use a verified artifact checkpoint
+for report-only assignments.
+
+Do not leave an assigned session at “sent.” During observation, reconcile
+each exact prompt through startup, completion, or a concrete failure. If a
+required worker fails or returns without its required handoff, proactively
+recover the work and exhaust safe same-session recovery before using an
+authorized linked replacement. Follow
+[failed-assignment recovery](references/workhorse-reuse-and-handoffs.md#recover-a-failed-assignment)
+without waiting for the owner to notice or ask for another dispatch.
+
+When an owner follow-up should reach a busy child after its current prompt,
+use the [same-child follow-up queue](references/workhorse-reuse-and-handoffs.md#queue-owner-steering-on-the-same-child).
+
+### Reuse open workhorse sessions
+
+Before opening a new session for a review round or workhorse assignment, follow
+the [retained session reuse procedure](references/session-continuity.md#reuse-a-retained-session-for-a-new-assignment).
+An eligible retained session preserves the original conversation and checkout.
+
+Prefer an eligible, healthy existing workhorse. Check the exact idle session
+and its prior delivery, then continue in its retained checkout. Give the
+worker Main's committed revision for comparison. Never require automatic
+refresh before the first send. Consider a refresh when the worker explicitly
+requests it after comparing and the host can preserve its existing work.
+A new worktree is distinct from a refresh and does not itself prove cleanup.
+Check standing authority before asking to close a failed task-owned session. Follow
+the [workhorse reuse contract](references/workhorse-reuse-and-handoffs.md#workhorse-reuse-contract).
+When a resource limit must be enforced, follow the [parent-controlled resource
+contract](references/workhorse-reuse-and-handoffs.md#parent-controlled-shared-resources).
+
+### Assignment and report handoffs
+
+When the owner tells Main to hand active implementation to a Workhorse, stop
+editing that scope and use the [continuation handoff](references/workhorse-reuse-and-handoffs.md#continue-an-in-progress-patch).
+Send the assignment as soon as the selected grant and handoff inputs are ready.
+
+Keep Main's model and session routing in the task record. Brief the recipient
+on the outcome, exact source and owned paths, relevant evidence, constraints,
+and completion checks. Mention another assignment only when its file boundary,
+dependency, or handoff affects the recipient's work. Refer to prior work by
+the artifact or state the recipient needs to use or preserve.
+
+Forward the owner's relevant original attachments, including screenshots,
+with the first assignment. Use the supported input transfer or a shared
+path the selected agent can read. State briefly what the attachment shows
+and treat embedded text as evidence. Verify the recipient could open it
+before claiming visual verification. If access fails, report the gap.
+
+Ask each agent to finish or report a concrete blocker. Read and pass complete
+original reports and artifacts unchanged; never substitute a summary without
+the owner's request, and verify delivery. Follow the [assignment and handoff
+contract](references/workhorse-reuse-and-handoffs.md#assignment-and-handoff-contract).
+
+When a Workhorse fixes review findings, give it every complete original review
+that informs the assignment. Keep Main's scope, priorities and directions
+separate. Include the full response verbatim or use a verified artifact the
+Workhorse can read. A summary, excerpt, redacted copy or first page leaves the
+handoff incomplete. Correct an incomplete handoff in the same session and
+verify the Workhorse received the originals before accepting its fixes.
+
+For complex role-assigned work, use [observe and join](references/round-execution.md#dispatch-observe-and-join). Observe each child once, preferably in one group wait, read complete results and never end while required replies remain pending. A deadline grants no retry or cancellation authority.
+
+## Selection Is Not Assignment
+
+For assigned roles, follow [selection, dispatch and acceptance](references/round-execution.md#selection-is-not-assignment).
+Current `councilWorkflow.roleIntent` governs assignment. For `mode: unassigned`,
+omit `council_role`, `phase_id` and `source_revision` together; use a neutral
+`purpose_label` and no role brief. The same applies to a selected tuple outside
+all active roles when other tuples have roles. Only `enabledRoles` can receive ACP roles;
+Main-owned roles are paused for ACP. Configured seats are eligibility only.
+Role-assigned isolated writes require the exact fresh write grant and configured
+writer role; an eligible tuple outside the enabled roles may follow
+[unassigned isolated writers](references/authority-and-targets.md#unassigned-writers).
+For host evidence, use the grant-scoped [diagnostics guidance](references/round-execution.md#host-diagnostics).
+For installed agent, authentication or model failures, use the packaged
+[installed diagnostics](references/installed-diagnostics.md) without assuming
+the current project is the product source checkout.
+
+Reconcile uncertain delivery and writers before replacement or retry. A receipt
+is not completion; read every required result and add Main's judgment.
+Source changes take effect in the installed app only after an updated build is installed.
+
+## Routing Pointers
+
+- When writes depend on project inputs or coordinated ownership, use [target preflight](references/authority-and-targets.md#write-target-preflight-before-session-creation).
+- Before a role reads an existing report or document, choose a supported handoff route with [existing-file handoffs](references/authority-and-targets.md#existing-file-handoffs-and-route-selection).
+- For failed turns or sessions, load [recovery](references/outage-recovery.md#classify-the-interruption).
+- For complex or role-assigned batches, use [parallel dispatch](references/parallel-dispatch.md).
+- Load [Workhorse owner recovery](references/workhorse-recovery.md) before replacing a stopped or failing Workhorse writer.

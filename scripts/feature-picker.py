@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smart GTK feature picker for ChatGPT Community Linux features."""
+"""Smart GTK feature picker for Rosterloom Linux features."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from typing import Iterable
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 FEATURE_ENTRYPOINTS = ("patchDescriptors", "stageHook", "cleanupHook")
-PACKAGE_NAME = "codex-desktop"
-INSTALL_ROOT = "/opt/codex-desktop"
+PACKAGE_NAME = "rosterloom"
+INSTALL_ROOT = "/opt/rosterloom"
 
 
 class SelectionError(RuntimeError):
@@ -139,9 +139,20 @@ def discover_features(root: pathlib.Path) -> dict[str, Feature]:
     return features
 
 
-def read_config_object(config_path: pathlib.Path) -> dict:
+def read_config_object(
+    config_path: pathlib.Path,
+    *,
+    features_root: pathlib.Path | None = None,
+) -> dict:
     if not config_path.exists():
-        return {}
+        root = features_root if features_root is not None else config_path.parent
+        for name in ("features.release.json", "features.example.json"):
+            seed = root / name
+            if seed.exists():
+                config_path = seed
+                break
+        else:
+            return {}
     try:
         data = json.loads(config_path.read_text(encoding="utf-8"))
     except Exception as exc:
@@ -194,7 +205,7 @@ def read_current_selection(
     *,
     features_root: pathlib.Path | None = None,
 ) -> list[str]:
-    data = read_config_object(config_path)
+    data = read_config_object(config_path, features_root=features_root)
     enabled = data.get("enabled", [])
     if not isinstance(enabled, list):
         raise SelectionError(f"{config_path}: enabled must be an array")
@@ -221,8 +232,12 @@ def read_current_selection(
     return result
 
 
-def read_current_installer_options(config_path: pathlib.Path) -> dict:
-    data = read_config_object(config_path)
+def read_current_installer_options(
+    config_path: pathlib.Path,
+    *,
+    features_root: pathlib.Path | None = None,
+) -> dict:
+    data = read_config_object(config_path, features_root=features_root)
     installer = data.get("installer", {})
     if installer is None:
         return {}
@@ -235,8 +250,10 @@ def write_feature_config(
     config_path: pathlib.Path,
     selected: Iterable[str],
     installer_options: dict | None = None,
+    *,
+    features_root: pathlib.Path | None = None,
 ) -> None:
-    data = read_config_object(config_path)
+    data = read_config_object(config_path, features_root=features_root)
     data["enabled"] = list(selected)
     if installer_options is not None:
         if not isinstance(installer_options, dict):
@@ -280,8 +297,7 @@ def build_install_stages(options: dict) -> list[tuple[str, list[str]]]:
             ("Installing build dependencies", ["bash", "scripts/install-deps.sh"])
         )
     stages.extend([
-        ("Building feature helpers", ["make", "build-native-feature-helpers"]),
-        ("Building ChatGPT Community", ["make", "build-app"]),
+        ("Building Rosterloom", ["make", "build-app"]),
         (
             "Building native package",
             [
@@ -319,7 +335,8 @@ class SelectionModel:
     def __init__(self, features: dict[str, Feature], current: Iterable[str] = ()) -> None:
         self.features = dict(features)
         self.order = list(features)
-        self.requested = {feature_id for feature_id in current if feature_id in features}
+        self.initial_order = list(dict.fromkeys(feature_id for feature_id in current if feature_id in features))
+        self.requested = set(self.initial_order)
         self._conflicts = {feature_id: set() for feature_id in features}
         for feature in features.values():
             for other in feature.conflicts:
@@ -382,7 +399,8 @@ class SelectionModel:
 
     def ordered_selected(self) -> list[str]:
         selected = self.selected
-        return [feature_id for feature_id in self.order if feature_id in selected]
+        order = dict.fromkeys([*self.initial_order, *self.order])
+        return [feature_id for feature_id in order if feature_id in selected]
 
     def requested_roots_requiring(self, target: str) -> set[str]:
         result: set[str] = set()
@@ -472,6 +490,7 @@ def run_gtk_picker(
     install_mode: bool = False,
     repo_root: pathlib.Path | None = None,
     config_path: pathlib.Path | None = None,
+    features_root: pathlib.Path | None = None,
 ) -> dict | None:
     import gi
 
@@ -490,7 +509,7 @@ def run_gtk_picker(
     class PickerWindow(Gtk.ApplicationWindow):
         def __init__(self, app: Gtk.Application) -> None:
             super().__init__(application=app)
-            self.set_title("ChatGPT Community Installer")
+            self.set_title("Rosterloom Installer")
             self.set_default_size(820, 680)
             self.refreshing = False
             self.install_in_progress = False
@@ -889,6 +908,7 @@ def run_gtk_picker(
                     config_path,
                     model.ordered_selected(),
                     self.install_options,
+                    features_root=features_root,
                 )
             except SelectionError as exc:
                 self._show_install_error(str(exc))
@@ -907,7 +927,7 @@ def run_gtk_picker(
             page.set_margin_end(28)
 
             heading = Gtk.Label()
-            heading.set_markup("<span size='x-large' weight='bold'>Installing ChatGPT Community</span>")
+            heading.set_markup("<span size='x-large' weight='bold'>Installing Rosterloom</span>")
             heading.set_xalign(0)
             page.append(heading)
 
@@ -994,7 +1014,7 @@ def run_gtk_picker(
                 privilege = [pkexec]
 
             if package_format == "deb":
-                return [*privilege, "dpkg", "-i", str(package)]
+                return [*privilege, "apt-get", "install", "-y", str(package.resolve())]
             if package_format == "rpm":
                 if shutil.which("dnf"):
                     return [*privilege, "dnf", "install", "-y", str(package)]
@@ -1114,7 +1134,9 @@ def main() -> int:
             features,
             features_root=args.features_root,
         )
-        current_installer_options = read_current_installer_options(args.config)
+        current_installer_options = read_current_installer_options(
+            args.config, features_root=args.features_root
+        )
         model = SelectionModel(features, current)
         selection_result = run_gtk_picker(
             model,
@@ -1122,6 +1144,7 @@ def main() -> int:
             install_mode=args.install,
             repo_root=args.repo_root,
             config_path=args.config,
+            features_root=args.features_root,
         )
     except SelectionError as exc:
         print(f"[setup][ERROR] {exc}", file=sys.stderr)

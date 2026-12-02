@@ -1,0 +1,590 @@
+// Busy writable Workhorse follow-ups via native ingress.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createReuseFixture } from './host-isolated-worktree-reuse.fixture.mjs';
+
+async function waitForFollowUp(fx, childId, messageId, state) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const view = (await fx.host.read({ conversationId: 'parent', childId })).json;
+    const item = view.followUps?.recent?.find(row => row.messageId === messageId && row.state === state);
+    if (item) return item;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error(`queued Workhorse follow-up did not reach ${state}`);
+}
+
+test('busy same-role Workhorse follow-up queues, holds, then delivers', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({
+    agentKind: 'muse',
+    modelId: fx.museSeat.model,
+    writeScope: { prefixes: ['src'] },
+    message: 'first workhouse work',
+  });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  // Same-session, same-role/tuple/target while busy: must queue, not dispatch.
+  const queued = await fx.invokeNativeSend({
+    childId,
+    agentKind: 'muse',
+    modelId: fx.museSeat.model,
+    writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work',
+  });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  assert.equal(queued.body.queued, true);
+  assert.equal(queued.body.delivery, 'queued');
+  assert.equal(queued.body.completion, 'queued');
+  assert.equal(calls, 1, 'queued Workhorse follow-up must not dispatch while busy');
+  const busyView = (await fx.host.read({ conversationId: 'parent', childId })).json;
+  assert.equal(busyView.followUps.queueLength, 1);
+  assert.equal(busyView.followUps.items[0].text, 'follow-up workhouse work');
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  // Wait for the drain to dispatch the queued prompt.
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('queued Workhorse follow-up did not dispatch')), 30000);
+    const poll = setInterval(() => {
+      if (calls === 2) { clearInterval(poll); clearTimeout(timer); resolve(); }
+    }, 50);
+  });
+  assert.equal(calls, 2);
+  assert.equal((await waitForFollowUp(fx, childId, queued.body.messageId, 'delivered')).delivery, 'delivered');
+  const after = (await fx.host.read({ conversationId: 'parent', childId })).json;
+  assert.ok(after.child.messages.filter(m => m.actor !== 'agent').some(m => m.text === 'follow-up workhouse work'));
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('queued Workhorse follow-up is not delivered after readiness is revoked', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({
+    agentKind: 'muse',
+    modelId: fx.museSeat.model,
+    writeScope: { prefixes: ['src'] },
+    message: 'first workhouse work',
+  });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({
+    childId,
+    agentKind: 'muse',
+    modelId: fx.museSeat.model,
+    writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work',
+  });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  assert.equal(queued.body.queued, true);
+  assert.equal(calls, 1);
+  // Revoke runtime readiness before the drain rechecks the adapter.
+  fx.adapterEligible.muse = false;
+  await fx.host.eligibleAgents({ kind: 'muse' });
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  // The queued item must fail without a second provider call.
+  const retired = await waitForFollowUp(fx, childId, queued.body.messageId, 'failed');
+  assert.equal(calls, 1, 'revoked queued follow-up must not dispatch');
+  // The prompt remains as not-dispatched history evidence, but is never
+  // delivered to the provider (calls stays 1) and retires as failed.
+  assert.equal(retired.delivery, 'not-dispatched');
+  const refusedView = (await fx.host.read({ conversationId: 'parent', childId, includeHistory: true })).json;
+  const refusedActivity = refusedView.child.activity?.findLast(entry => entry.messageId === queued.body.messageId);
+  assert.equal(refusedActivity?.prelaunchInterrupted, true, 'the pre-dispatch proof is durable');
+  fx.adapterEligible.muse = true;
+  await fx.host.eligibleAgents({ kind: 'muse' });
+  const retry = await fx.invokeNativeSend({
+    childId, agentKind: 'muse', modelId: fx.museSeat.model,
+    writeScope: { prefixes: ['src'] }, message: 'continue after the refused queue item',
+  });
+  assert.equal(retry.ok, true, JSON.stringify(retry.body));
+  assert.equal(calls, 2, 'the retained idle session can receive a new authorized follow-up');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('queued Workhorse follow-up is not delivered after the turn grant is revoked', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhorse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  assert.equal(queued.body.queued, true);
+  const revoked = await fx.host.revokeGrant({ conversationId: 'parent', threadId: 'parent', turnId: 'turn' });
+  assert.equal(revoked.ok, true, revoked.error);
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  const retired = await waitForFollowUp(fx, childId, queued.body.messageId, 'failed');
+  assert.equal(retired.delivery, 'not-dispatched');
+  assert.equal(calls, 1, 'revoked write grant must prevent the queued provider call');
+  const replacement = await fx.host.prepareGrant(fx.selection);
+  assert.equal(replacement.ok, true, replacement.error);
+  const committed = await fx.host.grantCommit({ ...fx.selection, threadId: 'parent', turnId: 'next-turn',
+    intentId: replacement.json.intentId });
+  assert.equal(committed.ok, true, committed.error);
+  const continued = await fx.invokeNativeSend({ childId, sourceTurnId: 'next-turn',
+    writeScope: { prefixes: ['src'] }, message: 'continue under the new grant' });
+  assert.equal(continued.ok, true, JSON.stringify(continued.body));
+  assert.equal(calls, 2, 'a fresh grant can continue the same retained session');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+async function supersedeTurn(fx, selection, turnId) {
+  const replacement = await fx.host.prepareGrant(selection);
+  assert.equal(replacement.ok, true, replacement.error);
+  const committed = await fx.host.grantCommit({ ...selection, threadId: 'parent', turnId,
+    intentId: replacement.json.intentId });
+  assert.equal(committed.ok, true, committed.error);
+  return committed;
+}
+
+test('queued follow-up delivers after an ordinary turn supersede with the same selection', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  assert.equal(queued.body.queued, true);
+  // Ordinary turn change: new turn, identical selection. Not a revocation.
+  await supersedeTurn(fx, fx.selection, 'next-turn');
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  const retired = await waitForFollowUp(fx, childId, queued.body.messageId, 'delivered');
+  assert.equal(retired.delivery, 'delivered');
+  assert.equal(calls, 2, 'the queued message is delivered exactly once after supersede');
+  const after = (await fx.host.read({ conversationId: 'parent', childId })).json;
+  assert.equal(after.child.messages.filter(m => m.text === 'follow-up workhouse work').length, 1,
+    'the queued prompt appears exactly once');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('queued follow-up is not delivered after supersede with a changed selection', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  assert.equal(queued.body.queued, true);
+  // Changed selection: muse is deselected, so the current grant no longer
+  // authorizes this session.
+  const changed = { ...fx.selection, agentKinds: ['pi', 'codex-acp', 'agy'],
+    agentConfigs: [fx.piTuple, fx.codexTuple, fx.revTuple] };
+  await supersedeTurn(fx, changed, 'next-turn');
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  const retired = await waitForFollowUp(fx, childId, queued.body.messageId, 'failed');
+  assert.equal(retired.delivery, 'not-dispatched');
+  assert.equal(calls, 1, 'a changed selection must prevent the queued provider call');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('queued follow-up stays failed after explicit revoke even when a new grant re-authorizes', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  assert.equal(queued.body.queued, true);
+  const revoked = await fx.host.revokeGrant({ conversationId: 'parent', threadId: 'parent', turnId: 'turn' });
+  assert.equal(revoked.ok, true, revoked.error);
+  // A later grant with the same selection does not revive the revoked queue.
+  await supersedeTurn(fx, fx.selection, 'next-turn');
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  const retired = await waitForFollowUp(fx, childId, queued.body.messageId, 'failed');
+  assert.equal(retired.delivery, 'not-dispatched');
+  assert.equal(calls, 1, 'explicit revocation must not be overridden by a later grant');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('queued follow-ups deliver exactly once in order across a supersede', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queuedA = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'queued notice A' });
+  const queuedB = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'queued notice B' });
+  assert.equal(queuedA.body.queued, true);
+  assert.equal(queuedB.body.queued, true);
+  await supersedeTurn(fx, fx.selection, 'next-turn');
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  assert.equal((await waitForFollowUp(fx, childId, queuedA.body.messageId, 'delivered')).delivery, 'delivered');
+  assert.equal((await waitForFollowUp(fx, childId, queuedB.body.messageId, 'delivered')).delivery, 'delivered');
+  assert.equal(calls, 3, 'first prompt plus each queued prompt hit the provider exactly once');
+  const after = (await fx.host.read({ conversationId: 'parent', childId })).json;
+  assert.equal(after.child.messages.filter(m => m.text === 'queued notice A').length, 1);
+  assert.equal(after.child.messages.filter(m => m.text === 'queued notice B').length, 1);
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('queued follow-up is retired when the child is cancelled after a supersede', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  assert.equal(queued.body.queued, true);
+  await supersedeTurn(fx, fx.selection, 'next-turn');
+  const cancelling = fx.host.cancel({ conversationId: 'parent', childId });
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  assert.equal((await cancelling).ok, true);
+  const retired = await waitForFollowUp(fx, childId, queued.body.messageId, 'failed');
+  assert.equal(calls, 1, 'a cancelled queued follow-up must never reach the provider');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('queued follow-up stays failed when the rebound grant is revoked before drain', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  // Rebound grant (same selection, new turn), then revoked before drain.
+  await supersedeTurn(fx, fx.selection, 'next-turn');
+  const revoked = await fx.host.revokeGrant({ conversationId: 'parent', threadId: 'parent', turnId: 'next-turn' });
+  assert.equal(revoked.ok, true, revoked.error);
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  const retired = await waitForFollowUp(fx, childId, queued.body.messageId, 'failed');
+  assert.equal(retired.delivery, 'not-dispatched');
+  assert.equal(calls, 1, 'a grant revoked after the rebind point must not dispatch');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('queued follow-up stays failed after supersede with the workhorse role disabled', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  // Changed selection: same tuples, but the Workhorse role is disabled for
+  // the new turn. The queued item's role can no longer authorize.
+  const changed = { ...fx.selection, councilPreferences: { ...fx.selection.councilPreferences,
+    parallelAgents: { ...fx.selection.councilPreferences.parallelAgents, workhorse: 0 } } };
+  await supersedeTurn(fx, changed, 'next-turn');
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  const retired = await waitForFollowUp(fx, childId, queued.body.messageId, 'failed');
+  assert.equal(retired.delivery, 'not-dispatched');
+  assert.equal(calls, 1, 'a disabled role must prevent the queued provider call');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('a stale source turn cannot edit after supersede, but the current turn can', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  await supersedeTurn(fx, fx.selection, 'next-turn');
+  // Stale orchestrator identity (originating turn) must refuse even though
+  // the current selection still authorizes the child.
+  const stale = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
+    messageId: queued.body.messageId, message: 'stale turn words', sourceTurnId: 'turn' });
+  assert.equal(stale.ok, false, 'a superseded source turn must not edit');
+  assert.equal(stale.code, 'follow_up_authority_revoked');
+  // Panel path (no source turn) still edits under the current selection.
+  const fresh = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
+    messageId: queued.body.messageId, message: 'current turn words' });
+  assert.equal(fresh.ok, true, fresh.error);
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  await waitForFollowUp(fx, childId, queued.body.messageId, 'delivered');
+  assert.equal(calls, 2, 'the current-turn edit is what delivers');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('a role-disabled grant cannot edit a workhorse queued message, but panel can', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhorse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  const disabled = { ...fx.selection, councilPreferences: { ...fx.selection.councilPreferences,
+    parallelAgents: { ...fx.selection.councilPreferences.parallelAgents, workhorse: 0 } } };
+  await supersedeTurn(fx, disabled, 'next-turn');
+  // Orchestrator path: current workhorse role is disabled for this turn.
+  const codexEdit = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
+    messageId: queued.body.messageId, message: 'role-down words', sourceTurnId: 'next-turn' });
+  assert.equal(codexEdit.ok, false, 'a role-disabled turn must not edit the queued message');
+  assert.equal(codexEdit.code, 'follow_up_authority_revoked');
+  const codexDelete = await fx.host.deleteQueuedFollowUp({ conversationId: 'parent', childId,
+    messageId: queued.body.messageId, sourceTurnId: 'next-turn' });
+  assert.equal(codexDelete.ok, false, 'a role-disabled turn must not delete the queued message');
+  assert.equal(codexDelete.code, 'follow_up_authority_revoked');
+  // Panel path has no source turn and stays permitted for the owner.
+  const panelEdit = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
+    messageId: queued.body.messageId, message: 'panel words' });
+  assert.equal(panelEdit.ok, true, panelEdit.error);
+  const panelDelete = await fx.host.deleteQueuedFollowUp({ conversationId: 'parent', childId,
+    messageId: queued.body.messageId });
+  assert.equal(panelDelete.ok, true, panelDelete.error);
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(calls, 1, 'the panel-deleted message never dispatches');
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});
+
+test('a deselected tuple cannot edit a queued message, but panel can', async (t) => {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseFirst;
+  let enteredFirst;
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 1) {
+      enteredFirst();
+      await new Promise(resolve => { releaseFirst = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const first = fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'first workhorse work' });
+  await firstEntered;
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: { prefixes: ['src'] },
+    message: 'follow-up workhouse work' });
+  assert.equal(queued.ok, true, JSON.stringify(queued.body));
+  const deselected = { ...fx.selection, agentKinds: ['pi', 'codex-acp', 'agy'],
+    agentConfigs: [fx.piTuple, fx.codexTuple, fx.revTuple] };
+  await supersedeTurn(fx, deselected, 'next-turn');
+  const codexEdit = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
+    messageId: queued.body.messageId, message: 'deselected words', sourceTurnId: 'next-turn' });
+  assert.equal(codexEdit.ok, false, 'a deselected tuple must not edit the queued message');
+  const panelEdit = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
+    messageId: queued.body.messageId, message: 'panel words' });
+  assert.equal(panelEdit.ok, true, panelEdit.error);
+  releaseFirst();
+  assert.equal((await first).ok, true);
+  fx.sessionHooks.museSend = null;
+  await fx.host.shutdown();
+});

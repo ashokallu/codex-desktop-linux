@@ -22,16 +22,11 @@ resolve_upstream_linux_package() {
         UPSTREAM_DEB_PATH="$(realpath "$PROVIDED_UPSTREAM_DEB_PATH")"
         info "Using explicitly provided upstream Linux package: $UPSTREAM_DEB_PATH"
         validate_upstream_linux_package "$UPSTREAM_DEB_PATH" "$architecture"
-        if [ "${SKIP_OAI_OFFICIAL_SIG_VERIFICATION:-0}" -eq 1 ]; then
-            warn "Skipping OpenAI official signed-repository verification for this local package for this build"
-            write_local_upstream_metadata "$metadata_path" "$UPSTREAM_DEB_PATH" "$architecture"
-            return 0
-        fi
         verifier_args=(--local-package "$UPSTREAM_DEB_PATH")
     else
         verifier_args=(--progress)
         local cache_home="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
-        local cache_dir="${CODEX_UPSTREAM_CACHE_DIR:-${cache_home:+$cache_home/codex-desktop/upstream-packages}}"
+        local cache_dir="${CODEX_UPSTREAM_CACHE_DIR:-${cache_home:+$cache_home/rosterloom/upstream-packages}}"
         if [ -n "$cache_dir" ]; then
             verifier_args+=(--cache-dir "$cache_dir")
         fi
@@ -65,36 +60,6 @@ validate_upstream_linux_package() {
     [[ "$package_version" =~ ^[0-9][0-9A-Za-z.+:~-]*$ ]] || error "Upstream package has invalid version '${package_version:-missing}'"
     [ "$package_architecture" = "$expected_architecture" ] || \
         error "Upstream package architecture is '$package_architecture', expected '$expected_architecture'"
-}
-
-write_local_upstream_metadata() {
-    local metadata_path="$1"
-    local package_path="$2"
-    local architecture="$3"
-    node - "$metadata_path" "$package_path" "$architecture" <<'NODE'
-const childProcess = require("node:child_process");
-const crypto = require("node:crypto");
-const fs = require("node:fs");
-const path = require("node:path");
-const [metadataPath, packagePath, architecture] = process.argv.slice(2);
-const field = (name) => childProcess.execFileSync("dpkg-deb", ["-f", packagePath, name], { encoding: "utf8" }).trim();
-const bytes = fs.readFileSync(packagePath);
-const metadata = {
-  package: "chatgpt",
-  version: field("Version"),
-  architecture,
-  repository: null,
-  repositoryPath: null,
-  path: path.resolve(packagePath),
-  sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
-  size: bytes.length,
-  depends: field("Depends"),
-  explicitlyProvided: true,
-  signatureVerification: "skipped",
-};
-fs.mkdirSync(path.dirname(metadataPath), { recursive: true });
-fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`);
-NODE
 }
 
 extract_upstream_linux_package() {

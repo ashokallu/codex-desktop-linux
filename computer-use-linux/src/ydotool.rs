@@ -245,12 +245,6 @@ pub(crate) fn ensure_supported() -> Result<SupportedYdotool, String> {
     )
 }
 
-pub(crate) async fn ensure_supported_async() -> Result<SupportedYdotool, String> {
-    tokio::task::spawn_blocking(ensure_supported)
-        .await
-        .map_err(|error| format!("ydotool capability probe task failed: {error}"))?
-}
-
 fn cached_result_or_probe<K: PartialEq, V: Clone>(
     cache: &Mutex<Option<CachedProbe<K, V>>>,
     key: K,

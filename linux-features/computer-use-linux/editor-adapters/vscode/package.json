@@ -1,0 +1,24 @@
+{
+  "name": "codex-editor-buffer",
+  "displayName": "Codex Editor Buffer",
+  "publisher": "chatgpt-community",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.85.0" },
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "codexEditorBuffer.bind",
+        "title": "Codex: Bind Current Editor Buffer"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "codexEditorBuffer.bind",
+          "when": "!editorReadonly && (resourceScheme == file || resourceScheme == untitled)"
+        }
+      ]
+    }
+  }
+}

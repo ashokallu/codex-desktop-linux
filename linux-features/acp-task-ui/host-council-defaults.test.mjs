@@ -1,0 +1,451 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { parseCouncilConfig as hostParse, loadProjectCouncilDefaults, projectCouncilPresence, councilPreferencesPolicy, validateCouncilPreferences, validateActiveRoleSelection, selectedCouncilRoles, createCouncilPolicyGuard } from "./host-council-defaults.mjs";
+
+const ROLE_NAMES = ["investigator", "planner", "critic", "architect", "workhorse", "code-reviewer"];
+
+function role(seats = []) { return { quorum: seats.length ? 1 : 0, width: 2, seats }; }
+
+function config(overrides = {}) {
+  return { version: 2, roles: Object.fromEntries(ROLE_NAMES.map((name) =>
+    [name, overrides[name] ?? role()])) };
+}
+
+function fixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-project-council-"));
+  execFileSync("git", ["init", "-q", root]);
+  fs.mkdirSync(path.join(root, ".codex-council"));
+  return root;
+}
+
+test('project metadata reports the checked-out branch before any council files exist', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-council-branch-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '--quiet', '--initial-branch=feature/picker', root]);
+  assert.deepEqual(await projectCouncilPresence({ projectRoot: root }),
+    { present: false, gitCheckout: true, projectBranch: 'feature/picker' });
+  execFileSync('git', ['-C', root, 'symbolic-ref', 'HEAD', 'refs/heads/other-branch']);
+  assert.equal((await projectCouncilPresence({ projectRoot: root })).projectBranch, 'other-branch');
+});
+
+test('council directory presence is advisory and needs neither a Git repo nor council files', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-council-presence-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.deepEqual(await projectCouncilPresence({ projectRoot: root }), { present: false, gitCheckout: false });
+  fs.mkdirSync(path.join(root, '.codex-council'));
+  assert.deepEqual(await projectCouncilPresence({ projectRoot: root }), { present: true, gitCheckout: false });
+  fs.rmdirSync(path.join(root, '.codex-council'));
+  fs.symlinkSync(root, path.join(root, '.codex-council'));
+  assert.deepEqual(await projectCouncilPresence({ projectRoot: root }), { present: false, gitCheckout: false });
+  fs.mkdirSync(path.join(root, ".git"));
+  assert.deepEqual(await projectCouncilPresence({ projectRoot: root }), { present: false, gitCheckout: true });
+});
+
+test('active council requires an exact selected model while off roles keep dormant choices', () => {
+  const chosen = { kind: 'codex-acp', modelId: 'model-a', effortId: 'high', targetMode: 'isolated-worktree' };
+  const roles = config({ workhorse: role([{ agent: chosen.kind, model: chosen.modelId,
+    'reasoning-effort': chosen.effortId }]) }).roles;
+  const preferences = { parallelAgents: Object.fromEntries(ROLE_NAMES.map(name => [name, 0])),
+    selectedMembers: Object.fromEntries(ROLE_NAMES.map(name => [name, []])) };
+  const check = (prefs, selected = [chosen]) => validateActiveRoleSelection(prefs, roles, selected);
+  preferences.selectedMembers.workhorse = [chosen];
+  assert.equal(check(preferences).ok, true, 'an off role keeps its saved models without becoming active');
+  assert.deepEqual(selectedCouncilRoles(roles, preferences).workhorse.seats, [], 'off roles expose no dispatch seats');
+  preferences.parallelAgents.workhorse = 1;
+  assert.equal(check(preferences).ok, true);
+  preferences.parallelAgents.planner = 1;
+  preferences.selectedMembers.planner = [chosen];
+  assert.equal(check(preferences).ok, true, 'the same exact model can be selected for multiple enabled roles');
+  preferences.parallelAgents.planner = 0;
+  assert.equal(check(preferences).ok, true, 'the off planner retains its selection without blocking Send');
+  assert.deepEqual(selectedCouncilRoles(roles, preferences).planner.seats, []);
+  preferences.selectedMembers.planner = [];
+  assert.deepEqual(check(preferences, []).blockers.map(item => item.code), ['council_role_model_required']);
+  assert.deepEqual(check(preferences, [{ ...chosen, effortId: 'low' }]).blockers.map(item => item.code),
+    ['council_role_model_required'], 'model and effort must both match');
+  preferences.mainRoles = ['workhorse'];
+  assert.equal(check(preferences, []).ok, true, 'Main pauses the saved ACP members');
+  assert.equal(validateActiveRoleSelection(null, roles, []).ok, true, 'an inactive council is not checked');
+  preferences.mainRoles = [];
+  preferences.parallelAgents.workhorse = 0;
+  assert.equal(check(preferences, []).ok, true, 'saved models that are not selected are dormant');
+  const legacy = { parallelAgents: preferences.parallelAgents };
+  assert.equal(check(legacy).ok, true, 'a disabled legacy roster is not an explicit role selection');
+  legacy.parallelAgents.workhorse = 1;
+  assert.equal(check(legacy).ok, true, 'an enabled legacy role can use an exactly selected roster seat');
+  assert.throws(() => check({ ...preferences, mainRoles: 'workhorse' }), /invalid/);
+  assert.throws(() => check({ ...preferences, parallelAgents: { ...preferences.parallelAgents, planner: -1 } }), /invalid/);
+});
+
+test('workhorse selection requires write access while other roles keep read-only', () => {
+  const haiku = { kind: 'claude-code', modelId: 'haiku', effortId: 'high' };
+  const roles = config({
+    workhorse: { quorum: 1, width: 2, seats: [{ agent: haiku.kind, model: haiku.modelId, 'reasoning-effort': haiku.effortId }] },
+    investigator: { quorum: 1, width: 2, seats: [{ agent: haiku.kind, model: haiku.modelId, 'reasoning-effort': haiku.effortId }] },
+  }).roles;
+  const readOnlyConfig = { ...haiku };
+  const isolatedConfig = { ...haiku, targetMode: 'isolated-worktree' };
+  const currentConfig = { ...haiku, targetMode: 'current-branch' };
+  const assignedConfig = { ...haiku, assignedWorkspace: { path: '/tmp/ws', access: 'read-write' } };
+  const base = {
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'workhorse' || name === 'investigator' ? 1 : 0])),
+    selectedMembers: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'workhorse' || name === 'investigator' ? [haiku] : []])),
+  };
+  // Read-only Workhorse is rejected with actionable hint
+  let result = validateActiveRoleSelection(base, roles, [readOnlyConfig]);
+  assert.equal(result.ok, false, 'read-only Haiku workhorse must not validate');
+  assert.deepEqual(result.blockers.map(item => item.code), ['workhorse_write_access_required']);
+  assert.match(result.blockers[0].message, /haiku/);
+  assert.match(result.blockers[0].message, /isolated-worktree/);
+  assert.match(result.blockers[0].message, /No permissions were changed automatically/);
+  // Valid writer selections are honored
+  assert.equal(validateActiveRoleSelection(base, roles, [isolatedConfig]).ok, true, 'isolated-worktree Haiku workhorse validates');
+  assert.equal(validateActiveRoleSelection(base, roles, [currentConfig]).ok, true, 'supported current-branch Haiku workhorse validates');
+  assert.equal(validateActiveRoleSelection(base, roles, [assignedConfig]).ok, true, 'writable assigned folder counts as write');
+  // Read-only remains valid for non-Workhorse roles: investigator with same read-only tuple validates in isolation
+  const readOnlyInvestigator = {
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'investigator' ? 1 : 0])),
+    selectedMembers: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'investigator' ? [haiku] : []])),
+  };
+  assert.equal(validateActiveRoleSelection(readOnlyInvestigator, roles, [readOnlyConfig]).ok, true, 'read-only investigator remains valid');
+  // Disabled workhorse tolerates read-only save
+  const disabledWorkhorse = {
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'investigator' ? 1 : 0])),
+    selectedMembers: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'investigator' ? [haiku] : []])),
+  };
+  disabledWorkhorse.selectedMembers.workhorse = [haiku];
+  assert.equal(validateActiveRoleSelection(disabledWorkhorse, roles, [readOnlyConfig]).ok, true, 'disabled workhorse keeps dormant read-only choice');
+  // Main-owned workhorse pauses ACP member and also tolerates read-only
+  const mainOwned = {
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'workhorse' ? 1 : 0])),
+    selectedMembers: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'workhorse' ? [haiku] : []])),
+    mainRoles: ['workhorse'],
+  };
+  assert.equal(validateActiveRoleSelection(mainOwned, roles, [readOnlyConfig]).ok, true, 'Main-owned workhorse does not require ACP write grant');
+  // A mixed selection with one writable and one read-only Workhorse is itself flagged.
+  const other = { kind: 'pi', modelId: 'other', effortId: 'high' };
+  const mixedRoles = config({
+    workhorse: { quorum: 1, width: 2, seats: [{ agent: haiku.kind, model: haiku.modelId, 'reasoning-effort': haiku.effortId }, { agent: other.kind, model: other.modelId, 'reasoning-effort': other.effortId }] },
+    investigator: { quorum: 1, width: 2, seats: [] },
+  }).roles;
+  const mixedBase = {
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'workhorse' ? 2 : 0])),
+    selectedMembers: Object.fromEntries(ROLE_NAMES.map(name => [name, name === 'workhorse' ? [haiku, other] : []])),
+  };
+  const mixedWritableFirst = { ...haiku, targetMode: 'isolated-worktree' };
+  const mixedReadSecond = { ...other };
+  const mixed = validateActiveRoleSelection(mixedBase, mixedRoles, [mixedWritableFirst, mixedReadSecond]);
+  assert.equal(mixed.ok, false, 'mixed writable+read-only workhorse must be flagged even when quorum met');
+  assert.deepEqual(mixed.blockers.map(item => item.code), ['workhorse_write_access_required']);
+  assert.match(mixed.blockers[0].message, /mixed write access/);
+  const bothWritable = validateActiveRoleSelection(mixedBase, mixedRoles, [mixedWritableFirst, { ...other, targetMode: 'isolated-worktree' }]);
+  assert.equal(bothWritable.ok, true, 'all writable workhorses validate');
+});
+
+test('turn preferences preserve quorum and membership, accept zero and reject expanded or stale limits', () => {
+  const roles = config().roles;
+  roles.workhorse['parallel-agents'] = 1;
+  const before = JSON.stringify(roles), policy = councilPreferencesPolicy(roles);
+  const value = { version: 1, revision: policy.revision, rankWorkhorses: false, newPlanningTask: false,
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(role => [role, 0])) };
+  assert.deepEqual(validateCouncilPreferences(value, roles), value);
+  value.parallelAgents.planner = 1; value.parallelAgents.workhorse = 1; value.rankWorkhorses = true;
+  assert.deepEqual(validateCouncilPreferences(value, roles), { ...value, rankWorkhorses: false });
+  assert.equal(validateCouncilPreferences({ ...value, parallelAgents: { ...value.parallelAgents, planner: 0 } }, roles).rankWorkhorses, false,
+    'a retired preference does not block old saved settings');
+  assert.equal(JSON.stringify(roles), before);
+  for (const patch of [{ version: 2 }, { revision: 'a'.repeat(64) }, { rankWorkhorses: 'yes' },
+    { quorum: 0 }, { parallelAgents: {} }, { parallelAgents: { ...value.parallelAgents, workhorse: 2 } },
+    { parallelAgents: { ...value.parallelAgents, critic: -1 } },
+    { parallelAgents: { ...value.parallelAgents, critic: 0.5 } },
+    { parallelAgents: { ...value.parallelAgents, other: 1 } }])
+    assert.throws(() => validateCouncilPreferences({ ...value, ...patch }, roles));
+  roles.planner.quorum = 1;
+  assert.throws(() => validateCouncilPreferences(value, roles), /policy changed/);
+});
+
+test('automatic plan approval is an explicit boolean turn preference', () => {
+  const roles = config().roles;
+  const value = { version: 1, revision: councilPreferencesPolicy(roles).revision,
+    rankWorkhorses: false, newPlanningTask: false,
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(role => [role, 0])) };
+  assert.equal(validateCouncilPreferences(value, roles).autoApprovePlans, undefined);
+  for (const allowed of [true, false])
+    assert.equal(validateCouncilPreferences({ ...value, autoApprovePlans: allowed }, roles).autoApprovePlans, allowed);
+  for (const invalid of [null, 1, 'true', {}, []])
+    assert.throws(() => validateCouncilPreferences({ ...value, autoApprovePlans: invalid }, roles), /invalid/);
+});
+
+test('council policy guard refuses missing, malformed, replaced or changed declarations', async t => {
+  const root = fixture(), directory = path.join(root, '.codex-council');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(directory, 'config.jsonc'), overlay = path.join(directory, 'local.jsonc');
+  const original = JSON.stringify(config()); fs.writeFileSync(file, original);
+  const revision = (await loadProjectCouncilDefaults({ projectRoot: root })).turnPolicy.revision;
+  const guard = createCouncilPolicyGuard(root, revision);
+  assert.doesNotThrow(() => guard.assertCurrent());
+  fs.writeFileSync(overlay, '{ invalid'); assert.throws(() => guard.assertCurrent());
+  fs.rmSync(overlay); fs.writeFileSync(file, JSON.stringify(config({ planner: { quorum: 0, width: 3, seats: [] } })));
+  assert.throws(() => guard.assertCurrent());
+  fs.writeFileSync(file, original); fs.renameSync(file, file + '.real'); fs.symlinkSync('config.jsonc.real', file);
+  assert.throws(() => guard.assertCurrent());
+  fs.rmSync(file); fs.renameSync(file + '.real', file); assert.doesNotThrow(() => guard.assertCurrent());
+  fs.renameSync(path.join(root, '.git'), path.join(root, '.git-away'));
+  assert.throws(() => guard.assertCurrent(), /Git|checkout/);
+  fs.renameSync(path.join(root, '.git-away'), path.join(root, '.git'));
+  fs.renameSync(directory, directory + '.old'); fs.mkdirSync(directory); fs.writeFileSync(file, original);
+  assert.throws(() => guard.assertCurrent(), /replaced/);
+});
+
+test('council policy guard binds Git metadata while allowing ordinary repository updates', async t => {
+  const root = fixture(); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, '.codex-council/config.jsonc'), JSON.stringify(config()));
+  const revision = (await loadProjectCouncilDefaults({ projectRoot: root })).turnPolicy.revision;
+  const guard = createCouncilPolicyGuard(root, revision);
+  execFileSync('git', ['-C', root, 'config', 'user.name', 'fixture']);
+  assert.doesNotThrow(() => guard.assertCurrent(), 'ordinary Git configuration does not replace the checkout');
+  fs.renameSync(path.join(root, '.git'), path.join(root, '.git-old'));
+  execFileSync('git', ['init', '-q', root]);
+  assert.throws(() => guard.assertCurrent(), /replaced|changed|Git|checkout/, 'another valid repository at the same path is refused');
+});
+
+test('council policy guard supports linked worktrees and binds their Git pointer', async t => {
+  const root = fixture(); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['-C', root, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture']);
+  const linked = path.join(root, 'linked');
+  execFileSync('git', ['-C', root, 'worktree', 'add', '--quiet', '--detach', linked]);
+  fs.mkdirSync(path.join(linked, '.codex-council'));
+  fs.writeFileSync(path.join(linked, '.codex-council/config.jsonc'), JSON.stringify(config()));
+  const revision = (await loadProjectCouncilDefaults({ projectRoot: linked })).turnPolicy.revision;
+  const guard = createCouncilPolicyGuard(linked, revision);
+  assert.doesNotThrow(() => guard.assertCurrent());
+  const pointer = path.join(linked, '.git'), original = fs.readFileSync(pointer);
+  fs.renameSync(pointer, pointer + '.old'); fs.writeFileSync(pointer, original);
+  assert.throws(() => guard.assertCurrent(), /replaced|changed|Git|checkout/, 'replacing the pointer is refused even if its text is unchanged');
+});
+
+test('new planning task needs three distinct selected Planner tuples and three parallel agents', () => {
+  const seats = ['a', 'b', 'c', 'd'].map(model => ({ agent: 'muse', model, 'reasoning-effort': 'max' }));
+  const roles = config({ planner: { quorum: 1, width: 4, 'parallel-agents': 4, seats } }).roles;
+  const selected = seats.slice(0, 3).map(seat => ({ kind: seat.agent, modelId: seat.model, effortId: seat['reasoning-effort'] }));
+  const value = { version: 1, revision: councilPreferencesPolicy(roles).revision, rankWorkhorses: false,
+    newPlanningTask: true, parallelAgents: Object.fromEntries(ROLE_NAMES.map(role => [role, role === 'planner' ? 3 : 0])) };
+  const before = JSON.stringify(roles);
+  assert.deepEqual(validateCouncilPreferences(value, roles, selected), value);
+  for (const choices of [[], selected.slice(0, 2), [selected[0], selected[0], selected[1]],
+    [...selected.slice(0, 2), { ...selected[2], effortId: 'high' }],
+    [...selected.slice(0, 2), { ...selected[2], kind: 'pi' }]])
+    assert.throws(() => validateCouncilPreferences(value, roles, choices), /three eligible selected Planner/);
+  for (const count of [0, 1, 2]) assert.throws(() => validateCouncilPreferences({ ...value,
+    parallelAgents: { ...value.parallelAgents, planner: count } }, roles, selected), /above two/);
+  for (const malformed of [null, 1, 'true', {}, []])
+    assert.throws(() => validateCouncilPreferences({ ...value, newPlanningTask: malformed }, roles, selected), /invalid/);
+  assert.throws(() => validateCouncilPreferences({ ...value, newTask: true }, roles, selected), /invalid/);
+  const { newPlanningTask, ...legacy } = value;
+  assert.equal(validateCouncilPreferences(legacy, roles).newPlanningTask, false, 'old preferences default off');
+  assert.equal(JSON.stringify(roles), before, 'the hint never changes membership or policy');
+});
+
+test('DeepSeek seats use workflow v3 without accepting an unknown provider', async () => {
+  const root = fixture();
+  try {
+    const seat = { agent: 'deepseek', model: 'deepseek-v4-pro', 'reasoning-effort': 'max' };
+    const source = config({ workhorse: role([seat]) });
+    assert.equal(hostParse(JSON.stringify(source)).ok, true);
+    fs.writeFileSync(path.join(root, '.codex-council/config.jsonc'), JSON.stringify(source));
+    const loaded = await loadProjectCouncilDefaults({ projectRoot: root });
+    assert.equal(loaded.workflowVersion, 3);
+    assert.equal(loaded.declaration.state, 'populated');
+    assert.equal(loaded.declaration.mainMayExecute, false);
+    assert.deepEqual(loaded.defaults, [{ kind: 'deepseek', modelId: 'deepseek-v4-pro', effortId: 'max', roles: ['workhorse'] }]);
+    source.roles.workhorse.seats[0].agent = 'not-a-provider';
+    assert.equal(hostParse(JSON.stringify(source)).ok, false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("project council defaults merge local role overrides and deduplicate exact agent tuples", async () => {
+  const root = fixture();
+  try {
+    const claude = { agent: "claude-code", model: "sonnet", "reasoning-effort": "low" };
+    fs.writeFileSync(path.join(root, ".codex-council", "config.jsonc"),
+      "// project defaults\n" + JSON.stringify(config({ planner: role([claude]), critic: role([claude]) }), null, 2));
+    fs.writeFileSync(path.join(root, ".codex-council", "local.jsonc"), JSON.stringify({ version: 2,
+      roles: { planner: role([{ agent: "pi", model: "xai/grok-4.7", "reasoning-effort": "high" }]) } }, null, 2));
+    const result = await loadProjectCouncilDefaults({ projectRoot: root });
+    assert.deepEqual(result.defaults, [
+      { kind: "pi", modelId: "xai/grok-4.7", effortId: "high", roles: ["planner"] },
+      { kind: "claude-code", modelId: "sonnet", effortId: "low", roles: ["critic"] },
+    ]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("project council defaults preserve different tuples for one agent", async () => {
+  const root = fixture();
+  try {
+    fs.writeFileSync(path.join(root, ".codex-council", "config.jsonc"), JSON.stringify(config({
+      planner: role([{ agent: "claude-code", model: "sonnet", "reasoning-effort": "low" }]),
+      critic: role([{ agent: "claude-code", model: "opus", "reasoning-effort": "high" }]),
+    }), null, 2));
+    const loaded = await loadProjectCouncilDefaults({ projectRoot: root });
+    assert.deepEqual(loaded.defaults.map(({ modelId, effortId }) => [modelId, effortId]),
+      [["sonnet", "low"], ["opus", "high"]]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('automatic writes are explicit, workhorse-only project defaults with matching parsers', async () => {
+  const { parseCouncilConfig: shippedParse } = await import('../../scripts/acp/council-config.mjs');
+  for (const value of [true, false, 'true', null, 1]) {
+    const source = config({ workhorse: { ...role(), 'auto-writes': value } });
+    const host = hostParse(JSON.stringify(source)), shipped = shippedParse(JSON.stringify(source));
+    assert.deepEqual(host.roles, shipped.roles);
+    assert.equal(host.ok, typeof value === 'boolean');
+    const other = config({ planner: { ...role(), 'auto-writes': value } });
+    assert.equal(hostParse(JSON.stringify(other)).ok, false);
+    assert.equal(shippedParse(JSON.stringify(other)).ok, false);
+  }
+  const root = fixture();
+  try {
+    fs.writeFileSync(path.join(root, '.codex-council/config.jsonc'), JSON.stringify(config({ workhorse: { ...role(), 'auto-writes': true } })));
+    assert.equal((await loadProjectCouncilDefaults({ projectRoot: root })).autoWorkhorseWrites, true);
+    fs.writeFileSync(path.join(root, '.codex-council/local.jsonc'), JSON.stringify({ version: 2, roles: { workhorse: role() } }));
+    assert.equal((await loadProjectCouncilDefaults({ projectRoot: root })).autoWorkhorseWrites, false, 'whole-role overlay can withdraw automatic writes');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("picker imports investigator and reports six roles without selecting a missing role", async () => {
+  const root = fixture();
+  try {
+    const seat = { agent: "claude-code", model: "opus", "reasoning-effort": "high" };
+    const source = config({ investigator: role([seat]) });
+    fs.writeFileSync(path.join(root, ".codex-council/config.jsonc"), JSON.stringify(source));
+    const result = await loadProjectCouncilDefaults({ projectRoot: root });
+    assert.equal(result.roleCount, 6);
+    assert.deepEqual(result.defaults, [{ kind: seat.agent, modelId: seat.model, effortId: "high", roles: ["investigator"] }]);
+    source.version = 1;
+    fs.writeFileSync(path.join(root, ".codex-council/config.jsonc"), JSON.stringify(source));
+    await assert.rejects(loadProjectCouncilDefaults({ projectRoot: root }), /explicitly migrate/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test("host and shipped parsers agree on ranked configuration and invalid limits", async () => {
+  const { parseCouncilConfig: shippedParse } = await import("../../scripts/acp/council-config.mjs");
+  const seat = { agent: "claude-code", model: "opus", "reasoning-effort": "high", rank: 2 };
+  const valid = config({ investigator: { quorum: 1, width: 4, "parallel-agents": 2, seats: [seat] } });
+  const fixtures = [valid, config()];
+  for (const value of [0, -1, 1.5, null, true, "1", 2 ** 54]) {
+    const bad = structuredClone(valid); bad.roles.investigator.seats[0].rank = value; fixtures.push(bad);
+  }
+  for (const value of [0, -1, 1.5, null, true, "2", 5, 2 ** 54]) {
+    const bad = structuredClone(valid); bad.roles.investigator["parallel-agents"] = value; fixtures.push(bad);
+  }
+  const quorum = structuredClone(valid); quorum.roles.investigator.quorum = 3; fixtures.push(quorum);
+  const duplicate = structuredClone(valid); duplicate.roles.investigator.seats.push({ ...seat, rank: 1 }); fixtures.push(duplicate);
+  for (const [index, source] of fixtures.entries()) {
+    const a = shippedParse(JSON.stringify(source)), b = hostParse(JSON.stringify(source));
+    assert.equal(a.ok, index < 2 || source === quorum, JSON.stringify(source));
+    assert.equal(b.ok, a.ok, JSON.stringify(source));
+    assert.deepEqual(b.roles, a.roles);
+    if (a.ok) {
+      assert.deepEqual(a.roles, source.roles, "legacy omissions and explicit choices roundtrip unchanged");
+      assert.deepEqual(shippedParse(JSON.stringify({ version: 2, roles: a.roles })).roles, a.roles);
+    }
+  }
+});
+
+test("picker accepts ranking metadata without changing tuple identity", async () => {
+  const root = fixture();
+  try {
+    const seat = { agent: "claude-code", model: "opus", "reasoning-effort": "high" };
+    fs.writeFileSync(path.join(root, ".codex-council/config.jsonc"), JSON.stringify(config({
+      investigator: { quorum: 1, width: 4, "parallel-agents": 2, seats: [{ ...seat, rank: 2 }] },
+      critic: { quorum: 1, width: 2, seats: [{ ...seat, rank: 1 }] },
+    })));
+    const result = await loadProjectCouncilDefaults({ projectRoot: root });
+    assert.deepEqual(result.defaults, [{ kind: seat.agent, modelId: seat.model, effortId: "high", roles: ["investigator", "critic"] }]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('host and shipped parsers agree on opt-in producer compatibility', async () => {
+  const { parseCouncilConfig: shipped } = await import('../../scripts/acp/council-config.mjs');
+  for (const [name, from, expected] of [['planner',['investigator'],true],['architect',[],true],
+    ['planner',['critic'],false],['workhorse',['investigator'],false],['critic',['planner'],false],
+    ['planner',['planner'],false],['planner',['investigator','investigator'],false],['planner',null,false]]) {
+    const source=config(); source.roles[name]['reuse-from']=from;
+    const a=hostParse(JSON.stringify(source)), b=shipped(JSON.stringify(source));
+    assert.equal(a.ok,expected);assert.equal(b.ok,expected);assert.deepEqual(a.roles,b.roles);
+  }
+});
+
+
+test("member settings restrict each role without changing project policy, quorum or width", () => {
+  const seats = ["a", "b", "c"].map(model => ({ agent: "muse", model, "reasoning-effort": "max" }));
+  const roles = config(Object.fromEntries(ROLE_NAMES.map(name => [name, { quorum: 1, width: 4, seats }]))).roles;
+  const original = JSON.stringify(roles), revision = councilPreferencesPolicy(roles).revision;
+  const member = modelId => ({ kind: "muse", modelId, effortId: "max" });
+  const preferences = { version: 1, revision, rankWorkhorses: false, newPlanningTask: false,
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(name => [name, 3])),
+    selectedMembers: Object.fromEntries(ROLE_NAMES.map(name => [name, [member("a")]])) };
+  preferences.selectedMembers.planner = [];
+  const checked = validateCouncilPreferences(preferences, roles);
+  const selected = selectedCouncilRoles(roles, checked);
+  assert.equal(selected.planner.seats.length, 0);
+  assert.equal(selected.planner.quorum, 1); assert.equal(selected.planner.width, 4);
+  assert.deepEqual(selected.investigator.seats, seats.slice(0, 1));
+  assert.equal(JSON.stringify(roles), original);
+  assert.equal(councilPreferencesPolicy(roles).revision, revision);
+  assert.deepEqual(selectedCouncilRoles(roles, null), roles, "legacy project selections remain supported");
+  const invalid = [null, [], {}, { ...preferences.selectedMembers, unknown: [] },
+    { ...preferences.selectedMembers, planner: [member("outside")] },
+    { ...preferences.selectedMembers, planner: [member("a"), member("a")] },
+    { ...preferences.selectedMembers, planner: [{ ...member("a"), access: "write" }] }];
+  for (const selectedMembers of invalid) assert.throws(() => validateCouncilPreferences({ ...preferences, selectedMembers }, roles));
+  assert.throws(() => validateCouncilPreferences({ ...preferences, newPlanningTask: true }, roles,
+    seats.map(seat => member(seat.model))), /three eligible selected/);
+  assert.equal(validateCouncilPreferences({ ...preferences, newPlanningTask: true,
+    selectedMembers: { ...preferences.selectedMembers, planner: seats.map(seat => member(seat.model)) } }, roles,
+    seats.map(seat => member(seat.model))).newPlanningTask, true);
+});
+
+test('Main ownership pauses saved members and permits only exact owner-selected additions', () => {
+  const seats = [{ agent: 'muse', model: 'a', 'reasoning-effort': 'max' }];
+  const roles = config(Object.fromEntries(ROLE_NAMES.map(name => [name, { quorum: 1, width: 3, seats }]))).roles;
+  const member = { kind: 'muse', modelId: 'a', effortId: 'max' };
+  const added = { kind: 'pi', modelId: 'kimi-coding/k3.1-pro', effortId: 'high' };
+  const prefs = { version: 1, revision: councilPreferencesPolicy(roles).revision,
+    rankWorkhorses: false, newPlanningTask: false,
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(role => [role, 1])),
+    selectedMembers: Object.fromEntries(ROLE_NAMES.map(role => [role, [member, added]])), mainRoles: ['planner'] };
+  const checked = validateCouncilPreferences(prefs, roles, [member, added]);
+  assert.deepEqual(checked.mainRoles, ['planner']);
+  assert.deepEqual(checked.selectedMembers.planner, [member, added], 'saved choices survive Main ownership');
+  assert.deepEqual(selectedCouncilRoles(roles, checked).planner.seats, []);
+  assert.equal(selectedCouncilRoles(roles, checked).workhorse.seats[1].model, added.modelId);
+  assert.throws(() => validateCouncilPreferences(prefs, roles, [member]), /member/);
+  for (const mainRoles of [['unknown'], ['planner', 'planner'], null])
+    assert.throws(() => validateCouncilPreferences({ ...prefs, mainRoles }, roles, [member, added]));
+  assert.equal(validateCouncilPreferences({ ...prefs, rankWorkhorses: true }, roles, [member, added]).rankWorkhorses, false);
+  assert.throws(() => validateCouncilPreferences({ ...prefs, parallelAgents: { ...prefs.parallelAgents, planner: 0 } }, roles, [member, added]));
+});
+
+test('dormant custom members remain saved but must be in the grant when activated', () => {
+  const roles = config(Object.fromEntries(ROLE_NAMES.map(name => [name, { quorum: 1, width: 3, seats: [] }]))).roles;
+  const custom = { kind: 'muse', modelId: 'custom-model', effortId: 'high' };
+  const prefs = { version: 1, revision: councilPreferencesPolicy(roles).revision,
+    rankWorkhorses: false, newPlanningTask: false,
+    parallelAgents: Object.fromEntries(ROLE_NAMES.map(role => [role, 0])),
+    selectedMembers: Object.fromEntries(ROLE_NAMES.map(role => [role, role === 'critic' ? [custom] : []])) };
+  const checked = validateCouncilPreferences(prefs, roles);
+  assert.deepEqual(checked.selectedMembers.critic, [custom]);
+  assert.deepEqual(selectedCouncilRoles(roles, checked).critic.seats, []);
+  const active = { ...prefs, parallelAgents: { ...prefs.parallelAgents, critic: 1 } };
+  assert.throws(() => validateCouncilPreferences(active, roles), /outside the project roster/);
+  assert.deepEqual(validateCouncilPreferences(active, roles, [custom]).selectedMembers.critic, [custom]);
+  const malformed = { ...prefs, selectedMembers: { ...prefs.selectedMembers, critic: [{ ...custom, modelId: 'bad\nmodel' }] } };
+  assert.throws(() => validateCouncilPreferences(malformed, roles), /invalid member/);
+});

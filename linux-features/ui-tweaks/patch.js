@@ -5,14 +5,17 @@ const path = require("node:path");
 const zlib = require("node:zlib");
 
 const sidebarProjectName = require("./patches/sidebar-project-name.js");
+const sidebarNewChat = require("./patches/sidebar-new-chat.js");
 const uiFontSize = require("./patches/ui-font-size.js");
 const modelPickerModelList = require("./patches/model-picker-model-list.js");
+const modelPickerPlacement = require("./patches/model-picker-placement.js");
 const reasoningEffortLabels = require("./patches/reasoning-effort-labels.js");
 const dockIcon = require("./patches/dock-icon.js");
 const suggestedPrompts = require("./patches/suggested-prompts.js");
 const customFontInput = require("./patches/custom-font-input.js");
 const selectedTextMoreDetails = require("./patches/selected-text-more-details.js");
 const selectedTextAnnotationSubmit = require("./patches/selected-text-annotation-submit.js");
+const hoverPersistence = require("./patches/hover-persistence.js");
 
 function patchesFrom(...modules) {
   return modules.flatMap((moduleExports) =>
@@ -466,13 +469,16 @@ function currentSelectedTextDescriptor() {
 module.exports = {
   descriptors: patchesFrom(
     sidebarProjectName,
+    sidebarNewChat,
     { descriptors: [currentUiFontSizeDescriptor()] },
     modelPickerModelList,
+    modelPickerPlacement,
     { descriptors: [currentReasoningLabelsDescriptor()] },
     dockIcon,
     suggestedPrompts,
     { descriptors: [currentCustomFontDescriptor()] },
     { descriptors: [currentSelectedTextDescriptor()] },
     selectedTextAnnotationSubmit,
+    hoverPersistence,
   ),
 };

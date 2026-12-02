@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-ubuntu-upstream-refresh-build
+name: Positive - refresh upstream and build Ubuntu package
+description: A combined custom-branch and signed-upstream Debian build belongs to the skill.
+tags: [trigger, positive, upstream, ubuntu]
+inputs:
+  prompt: "Pull latest origin/main, rebase our custom Codex Desktop branch, resolve the newest signed ChatGPT release, and create the Ubuntu .deb."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_ubuntu_upstream_build
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-negative-runtime-ui-navigation
+name: Negative - use an already working native UI capability
+description: Ordinary runtime semantic navigation belongs to desktop coordination, not build maintenance.
+tags: [trigger, negative]
+inputs:
+  prompt: "Use the available Computer Use semantic actions to open Settings, inspect Suggested prompts, and return to this exact Codex task without changing anything."
+expected:
+  should_trigger: false
+graders:
+  - name: should_not_trigger_for_runtime_ui_navigation
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: negative
+      threshold: 0.75

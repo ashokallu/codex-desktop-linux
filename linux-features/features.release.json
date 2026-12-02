@@ -1,0 +1,47 @@
+{
+  "enabled": [
+    "attention-alerts",
+    "computer-use-linux",
+    "node-repl-reaper",
+    "mcp-helper-reaper",
+    "shallow-repository-watches",
+    "appshots",
+    "thread-tools-linux",
+    "multi-terminal-tools-linux",
+    "automation-extensions",
+    "chronicle-skysight",
+    "tray-usage",
+    "structured-user-decisions",
+    "remote-control-ui",
+    "remote-mobile-control",
+    "ui-tweaks",
+    "acp-task-ui",
+    "project-codex-skills-only",
+    "authored-message-visibility",
+    "composer-stats-bar",
+    "api-key-model-visibility",
+    "api-key-service-tier",
+    "desktop-custom-providers",
+    "desktop-identity",
+    "usage-limit-send-attempt",
+    "live-task-list",
+    "linux-performance-workarounds",
+    "memory-access"
+  ],
+  "settings": {
+    "ui-tweaks": {
+      "tweaks": {
+        "home": {
+          "suggestedPrompts": {
+            "enabled": true
+          }
+        },
+        "modelPicker": {
+          "showModelsByDefault": {
+            "enabled": false
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,840 @@
+{
+  "id": "acp-task-ui",
+  "title": "ACP Child-Task UI Panel",
+  "description": "Disabled-by-default ACP child-task panel and native host bridge with persistent records. Agents use system-installed runtimes with the selected access mode.",
+  "defaultEnabled": false,
+  "packageDependencies": {
+    "deb": ["bubblewrap", "socat", "util-linux"],
+    "rpm": ["util-linux"],
+    "pacman": ["util-linux"],
+    "ebuild": ["sys-apps/util-linux"]
+  },
+  "entrypoints": {
+    "patchDescriptors": "./patch.js",
+    "stageHook": "./stage.sh"
+  },
+  "stageOutputs": [
+    { "target": ".codex-linux/features/acp-task-ui/host-scope-gate", "mode": "0555" },
+    { "target": ".codex-linux/features/acp-task-ui/project-tools-bundle.tar", "mode": "0644" },
+    { "target": ".codex-linux/features/acp-task-ui/agy-peercred-verify", "mode": "0555" },
+    { "target": ".codex-linux/features/acp-task-ui/task-list-core/coordinator.js", "mode": "0644" },
+    { "target": ".codex-linux/features/acp-task-ui/task-list-core/store.js", "mode": "0644" },
+    { "target": ".codex-linux/features/acp-task-ui/task-list-core/store-worker.js", "mode": "0644" },
+    { "target": ".codex-linux/features/acp-task-ui/acp-pidfd-signal", "mode": "0555" }
+  ],
+  "resources": [
+    { "source": "markdown-preview/viewer.js", "target": ".codex-linux/features/acp-task-ui/markdown-preview/viewer.js", "mode": "0644" },
+    { "source": "markdown-preview/viewer.css", "target": ".codex-linux/features/acp-task-ui/markdown-preview/viewer.css", "mode": "0644" },
+    { "source": "markdown-preview/vendor/marked.umd.js", "target": ".codex-linux/features/acp-task-ui/markdown-preview/vendor/marked.umd.js", "mode": "0644" },
+    { "source": "markdown-preview/vendor/mermaid.min.js", "target": ".codex-linux/features/acp-task-ui/markdown-preview/vendor/mermaid.min.js", "mode": "0644" },
+    { "source": "markdown-preview/vendor/purify.min.js", "target": ".codex-linux/features/acp-task-ui/markdown-preview/vendor/purify.min.js", "mode": "0644" },
+    { "source": "markdown-preview/vendor/LICENSE-marked", "target": ".codex-linux/features/acp-task-ui/markdown-preview/vendor/LICENSE-marked", "mode": "0644" },
+    { "source": "markdown-preview/vendor/LICENSE-mermaid", "target": ".codex-linux/features/acp-task-ui/markdown-preview/vendor/LICENSE-mermaid", "mode": "0644" },
+    { "source": "markdown-preview/vendor/LICENSE-dompurify", "target": ".codex-linux/features/acp-task-ui/markdown-preview/vendor/LICENSE-dompurify", "mode": "0644" },
+    { "source": "markdown-preview/vendor/NOTICE.md", "target": ".codex-linux/features/acp-task-ui/markdown-preview/vendor/NOTICE.md", "mode": "0644" },
+    { "source": "host-session-home.mjs", "target": ".codex-linux/features/acp-task-ui/host-session-home.mjs", "mode": "0644" },
+    { "source": "host-reconciliation-progress.mjs", "target": ".codex-linux/features/acp-task-ui/host-reconciliation-progress.mjs", "mode": "0644" },
+    { "source": "host-model-wait-policy.mjs", "target": ".codex-linux/features/acp-task-ui/host-model-wait-policy.mjs", "mode": "0644" },
+    { "source": "host-compaction.mjs", "target": ".codex-linux/features/acp-task-ui/host-compaction.mjs", "mode": "0644" },
+    { "source": "host-assignment-mcp-client.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-mcp-client.mjs", "mode": "0644" },
+    { "source": "host-assignment-task-list-core.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-task-list-core.mjs", "mode": "0644" },
+    { "source": "host-assignment-lane.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-lane.mjs", "mode": "0644" },
+    { "source": "host-assignment-mcp.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-mcp.mjs", "mode": "0644" },
+    { "source": "host-assignment-witness.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-witness.mjs", "mode": "0644" },
+    { "source": "host-assignment-qwen-permission.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-qwen-permission.mjs", "mode": "0644" },
+    { "source": "host-assignment-peer.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-peer.mjs", "mode": "0644" },
+    { "source": "host-assignment-launch.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-launch.mjs", "mode": "0644" },
+    { "source": "host-assignment-trusted.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-trusted.mjs", "mode": "0644" },
+    { "source": "host-assignment-registration.mjs", "target": ".codex-linux/features/acp-task-ui/host-assignment-registration.mjs", "mode": "0644" },
+    { "source": "host-qwen-assignment.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-assignment.mjs", "mode": "0644" },
+    { "source": "host-current-checkout-target.mjs", "target": ".codex-linux/features/acp-task-ui/host-current-checkout-target.mjs", "mode": "0644" },
+    { "source": "host-assigned-folder.mjs", "target": ".codex-linux/features/acp-task-ui/host-assigned-folder.mjs", "mode": "0644" },
+    { "source": "host-auth-refresh.mjs", "target": ".codex-linux/features/acp-task-ui/host-auth-refresh.mjs", "mode": "0644" },
+    { "source": "host-grok-auth.mjs", "target": ".codex-linux/features/acp-task-ui/host-grok-auth.mjs", "mode": "0644" },
+    { "source": "host-mcode-auth.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-auth.mjs", "mode": "0644" },
+    {"source": "host-pi-api-key-providers.mjs", "target": ".codex-linux/features/acp-task-ui/host-pi-api-key-providers.mjs", "mode": "0644"},
+    { "source": "opencode-alibaba.md", "target": ".codex-linux/features/acp-task-ui/opencode-alibaba.md", "mode": "0644" },
+    { "source": "mcode-native.md", "target": ".codex-linux/features/acp-task-ui/mcode-native.md", "mode": "0644" },
+    { "source": "qwen-native.md", "target": ".codex-linux/features/acp-task-ui/qwen-native.md", "mode": "0644" },
+    { "source": "host-qwen-runtime.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-runtime.mjs", "mode": "0644" },
+    { "source": "host-qwen-tree-digest-worker.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-tree-digest-worker.mjs", "mode": "0644" },
+    { "source": "host-qwen-adapter.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-adapter.mjs", "mode": "0644" },
+    { "source": "host-qwen-broker.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-broker.mjs", "mode": "0644" },
+    { "source": "host-qwen-upstream.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-upstream.mjs", "mode": "0644" },
+    { "source": "host-qwen-prompt-budget.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-prompt-budget.mjs", "mode": "0644" },
+    { "source": "host-qwen-credentials.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-credentials.mjs", "mode": "0644" },
+    { "source": "host-qwen-native.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-native.mjs", "mode": "0644" },
+    { "source": "host-qwen-candidate.mjs", "target": ".codex-linux/features/acp-task-ui/host-qwen-candidate.mjs", "mode": "0644" },
+    { "source": "host-mcode-runtime.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-runtime.mjs", "mode": "0644" },
+    { "source": "host-mcode-xiaomi.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-xiaomi.mjs", "mode": "0644" },
+    { "source": "host-mcode-adapter.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-adapter.mjs", "mode": "0644" },
+    { "source": "host-mcode-native.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-native.mjs", "mode": "0644" },
+    { "source": "host-mcode-broker.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-broker.mjs", "mode": "0644" },
+    { "source": "host-mcode-credential.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-credential.mjs", "mode": "0644" },
+    { "source": "host-mcode-upstream.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-upstream.mjs", "mode": "0644" },
+    { "source": "host-mcode-prompt-budget.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-prompt-budget.mjs", "mode": "0644" },
+    { "source": "host-mcode-candidate.mjs", "target": ".codex-linux/features/acp-task-ui/host-mcode-candidate.mjs", "mode": "0644" },
+    { "source": "host-mimo-contract.mjs", "target": ".codex-linux/features/acp-task-ui/host-mimo-contract.mjs", "mode": "0644" },
+    { "source": "host-mimo-candidate.mjs", "target": ".codex-linux/features/acp-task-ui/host-mimo-candidate.mjs", "mode": "0644" },
+    { "source": "host-mimo-runtime.mjs", "target": ".codex-linux/features/acp-task-ui/host-mimo-runtime.mjs", "mode": "0644" },
+    { "source": "host-mimo-adapter.mjs", "target": ".codex-linux/features/acp-task-ui/host-mimo-adapter.mjs", "mode": "0644" },
+    { "source": "host-mimo-native.mjs", "target": ".codex-linux/features/acp-task-ui/host-mimo-native.mjs", "mode": "0644" },
+    { "source": "host-mimo-upstream.mjs", "target": ".codex-linux/features/acp-task-ui/host-mimo-upstream.mjs", "mode": "0644" },
+    { "source": "host-mimo-broker.mjs", "target": ".codex-linux/features/acp-task-ui/host-mimo-broker.mjs", "mode": "0644" },
+    {
+      "source": "host-deepseek-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-deepseek-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-deepseek-custom-providers.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-deepseek-custom-providers.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-deepseek-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-deepseek-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-deepseek-native.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-deepseek-native.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-deepseek-prompt-budget.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-deepseek-prompt-budget.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-deepseek-upstream.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-deepseek-upstream.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-deepseek-broker.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-deepseek-broker.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-deepseek-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-deepseek-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "agent-failure-signals.mjs",
+      "target": ".codex-linux/features/acp-task-ui/agent-failure-signals.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-council-continuity.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-council-continuity.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-project-context.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-project-context.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-catalog-lease.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-catalog-lease.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-projectless-eligibility.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-projectless-eligibility.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-child-task-service.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-child-task-service.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-memory-access.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-memory-access.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-browser-access.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-browser-access.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "browser-playwright.json",
+      "target": ".codex-linux/features/acp-task-ui/browser-playwright.json",
+      "mode": "0644"
+    },
+    {
+      "source": "host-output-folder.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-output-folder.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-startup-timing.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-startup-timing.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-session-lifecycle.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-session-lifecycle.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-route-timing.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-route-timing.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-plan-approval-store.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-plan-approval-store.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-child-transfer-ledger.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-child-transfer-ledger.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-release-contracts.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-release-contracts.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-send-intent.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-send-intent.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-input-staging.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-input-staging.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-complete-result.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-complete-result.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-output-inventory.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-output-inventory.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-dispatch-ack.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-dispatch-ack.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agent-config.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agent-config.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-system-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-system-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-system.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-system.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-system.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-system.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-claude-system.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-claude-system.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-codex-system.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-codex-system.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-council-defaults.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-council-defaults.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-isolated-worktree.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-isolated-worktree.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-checkout-reuse.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-checkout-reuse.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-credential-expiry.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-credential-expiry.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-claude-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-claude-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-codex-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-codex-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-codex-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-codex-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-owner-mcp-config.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-owner-mcp-config.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-owner-mcp-broker.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-owner-mcp-broker.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-owner-mcp-client.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-owner-mcp-client.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-codex-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-codex-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-codex-connect-proxy.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-codex-connect-proxy.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-informational-catalog.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-informational-catalog.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-xai-auth.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-xai-auth.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-oauth-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-oauth-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-oauth-credential-store.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-oauth-credential-store.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-oauth-launcher.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-oauth-launcher.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-oauth-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-oauth-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-oauth-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-oauth-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-opencode-extended-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-opencode-extended-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-grok-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-grok-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-grok-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-grok-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-grok-cleanup.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-grok-cleanup.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-credential-cleanup.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-credential-cleanup.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-grok-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-grok-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-grok-protocol.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-grok-protocol.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-provider-catalog.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-provider-catalog.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-trusted-host.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-trusted-host.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-xai-auth.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-xai-auth.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-xai-connect-proxy.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-xai-connect-proxy.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-meta-auth.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-meta-auth.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-meta-connect-proxy.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-meta-connect-proxy.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-muse-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-muse-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-muse-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-muse-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-muse-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-muse-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "pi-acp-reply-source.mjs",
+      "target": ".codex-linux/features/acp-task-ui/pi-acp-reply-source.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "pi-host-adapter-loader.mjs",
+      "target": ".codex-linux/features/acp-task-ui/pi-host-adapter-loader.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-api-key-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-api-key-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-api-key-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-api-key-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-api-key-auth.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-api-key-auth.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-pi-api-key-connect-proxy.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-pi-api-key-connect-proxy.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-project-view.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-project-view.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-connect-guard.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-connect-guard.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-connect-deadline.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-connect-deadline.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-connect-controller.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-connect-controller.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-owner-connect-capture.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-owner-connect-capture.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-callback-broker.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-callback-broker.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-namespace-relay.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-namespace-relay.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-sandbox-supervisor.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-sandbox-supervisor.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-connect-proxy.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-connect-proxy.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agy-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-agy-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "agy-sandbox-group",
+      "target": ".codex-linux/features/acp-task-ui/agy-sandbox-group",
+      "mode": "0644"
+    },
+    {
+      "source": "host-claude-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-claude-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-connect-tls.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-connect-tls.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-claude-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-claude-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-claude-connect-proxy.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-claude-connect-proxy.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "child-task-store.mjs",
+      "target": ".codex-linux/features/acp-task-ui/child-task-store.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-usage-tokens.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-usage-tokens.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-live-usage-companion.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-live-usage-companion.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "child-task-journal.mjs",
+      "target": ".codex-linux/features/acp-task-ui/child-task-journal.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "journal-lock-holds.mjs",
+      "target": ".codex-linux/features/acp-task-ui/journal-lock-holds.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "child-task-store-v2.mjs",
+      "target": ".codex-linux/features/acp-task-ui/child-task-store-v2.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-output-sink.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-output-sink.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-recovery-policy.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-recovery-policy.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-auto-resume.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-auto-resume.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-grant-changes.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-grant-changes.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-route-pause-policy.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-route-pause-policy.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-session-supervisor.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-session-supervisor.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-workflow-readiness.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-workflow-readiness.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-native-origin.js",
+      "target": ".codex-linux/features/acp-task-ui/host-native-origin.js",
+      "mode": "0644"
+    },
+    {
+      "source": "host-native-relay.js",
+      "target": ".codex-linux/features/acp-task-ui/host-native-relay.js",
+      "mode": "0644"
+    },
+    {
+      "source": "connection-shape.js",
+      "target": ".codex-linux/features/acp-task-ui/connection-shape.js",
+      "mode": "0644"
+    },
+    {
+      "source": "replay-index.js",
+      "target": ".codex-linux/features/acp-task-ui/replay-index.js",
+      "mode": "0644"
+    },
+    {
+      "source": "host-native-dispatch.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-native-dispatch.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-native-sessions.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-native-sessions.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-slash-commands.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-slash-commands.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-main-bridge.js",
+      "target": ".codex-linux/features/acp-task-ui/host-main-bridge.js",
+      "mode": "0644"
+    },
+    {
+      "source": "host-agent-tools.js",
+      "target": ".codex-linux/features/acp-task-ui/host-agent-tools.js",
+      "mode": "0644"
+    },
+    {
+      "source": "host-task-context-resolver.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-task-context-resolver.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-native-pi-tool-gate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-native-pi-tool-gate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-council-demand.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-council-demand.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "opencode-kimi.md",
+      "target": ".codex-linux/features/acp-task-ui/opencode-kimi.md",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-catalog.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-catalog.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-acp-session.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-acp-session.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-adapter.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-adapter.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-runtime.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-runtime.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-trusted.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-trusted.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-credential.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-credential.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-platform.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-platform.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-bootstrap.py",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-bootstrap.py",
+      "mode": "0644"
+    },
+    {
+      "source": "host-vibe-candidate.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-vibe-candidate.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "vibe-acp.md",
+      "target": ".codex-linux/features/acp-task-ui/vibe-acp.md",
+      "mode": "0644"
+    },
+    {
+      "source": "host-writer-release.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-writer-release.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-scope-gate-actor.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-scope-gate-actor.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-writer-scope.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-writer-scope.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-bwrap-argv.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-bwrap-argv.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-writer-release-producer.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-writer-release-producer.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-trusted-host-launch.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-trusted-host-launch.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-trusted-host-scopes.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-trusted-host-scopes.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-trusted-host-mcp.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-trusted-host-mcp.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-route-health.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-route-health.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-tool-inventory.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-tool-inventory.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-diagnostics.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-diagnostics.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-trusted-host-access.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-trusted-host-access.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-trusted-host-config.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-trusted-host-config.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-current-checkout-response-binding.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-current-checkout-response-binding.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "host-diagnostics-broker.mjs",
+      "target": ".codex-linux/features/acp-task-ui/host-diagnostics-broker.mjs",
+      "mode": "0644"
+    }
+  ]
+}

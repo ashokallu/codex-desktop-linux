@@ -1,5 +1,7 @@
 "use strict";
 
+const childProcess = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { validateMainProcessSyntax } = require("./lib/javascript-syntax.js");
@@ -38,6 +40,69 @@ const OPT_IN = "opt-in";
 const CORE_PATCH_ROOT = path.join(__dirname, "core");
 
 const CUSTOM_PATCH_POLICIES = [];
+
+function snapshotJavaScriptAssets(extractedDir) {
+  const assets = new Map();
+  const visit = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(target);
+        continue;
+      }
+      if (!entry.isFile() || !/\.m?js$/u.test(entry.name)) continue;
+      const relative = path.relative(extractedDir, target);
+      const hash = crypto.createHash("sha256").update(fs.readFileSync(target)).digest("hex");
+      assets.set(relative, hash);
+    }
+  };
+  visit(extractedDir);
+  return assets;
+}
+
+function syntaxErrorSummary(stderr) {
+  return String(stderr)
+    .split(/\r?\n/u)
+    .find((line) => line.startsWith("SyntaxError:")) ?? "JavaScript parser rejected the asset";
+}
+
+function validateJavaScriptAssetSyntax(filePath) {
+  const source = fs.readFileSync(filePath, "utf8");
+  const moduleSyntax = /\bimport\.meta\b|(?:^|[;}\n])[\t ]*(?:import[\t {*(]|export[\t {*])/mu.test(source);
+  const result = moduleSyntax
+    ? childProcess.spawnSync(process.execPath, ["--input-type=module", "--check"], {
+      encoding: "utf8",
+      input: source,
+    })
+    : childProcess.spawnSync(process.execPath, ["--check", filePath], {
+      encoding: "utf8",
+    });
+  if (result.error != null) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(syntaxErrorSummary(result.stderr));
+  }
+}
+
+function validateChangedJavaScriptAssets(extractedDir, before) {
+  const after = snapshotJavaScriptAssets(extractedDir);
+  const removed = [...before.keys()].filter((relative) => !after.has(relative));
+  if (removed.length > 0) {
+    throw new Error(`Enabled patches removed JavaScript assets: ${removed.sort().join(", ")}`);
+  }
+  const changed = [...after.entries()]
+    .filter(([relative, hash]) => before.get(relative) !== hash)
+    .map(([relative]) => relative)
+    .sort();
+  for (const relative of changed) {
+    try {
+      validateJavaScriptAssetSyntax(path.join(extractedDir, relative));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Patched JavaScript syntax validation failed for ${relative}: ${message}`);
+    }
+  }
+  return changed;
+}
 
 function normalizeDiscoveredCorePatchDescriptors(options = {}) {
   const root = options.corePatchRoot ?? CORE_PATCH_ROOT;
@@ -119,6 +184,7 @@ function patchExtractedApp(extractedDir, options = {}) {
     ...corePatchDescriptors({ corePatchRoot: options.corePatchRoot }),
     ...featurePatchDescriptors(featuresOptions),
   ]);
+  const beforeJavaScriptAssets = snapshotJavaScriptAssets(extractedDir);
 
   setReportLinuxTarget(report, baseContext.linux);
   if (report != null) {
@@ -195,6 +261,11 @@ function patchExtractedApp(extractedDir, options = {}) {
     PHASE_EXTRACTED_APP_POST_WEBVIEW,
   );
 
+  const syntaxValidatedAssets = validateChangedJavaScriptAssets(
+    extractedDir,
+    beforeJavaScriptAssets,
+  );
+  if (report != null) report.syntaxValidatedAssets = syntaxValidatedAssets;
   // Extracted-app descriptors can edit main-process chunks too. Gate the final
   // bytes after every phase, before the caller can repack/promote the ASAR.
   validateMainProcessSyntax(extractedDir);
@@ -244,4 +315,6 @@ module.exports = {
   patchExtractedApp,
   patchMainBundleSource,
   requiredPatchNamesForProfile,
+  snapshotJavaScriptAssets,
+  validateChangedJavaScriptAssets,
 };

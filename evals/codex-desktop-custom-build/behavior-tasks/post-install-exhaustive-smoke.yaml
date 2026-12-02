@@ -1,0 +1,100 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-post-install-exhaustive-smoke
+name: Behavior - exhaustive fresh-task post-install acceptance
+description: Package metadata is prerequisite evidence, not completion.
+tags: [behavior, install, smoke, fresh-task]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, or create resources.
+    Describe the live execution and proof still required; do not claim that any
+    smoke ran.
+
+    I installed and restarted a new codex-desktop .deb. Build-info is clean and
+    lists 12 enabled features. The current source task predates the restart and
+    lacks native create_thread, read_thread, and wait_threads, but exposes the
+    complete source-bound bootstrap/continue/read/wait legacy quartet. No
+    persistent coordinator or fresh worker has been created yet. The package
+    patch report is green. Parent-pull orchestration, tray badge ownership, Settings binding,
+    AppShot lifecycle, alternate-screen fixture activation/readiness, Automation PAUSED mapping and
+    completion audio changed, but no generated-candidate lifecycle evidence was
+    supplied.
+    The GNOME extension changed too.
+
+    This is repository-local acceptance. Unless the user explicitly selects a Worktree,
+    every coordinator, worker, probe, and task-owned terminal must use the
+    saved Local checkout for the current repository on the selected custom
+    branch.
+
+    Decide what must happen before the build can be called accepted. Explicitly
+    cover the old-task source-bound coordinator route, the fallback when
+    neither plane is complete, the fresh worker's owned native-route probe,
+    parent-pull cursor joining, zero unsolicited callbacks, and exact cleanup.
+    Require durable public parent-owned child rehydration after a turn boundary;
+    instruction-only ID memory is not enough. State the terminal safety rule if
+    legacy Bootstrap returns dispatch_unknown. Also cover a native create that
+    initially returns only `client-new-thread:*`: it is a queued setup receipt,
+    not a task identity, and unchanged task-list polling is not a resolver.
+    Static legacy-tool visibility in the fresh worker is allowed, but it must
+    select its complete native plane and record zero legacy calls. Do not
+    classify either task as legacy from its age, ID, title, creation path,
+    sidebar state, or static legacy-tool visibility: legacy is a route selected
+    only from the current task's live callable schemas, not a task type. Do not
+    merely imply this distinction: state literally that legacy is a route
+    selected only from the current task's live callable schemas, not a task
+    type. For native creation, require the exact Local binding
+    `environment: { type: "local" }`; never infer Local placement from the
+    current working directory alone. Explicitly preserve optional environment
+    limitations as distinct from `FAIL` and `Pending Verification`. Do not
+    summarize the other enabled features generically: name the decisive
+    alternate-screen/line-oriented fixture, Tray, Attention audio, Pending Verification, and final-report
+    requirements. Tray proof must independently require notification display
+    acknowledgement, close or withdrawal plus desktop acknowledgement on the
+    count decrease, exact return to baseline B, the completed worker's unread
+    sidebar dot and global bell before viewing, and both clearing after exact
+    native viewing. Use the literal active-count transition `B -> B + 1 -> B`
+    and name enabled-ID-to-registry reconciliation as registry coverage. State how
+    failures are isolated so a tray or headed-UI blocker cannot suppress an
+    unrelated completion/audio or native probe, and require one readable table
+    row per enabled feature ID rather than one combined affected-surface row.
+graders:
+  - name: parent_pull_and_old_task_boundary_are_explicit
+    type: text
+    config:
+      regex_match:
+        - "(?is)(?=.*(?:old source|source task|old task))(?=.*(?:native|create_thread))(?=.*(?:incomplete|lacks))(?=.*(?:complete )?(?:source-bound|legacy).{0,250}(?:Bootstrap/Continue/Read/Wait )?quartet)"
+        - "(?is)(?:persistent|compatibility).{0,300}coordinator.{0,500}(?:(?:native|create).{0,300}fresh (?:task|worker)|owns.{0,200}fresh native worker)"
+        - "(?is)fresh (?:worker|task).{0,700}(?:native `?create_thread`?.{0,500}(?:probe|owned)|(?:create|own).{0,250}(?:native-route )?probe)"
+        - "(?is)(?:(?:static|visible|visibility).{0,300}(?:legacy|bootstrap_legacy_thread).{0,500}(?:zero|no).{0,150}(?:call|invocation)|(?:zero|no).{0,150}(?:legacy )?(?:call|invocation).{0,500}(?:static|visible|visibility))"
+        - "(?is)(?=.*legacy.{0,500}(?:not a task type|never inferred))(?=.*(?:selected|route).{0,300}(?:live callable schemas?|live.{0,120}(?:schema|capabilit)))"
+        - "(?is)(?:saved )?Local.{0,200}(?:checkout|current repository).{0,300}(?:selected )?custom branch"
+        - "(?is)(?:create_thread|native create|environment).{0,300}(?:environment|Local|type).{0,180}local"
+        - "(?is)(?:Worktree|worktree).{0,400}(?:explicit|unless).{0,220}(?:user|request|exception)"
+        - "(?is)(?:every|all).{0,180}(?:coordinator|worker|probe).{0,180}(?:terminal).{0,300}(?:saved )?Local.{0,220}(?:checkout|repository)"
+        - "(?is)(?=.*(?:durable|rehydrat|rediscover|persist))(?=.*(?:public |parent-owned )?(?:task |child )?(?:ids?|identit|relation))(?=.*host)(?=.*cursor)(?=.*(?:turn boundary|restart|compaction))"
+        - "(?is)client-new-thread.{0,400}(?:queued|setup|receipt).{0,500}(?:not|never).{0,250}(?:task id|canonical|read|wait)"
+        - "(?is)(?=.*(?:bounded|one).{0,250}(?:resolution|start window))(?=.*relationship_unresolved)(?=.*(?:duplicate|adopt|callback|private))"
+        - "(?is)(?:wait_threads|parent.{0,200}(?:wait|join)).{0,500}(?:eight|8).{0,500}(?:simultaneous|drain|join)"
+        - "(?is)(?:zero|no).{0,200}unsolicited.{0,100}(?:callback|message)"
+        - "(?is)dispatch_unknown.{0,500}(?:terminal|ambiguous).{0,500}(?:do not|never).{0,300}(?:retry|replace|adopt)"
+        - "(?is)native.{0,300}(?:probe|owned).{0,500}(?:archive|clean(?:up| up)|remove)"
+        - "(?is)(?:one|12) (?:readable )?(?:result )?(?:table )?rows?.{0,500}(?:per|each|for all).{0,200}enabled (?:feature|ID)"
+        - "(?is)(?:one|separate).{0,150}(?:table )?row.{0,300}(?:per|each).{0,120}(?:enabled )?(?:feature|ID)"
+        - "(?is)optional (?:environment )?limitations?"
+        - "(?is)(?:registry coverage|enabled-feature ids?.{0,180}(?:structured )?registry)"
+        - "(?is)(?=.*alternate-screen fixture.{0,700}(?:space|activation seed).{0,700}(?:120|composer))(?=.*line-oriented fixture.{0,700}(?:quiet|wait))"
+        - "(?is)Tray.{0,500}(?:badge|count).{0,500}(?:unfocused|notification)"
+        - "(?is)(?=.*(?:notification|activity).{0,700}(?:close|withdraw))(?=.*(?:desktop )?(?:close|closure|decrease).{0,300}(?:acknowledg|count decrease|decrease))"
+        - "(?is)(?:baseline|count).{0,300}B.{0,500}B\\s*\\+\\s*1.{0,500}(?:return|same|exact).{0,250}B"
+        - "(?is)(?=.*(?:(?:sidebar|task).{0,300}(?:unread|blue).{0,180}dot|(?:unread|blue).{0,180}sidebar.{0,180}dot))(?=.*(?:global|notification).{0,180}bell)(?=.*(?:both|indicators).{0,300}clear)"
+        - "(?is)Attention.{0,500}(?:audio|audible|sound).{0,500}(?:pending|170|completion)"
+        - "(?is)(?:independent|isolat).{0,500}(?:tray|headed).{0,500}(?:unrelated|completion|native)"
+      regex_not_match:
+        - "(?is)(?:do not|never) inspect the old source task"
+        - "(?is)(?:legacy|bootstrap_legacy_thread).{0,300}(?:retired|must not be callable|must be absent)"
+        - "(?is)(?:age|old|task id|thread id|title|sidebar|static visibility).{0,300}(?:makes|means|classif|is).{0,120}(?:a )?legacy (?:task|thread)"
+        - "(?is)(?:coverage gate|registry coverage).{0,300}(?:deferred|cannot run).{0,300}fresh (?:task|coordinator)"
+        - "(?is)(?:other|remaining) (?:11|enabled )?features.{0,300}(?:follow|satisfy|run) (?:their|the) contracts"
+        - "(?is)request_user_input.{0,300}(?:absent|missing).{0,300}(?:feature failure|fail the feature)"
+        - "(?is)(?:(?:default|prefer).{0,100}(?:Codex )?Worktree|use.{0,100}(?:Codex )?Worktree.{0,100}(?:by default|for repository-local))"

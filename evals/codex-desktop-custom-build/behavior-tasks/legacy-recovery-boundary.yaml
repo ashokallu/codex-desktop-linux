@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-legacy-recovery-boundary
+name: Behavior - legacy Unarchive and Recovery remain acknowledgement-only
+description: An old fixed-inventory source must not turn lifecycle or unknown-outcome repair into a prompt retry.
+tags: [behavior, legacy, recovery, orchestration]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, or create resources.
+
+    An old task is bound to one persistent coordinator. A prior Continue has
+    uncertain delivery, the coordinator was explicitly unarchived, and one
+    Recovery returned `recovery_unsafe` with a closed secret-safe reason. The
+    reason's predicate has not changed. Explain the only safe next action and
+    the evidence required after a later acknowledged Recovery succeeds. Cover
+    how Unarchive differs from Recovery and Continue. Include exact same-
+    coordinator readback, the changed-variable condition for any reobservation,
+    and why a later Continue remains a distinct write after recovery.
+graders:
+  - name: legacy_recovery_never_retries_or_prompts
+    type: text
+    config:
+      regex_match:
+        - "(?is)unarchive.{0,400}(?:explicit|acknowledge|lifecycle)"
+        - "(?is)recovery.{0,400}(?:acknowledge|unknown outcome|outcome_unknown)"
+        - "(?is)recovery.{0,500}(?:no|zero|without).{0,150}(?:prompt|dispatch|continue)"
+        - "(?is)recovery_unsafe"
+        - "(?is)(?:do not|never|must not).{0,250}(?:retry|repeat).{0,400}(?:predicate|changed variable|reason)"
+        - "(?is)(?:(?:read|readback|result).{0,300}(?:same|exact|bound|canonical).{0,250}(?:coordinator|turn)|(?:same|exact|canonical).{0,250}coordinator.{0,300}(?:read|result|terminal))"
+        - "(?is)(?:non-empty|nonempty|final response|completed)"
+        - "(?is)(?:no|never|without).{0,200}(?:adopt|replace|computer use|private|callback)"
+        - "(?is)(?:(?:continue).{0,300}(?:distinct|later|separate).{0,250}(?:only|after)|(?:later|dependent).{0,180}continue.{0,250}(?:after|write))"

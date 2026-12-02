@@ -1,7 +1,7 @@
 Name:           __PACKAGE_NAME__
 Version:        __RPM_VERSION__
 Release:        __RPM_RELEASE__%{?dist}
-Summary:        ChatGPT Community for Linux
+Summary:        Rosterloom for Linux
 License:        Proprietary
 ExclusiveArch:  __ARCH__
 %global __requires_exclude_from ^/opt/__PACKAGE_NAME__/.*$
@@ -37,12 +37,12 @@ Requires:       libgraphite2.so.3%{codex_elf_suffix}, xz, __LINUX_FEATURE_DEPEND
 Recommends:     zenity, kdialog
 
 %description
-Custom codex-desktop distribution built from OpenAI's signed official Linux package.
+Rosterloom distribution built from OpenAI's signed official Linux package.
 The complete official runtime, Codex CLI, rg, and code-mode host are bundled.
 %if __PACKAGE_WITH_UPDATER__
 Local updates verify OpenAI's signed APT metadata and rebuild from the indexed Linux package.
 %else
-This package was built without codex-update-manager. Update manually from a trusted checkout.
+This package was built without rosterloom-update-manager. Update manually from a trusted checkout.
 %endif
 
 %install
@@ -52,19 +52,29 @@ cp -a "__RPM_STAGING_DIR__/." "%{buildroot}/"
 
 %files
 %defattr(-,root,root,-)
-/opt/__PACKAGE_NAME__/
+__RPM_OPT_PAYLOAD__
 /etc/apparmor.d/__PACKAGE_NAME__
 /usr/bin/__PACKAGE_NAME__
 %if __PACKAGE_WITH_UPDATER__
-/usr/bin/codex-update-manager
-/usr/lib/systemd/user/codex-update-manager.service
+/usr/bin/rosterloom-update-manager
+/usr/lib/systemd/user/rosterloom-update-manager.service
 %endif
 /usr/share/applications/__PACKAGE_NAME__.desktop
 /usr/share/icons/hicolor/256x256/apps/__PACKAGE_NAME__.png
 __LINUX_FEATURE_FILES__
 %if __PACKAGE_WITH_UPDATER__
-/usr/share/polkit-1/actions/com.github.ilysenko.codex-desktop-linux.update.policy
+/usr/share/polkit-1/actions/io.github.ashokallu.rosterloom.update.policy
 %endif
+
+%pre
+if [ "${1:-0}" -ge 2 ]; then
+    for _acp_admission in /opt/__PACKAGE_NAME__/.codex-linux/features/acp-task-ui/*-admission.json; do
+        if [ -L "$_acp_admission" ] || { [ -e "$_acp_admission" ] && [ ! -f "$_acp_admission" ]; }; then
+            echo "ACP admission is not a regular file; refusing upgrade: $_acp_admission" >&2
+            exit 1
+        fi
+    done
+fi
 
 %post
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -125,5 +135,5 @@ fi
 %endif
 
 %changelog
-* Thu Jan 01 2026 ChatGPT Community for Linux Maintainers <maintainers@codex-desktop-linux>
+* Thu Jan 01 2026 Rosterloom for Linux Maintainers <maintainers@codex-desktop-linux>
 - Initial RPM package

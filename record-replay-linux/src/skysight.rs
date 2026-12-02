@@ -47,6 +47,7 @@ const ARTIFACTS_DIR_NAME: &str = "artifacts";
 const ACCESSIBILITY_NODE_LIMIT: usize = 160;
 const ACCESSIBILITY_DEPTH_LIMIT: u32 = 10;
 const ACCESSIBLE_APP_LIMIT: usize = 40;
+const DESKTOP_EVIDENCE_CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SkysightPaths {
@@ -256,6 +257,37 @@ struct DesktopEvidenceCapture {
     artifact_count: usize,
     ocr_last_run_at: Option<String>,
     ocr_last_error: Option<String>,
+}
+
+type DesktopEvidenceCollector = fn(
+    &SkysightPaths,
+    &SegmentPaths,
+    &str,
+    &str,
+    &[SkysightExclusion],
+    crate::ocr::OcrPolicy,
+    crate::ocr::OcrReadiness,
+) -> DesktopEvidenceCapture;
+type SummaryWriter = fn(&SkysightPaths, &Path, &str, &str, String) -> Result<SummaryAgentReport>;
+
+struct SnapshotServices {
+    diagnostics: fn() -> codex_computer_use_linux::diagnostics::DoctorReport,
+    evidence: DesktopEvidenceCollector,
+    summary: SummaryWriter,
+}
+
+impl SnapshotServices {
+    fn live() -> Self {
+        assert!(
+            !cfg!(test),
+            "unit tests must use isolated Skysight snapshot fixtures"
+        );
+        Self {
+            diagnostics: codex_computer_use_linux::diagnostics::doctor_report,
+            evidence: collect_desktop_evidence,
+            summary: write_resource_with_summary_agent,
+        }
+    }
 }
 
 fn record_ocr_capture_status(
@@ -683,6 +715,24 @@ fn capture_skysight_snapshot_with_ocr(
     ocr_readiness: crate::ocr::OcrReadiness,
     running_daemon_pid: Option<u32>,
 ) -> Result<SkysightStatus> {
+    capture_skysight_snapshot_with_services(
+        paths,
+        source,
+        ocr_policy,
+        ocr_readiness,
+        running_daemon_pid,
+        SnapshotServices::live(),
+    )
+}
+
+fn capture_skysight_snapshot_with_services(
+    paths: &SkysightPaths,
+    source: Option<&str>,
+    ocr_policy: crate::ocr::OcrPolicy,
+    ocr_readiness: crate::ocr::OcrReadiness,
+    running_daemon_pid: Option<u32>,
+    services: SnapshotServices,
+) -> Result<SkysightStatus> {
     ensure_layout(paths)?;
     if let Some(reason) = read_pause_reason(paths)? {
         let pid = active_status_pid(paths);
@@ -705,8 +755,7 @@ fn capture_skysight_snapshot_with_ocr(
         return Ok(status);
     }
 
-    codex_computer_use_linux::diagnostics::hydrate_session_bus_env();
-    let diagnostics = codex_computer_use_linux::diagnostics::doctor_report();
+    let diagnostics = (services.diagnostics)();
     let recorded_at = now_timestamp();
     let window_ended_at = Utc::now();
     let source = source.unwrap_or("snapshot");
@@ -731,7 +780,7 @@ fn capture_skysight_snapshot_with_ocr(
     let diagnostics_artifact =
         write_diagnostics_artifact(&segment, &recorded_at, source, &diagnostics, &exclusions)?;
     events.push(diagnostics_artifact);
-    let desktop_evidence = collect_desktop_evidence(
+    let desktop_evidence = (services.evidence)(
         paths,
         &segment,
         &recorded_at,
@@ -774,7 +823,7 @@ fn capture_skysight_snapshot_with_ocr(
     ));
     let ten_minute_fallback =
         format_10min_resource(&recorded_at, source, &events, &metadata, &recent_segments);
-    let summary_agent_report = write_resource_with_summary_agent(
+    let summary_agent_report = (services.summary)(
         paths,
         &ten_minute_path,
         "10min",
@@ -788,12 +837,12 @@ fn capture_skysight_snapshot_with_ocr(
         ten_minute_fallback,
     )?;
 
-    let six_hour_path = match write_6h_rollup_if_due(paths)? {
+    let six_hour_path = match write_6h_rollup_if_due(paths, services.summary)? {
         Some(path) => Some(path),
         None => latest_resource_with_kind(paths, "-6h-")?,
     };
 
-    let pid = running_daemon_pid.or_else(|| active_status_pid(paths));
+    let pid = snapshot_status_pid(paths, running_daemon_pid);
     let is_running = pid.is_some();
     let status = status_value(StatusValueInput {
         paths,
@@ -1112,15 +1161,22 @@ fn collect_desktop_evidence(
             .enable_all()
             .build()
             .context("failed to create Skysight evidence runtime")?;
-        runtime.block_on(collect_desktop_evidence_async(
-            segment_dir,
-            screen_recording_dir,
-            worker_recorded_at,
-            worker_source,
-            exclusions,
-            ocr_policy,
-            ocr_readiness,
-        ))
+        runtime.block_on(async {
+            tokio::time::timeout(
+                DESKTOP_EVIDENCE_CAPTURE_TIMEOUT,
+                collect_desktop_evidence_async(
+                    segment_dir,
+                    screen_recording_dir,
+                    worker_recorded_at,
+                    worker_source,
+                    exclusions,
+                    ocr_policy,
+                    ocr_readiness,
+                ),
+            )
+            .await
+            .context("Skysight desktop evidence capture exceeded its 10-second deadline")?
+        })
     })
     .join()
     {
@@ -2525,20 +2581,23 @@ fn latest_resource_with_kind(paths: &SkysightPaths, kind: &str) -> Result<Option
     Ok(entries.pop())
 }
 
-fn write_6h_rollup_if_due(paths: &SkysightPaths) -> Result<Option<PathBuf>> {
+fn write_6h_rollup_if_due(
+    paths: &SkysightPaths,
+    summary: SummaryWriter,
+) -> Result<Option<PathBuf>> {
     let Some(latest_rollup) = latest_resource_with_kind(paths, "-6h-")? else {
-        return write_6h_rollup(paths).map(Some);
+        return write_6h_rollup(paths, summary).map(Some);
     };
     let Some(last_generated_at) = resource_timestamp(&latest_rollup) else {
-        return write_6h_rollup(paths).map(Some);
+        return write_6h_rollup(paths, summary).map(Some);
     };
     if Utc::now() - last_generated_at >= ChronoDuration::seconds(SIX_HOUR_ROLLUP_REFRESH_SECONDS) {
-        return write_6h_rollup(paths).map(Some);
+        return write_6h_rollup(paths, summary).map(Some);
     }
     Ok(None)
 }
 
-fn write_6h_rollup(paths: &SkysightPaths) -> Result<PathBuf> {
+fn write_6h_rollup(paths: &SkysightPaths, summary: SummaryWriter) -> Result<PathBuf> {
     let now = Utc::now();
     let ten_minute_resources = recent_10min_resources(paths, now)?;
     let recent_segments =
@@ -2558,7 +2617,7 @@ fn write_6h_rollup(paths: &SkysightPaths) -> Result<PathBuf> {
             .join("\n"),
         fallback
     );
-    let _ = write_resource_with_summary_agent(paths, &path, "6h", &input_summary, fallback)?;
+    let _ = summary(paths, &path, "6h", &input_summary, fallback)?;
     Ok(path)
 }
 
@@ -3351,6 +3410,10 @@ fn active_status_pid(paths: &SkysightPaths) -> Option<u32> {
     })
 }
 
+fn snapshot_status_pid(paths: &SkysightPaths, running_daemon_pid: Option<u32>) -> Option<u32> {
+    running_daemon_pid.or_else(|| active_status_pid(paths))
+}
+
 fn process_is_alive(pid: u32, expected_start_time_ticks: Option<u64>) -> bool {
     crate::process_identity::process_matches_start_time(pid, expected_start_time_ticks)
 }
@@ -3368,7 +3431,381 @@ fn request_process_stop(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{collections::BTreeSet, os::unix::fs::PermissionsExt};
+
+    fn fixture_diagnostics() -> codex_computer_use_linux::diagnostics::DoctorReport {
+        use codex_computer_use_linux::diagnostics::*;
+        let missing = Check {
+            ok: false,
+            detail: "isolated test fixture".into(),
+        };
+        DoctorReport {
+            platform: PlatformReport {
+                os: "linux".into(),
+                arch: "test".into(),
+                desktop_session: None,
+                xdg_session_type: None,
+                xdg_current_desktop: None,
+                wayland_display: None,
+                display: None,
+                xauthority: None,
+                dbus_session_bus_address: None,
+                xdg_runtime_dir: None,
+                gnome_shell_version: missing.clone(),
+                gnome_screenshot: missing.clone(),
+                x11_display: missing.clone(),
+            },
+            portals: PortalReport {
+                desktop_portal: missing.clone(),
+                remote_desktop: missing.clone(),
+                remote_desktop_keyboard: missing.clone(),
+                screencast: missing.clone(),
+                screenshot: missing.clone(),
+                input_capture: missing.clone(),
+                mutter_remote_desktop: missing.clone(),
+                mutter_screencast: missing.clone(),
+            },
+            accessibility: AccessibilityReport {
+                at_spi_bus: missing.clone(),
+                toolkit_accessibility: missing.clone(),
+                at_spi_enabled: missing.clone(),
+                screen_reader_enabled: missing.clone(),
+                forced_toolkit_bridge: false,
+            },
+            windowing: WindowingReport {
+                gnome_shell_introspect: missing.clone(),
+                codex_gnome_shell_extension: missing.clone(),
+                codex_gnome_shell_extension_screenshot: missing.clone(),
+                cosmic_helper: missing.clone(),
+                kwin: missing.clone(),
+                hyprland: missing.clone(),
+                niri: missing.clone(),
+                backends: Default::default(),
+                can_list_windows: false,
+                can_focus_apps: false,
+                can_focus_windows: false,
+                note: "isolated test fixture".into(),
+            },
+            input: InputReport {
+                ydotool: missing.clone(),
+                ydotoold: missing.clone(),
+                ydotool_socket: missing.clone(),
+                uinput: missing.clone(),
+                xdotool: missing.clone(),
+                wtype: missing.clone(),
+                pixelflux: missing,
+            },
+            readiness: ReadinessReport {
+                can_register_mcp_tools: false,
+                can_build_accessibility_tree: false,
+                can_query_windows: false,
+                can_focus_apps: false,
+                can_focus_windows: false,
+                can_monitor_human_takeover: false,
+                can_send_pointer_input: false,
+                can_send_keyboard_input: false,
+                can_send_development_input: false,
+                can_capture_screenshots: false,
+                screenshot_capture_status: ScreenshotCaptureStatus::Unavailable,
+                recommended_next_step: "isolated test fixture".into(),
+                blockers: vec![],
+                warnings: vec![],
+            },
+            capabilities: CapabilityMap {
+                input: vec![],
+                screenshot: vec![],
+                window_control: vec![],
+                accessibility: vec![],
+                isolation: vec![],
+                preferred: PreferredBackends {
+                    input: None,
+                    screenshot: None,
+                    window_control: None,
+                },
+            },
+        }
+    }
+
+    fn fixture_evidence(
+        _paths: &SkysightPaths,
+        _segment: &SegmentPaths,
+        recorded_at: &str,
+        source: &str,
+        _exclusions: &[SkysightExclusion],
+        _policy: crate::ocr::OcrPolicy,
+        _readiness: crate::ocr::OcrReadiness,
+    ) -> DesktopEvidenceCapture {
+        DesktopEvidenceCapture {
+            events: vec![capture_error_event(
+                "desktop_evidence",
+                recorded_at,
+                source,
+                "isolated test fixture",
+            )],
+            ..Default::default()
+        }
+    }
+
+    fn fixture_summary(
+        _paths: &SkysightPaths,
+        output_path: &Path,
+        _level: &str,
+        _input: &str,
+        fallback: String,
+    ) -> Result<SummaryAgentReport> {
+        crate::secure_fs::write_private_file(output_path, fallback)?;
+        Ok(SummaryAgentReport {
+            state: "disabled".into(),
+            ran_at: None,
+            error: None,
+            next_run_at: None,
+        })
+    }
+
+    fn fixture_services() -> SnapshotServices {
+        SnapshotServices {
+            diagnostics: fixture_diagnostics,
+            evidence: fixture_evidence,
+            summary: fixture_summary,
+        }
+    }
+
+    fn fixture_snapshot(paths: &SkysightPaths, source: Option<&str>) -> Result<SkysightStatus> {
+        capture_skysight_snapshot_with_services(
+            paths,
+            source,
+            crate::ocr::OcrPolicy::from_env(),
+            crate::ocr::OcrReadiness {
+                enabled: false,
+                available: false,
+                backend: "auto".into(),
+                status: "disabled".into(),
+                language: "eng".into(),
+                version: None,
+                dependency_hint: None,
+                error: None,
+            },
+            None,
+            fixture_services(),
+        )
+    }
+
+    fn read_jsonl(path: &Path) -> Vec<Value> {
+        fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    #[should_panic(expected = "unit tests must use isolated Skysight snapshot fixtures")]
+    fn live_snapshot_services_are_unavailable_to_unit_tests() {
+        let _ = SnapshotServices::live();
+    }
+
+    #[test]
+    fn skysight_snapshot_creates_segment_directory_and_rollup_resources() {
+        let _guard = env_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let paths = SkysightPaths::new(temp.path().join("runtime"), temp.path().join("resources"));
+
+        let status = fixture_snapshot(&paths, Some("test")).unwrap();
+
+        assert!(status.ok);
+        assert_eq!(status.state, "stopped");
+        assert!(!status.is_running);
+        assert!(status.pid.is_none());
+        assert_eq!(status.end_reason.as_deref(), Some("snapshot-only"));
+        assert!(status.next_capture_at.is_none());
+        assert!(status.status_path.is_file());
+        assert!(status.memory_extension_dir.ends_with("resources"));
+        let segment_dir = status
+            .current_segment_events_path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .unwrap();
+        assert!(segment_dir.is_dir());
+        let events_path = segment_dir.join("events.jsonl");
+        let metadata_path = segment_dir.join("metadata.json");
+        let diagnostics_artifact_path = segment_dir.join("artifacts").join("diagnostics.json");
+        assert!(events_path.is_file());
+        assert!(metadata_path.is_file());
+        assert!(diagnostics_artifact_path.is_file());
+        assert!(status
+            .current_segment_metadata_path
+            .as_ref()
+            .is_some_and(|path| path.is_file()));
+        assert!(status
+            .last_10min_resource
+            .as_ref()
+            .is_some_and(|path| path.is_file()));
+        assert!(status
+            .last_6h_resource
+            .as_ref()
+            .is_some_and(|path| path.is_file()));
+        assert!(status
+            .last_10min_resource
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains("-10min-")));
+        assert!(status
+            .last_6h_resource
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains("-6h-")));
+        assert_eq!(status.exclusions_count, 0);
+        assert!(!status.capture_capability_notes.is_empty());
+        assert!(status
+            .ocr_backend
+            .as_deref()
+            .is_some_and(|backend| matches!(
+                backend,
+                "rapidocr-python" | "tesseract-cli" | "auto"
+            )));
+        assert_eq!(status.ocr_language.as_deref(), Some("eng"));
+        assert!(status.ocr_status.as_deref().is_some_and(|state| matches!(
+            state,
+            "available" | "backend_unavailable" | "disabled"
+        )));
+        assert!(!status.summarizer_capability_notes.is_empty());
+
+        let events = read_jsonl(&events_path);
+        let kinds = events
+            .iter()
+            .filter_map(|event| event.get("kind").and_then(Value::as_str))
+            .collect::<BTreeSet<_>>();
+        assert!(events.len() >= 4);
+        assert!(kinds.contains("diagnostics"));
+        assert!(kinds.contains("provider_readiness"));
+        assert!(kinds.contains("diagnostics_artifact"));
+        assert!(kinds.iter().any(|kind| {
+            matches!(
+                *kind,
+                "window_metadata"
+                    | "browser_observation"
+                    | "screenshot"
+                    | "accessibility_snapshot"
+                    | "accessibility_apps"
+                    | "capture_error"
+                    | "suppressed_evidence"
+            )
+        }));
+
+        let metadata: Value =
+            serde_json::from_str(&std::fs::read_to_string(&metadata_path).unwrap()).unwrap();
+        assert!(metadata["event_count"].as_u64().unwrap() >= 4);
+        assert!(metadata["artifact_count"].as_u64().unwrap() >= 1);
+        assert_eq!(metadata["summary_level"], "10min");
+
+        let resource =
+            std::fs::read_to_string(status.last_10min_resource.as_ref().unwrap()).unwrap();
+        assert!(resource.contains("# Skysight Activity Summary"));
+        assert!(resource.contains("[skysight memory]"));
+        assert!(resource.contains("covers `"));
+        assert!(resource.contains("Event kinds captured"));
+        assert!(resource.contains("Evidence artifacts in window"));
+        assert!(resource.contains("Browser observations"));
+        assert!(resource.contains("OCR evidence"));
+        assert!(resource.contains("Diagnostics summary"));
+        assert!(resource.contains("Capture capabilities"));
+        assert!(status
+            .capture_capability_notes
+            .iter()
+            .any(|note| note.contains("windowing")));
+        assert!(status
+            .capture_capability_notes
+            .iter()
+            .any(|note| note.contains("browser-window")));
+        assert!(status
+            .capture_capability_notes
+            .iter()
+            .any(|note| note.contains("screenshot")));
+        assert!(status
+            .capture_capability_notes
+            .iter()
+            .any(|note| note.contains("at-spi")));
+
+        let rollup = std::fs::read_to_string(status.last_6h_resource.as_ref().unwrap()).unwrap();
+        assert!(rollup.contains("# Skysight Chronicle Rollup"));
+        assert!(rollup.contains("[skysight memory]"));
+
+        let current = skysight_status(&paths).unwrap();
+        assert_eq!(current.state, "stopped");
+        assert!(!current.is_running);
+        assert_eq!(current.last_10min_resource, status.last_10min_resource);
+        assert_eq!(current.last_6h_resource, status.last_6h_resource);
+
+        let second = fixture_snapshot(&paths, Some("test-second")).unwrap();
+        assert_ne!(second.last_10min_resource, status.last_10min_resource);
+        assert_eq!(second.last_6h_resource, status.last_6h_resource);
+
+        let stopped = stop_skysight(&paths).unwrap();
+        assert_eq!(stopped.state, "stopped");
+        assert!(!stopped.is_running);
+    }
+
+    #[test]
+    fn skysight_pause_and_resume_gate_snapshot_capture() {
+        let _guard = env_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let paths = SkysightPaths::new(temp.path().join("runtime"), temp.path().join("resources"));
+
+        let paused = pause_skysight(&paths, Some("focus on review".to_string())).unwrap();
+        assert_eq!(paused.state, "paused");
+        assert!(!paused.is_running);
+        assert!(paused.paused);
+        assert_eq!(paused.pause_reason.as_deref(), Some("focus on review"));
+
+        let snapshot_while_paused = fixture_snapshot(&paths, Some("paused")).unwrap();
+        assert_eq!(snapshot_while_paused.state, "paused");
+        assert!(!snapshot_while_paused.is_running);
+        assert!(snapshot_while_paused.current_segment_events_path.is_none());
+        assert!(snapshot_while_paused.last_10min_resource.is_none());
+        assert!(snapshot_while_paused.last_6h_resource.is_none());
+
+        let resumed = resume_skysight(&paths).unwrap();
+        assert_eq!(resumed.state, "stopped");
+        assert!(!resumed.is_running);
+        assert!(!resumed.paused);
+        assert!(resumed.pause_reason.is_none());
+
+        let snapshot = fixture_snapshot(&paths, Some("resume")).unwrap();
+        assert_eq!(snapshot.state, "stopped");
+        assert!(!snapshot.is_running);
+        assert!(snapshot
+            .current_segment_events_path
+            .as_ref()
+            .is_some_and(|path| path.is_file()));
+    }
+
+    #[test]
+    fn skysight_status_does_not_treat_running_without_pid_as_alive() {
+        let _guard = env_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let paths = SkysightPaths::new(temp.path().join("runtime"), temp.path().join("resources"));
+
+        fixture_snapshot(&paths, Some("legacy-status")).unwrap();
+        let mut status: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.status_path).unwrap())
+                .expect("status json should parse");
+        status["state"] = Value::String("running".to_string());
+        status["is_running"] = Value::Bool(true);
+        status.as_object_mut().unwrap().remove("pid");
+        fs::write(
+            &paths.status_path,
+            format!("{}\n", serde_json::to_string_pretty(&status).unwrap()),
+        )
+        .unwrap();
+
+        let current = skysight_status(&paths).unwrap();
+        assert_eq!(current.state, "stopped");
+        assert!(!current.is_running);
+        assert_eq!(current.end_reason.as_deref(), Some("process-exited"));
+    }
 
     fn env_guard() -> std::sync::MutexGuard<'static, ()> {
         crate::test_support::env_guard()
@@ -3693,39 +4130,31 @@ mod tests {
         let _guard = env_guard();
         let temp = tempfile::tempdir().unwrap();
         let paths = SkysightPaths::new(temp.path().join("runtime"), temp.path().join("resources"));
-
-        let stopped = capture_skysight_snapshot(&paths, Some("snapshot-only")).unwrap();
-        assert_eq!(stopped.state, "stopped");
-        assert!(!stopped.is_running);
-
-        let daemon_pid = std::process::id();
-        let status = capture_skysight_snapshot_with_ocr(
-            &paths,
-            Some("daemon"),
-            crate::ocr::OcrPolicy::from_env(),
-            crate::ocr::OcrReadiness {
-                enabled: false,
-                available: false,
-                backend: "auto".to_string(),
-                status: "disabled".to_string(),
-                language: "eng".to_string(),
-                version: None,
-                dependency_hint: None,
-                error: None,
-            },
-            Some(daemon_pid),
-        )
+        ensure_layout(&paths).unwrap();
+        let stale_pid = u32::MAX;
+        let stale_status = status_value(StatusValueInput {
+            paths: &paths,
+            state: "running",
+            is_running: true,
+            paused: false,
+            pause_reason: None,
+            interval_seconds: Some(60),
+            pid: Some(stale_pid),
+            started_at: Some(now_timestamp()),
+            end_reason: None,
+            message: None,
+            ocr_policy: None,
+            ocr_readiness: None,
+        })
         .unwrap();
+        write_status(&paths, &stale_status).unwrap();
 
-        assert_eq!(status.state, "running");
-        assert!(status.is_running);
-        assert_eq!(status.pid, Some(daemon_pid));
-        assert_eq!(status.end_reason, None);
+        assert_eq!(snapshot_status_pid(&paths, None), None);
+        let daemon_pid = std::process::id();
         assert_eq!(
-            status.message.as_deref(),
-            Some("Skysight snapshot captured")
+            snapshot_status_pid(&paths, Some(daemon_pid)),
+            Some(daemon_pid)
         );
-        assert!(status.next_capture_at.is_some());
     }
 
     #[test]
@@ -3786,7 +4215,7 @@ mod tests {
         reassigned.owner = Some("manual-continuous".to_string());
         write_status(&paths, &reassigned).unwrap();
 
-        let status = capture_skysight_snapshot_with_ocr(
+        let status = capture_skysight_snapshot_with_services(
             &paths,
             Some("daemon"),
             crate::ocr::OcrPolicy::from_env(),
@@ -3801,6 +4230,7 @@ mod tests {
                 error: None,
             },
             Some(std::process::id()),
+            fixture_services(),
         )
         .unwrap();
 

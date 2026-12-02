@@ -2,6 +2,9 @@
 
 Opt-in Linux UI patches for upstream `remote_control` and related settings surfaces.
 
+The retired experimental-feature list filter is no longer patched: its query
+owner is absent from the current upstream settings bundle.
+
 This feature only opens the Linux UI gates. It does not fake backend state such
 as connected clients, MFA completion, or remote control environments.
 

@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/eval.schema.json
+name: codex-desktop-custom-build-trigger-eval
+description: Trigger regression checks for the personal ChatGPT Community build lifecycle skill.
+skill: codex-desktop-custom-build
+version: "0.1"
+
+config:
+  trials_per_task: 1
+  timeout_seconds: 120
+  parallel: false
+  executor: mock
+  model: mock-trigger-grader
+  skill_directories:
+    - ../../.codex/skills
+
+metrics:
+  - name: trigger_precision
+    weight: 1
+    threshold: 0.9
+    description:
+      Trigger for custom ChatGPT Community upstream, feature, package, install, acceptance,
+      recovery, rollback, native Electron UI feature repair, and cleanup work, but not
+      ordinary Codex usage or unrelated product engineering.
+
+tasks:
+  - tasks/*.yaml

@@ -5,6 +5,18 @@ REPO_DIR="$(git rev-parse --show-toplevel)"
 MODE="${1:-all}"
 NODE_TEST_TIMEOUT_SECONDS="${NODE_TEST_TIMEOUT_SECONDS:-300}"
 NODE_TEST_KILL_AFTER_SECONDS="${NODE_TEST_KILL_AFTER_SECONDS:-30}"
+# How many test files may run at once.
+#
+# Node's own default is one worker per CPU, so the same command fails on a
+# many-core machine that passes on a small CI runner: the suites that spawn
+# processes, sockets and sandboxes observe each other's load and report
+# failures that no single file reproduces. The default here is therefore a
+# fixed, small number of workers, so a developer's machine and CI run the
+# same files the same way.
+#
+# Set NODE_TEST_CONCURRENCY=0 to use Node's own default instead. Raise it
+# only when the suites in question are known to tolerate it.
+NODE_TEST_CONCURRENCY="${NODE_TEST_CONCURRENCY:-4}"
 
 cd "$REPO_DIR"
 
@@ -20,7 +32,7 @@ run_node_syntax_checks() {
         else
             node --check "$file"
         fi
-    done < <(git ls-files '*.js')
+    done < <(git ls-files '*.js' '*.mjs')
 }
 
 run_node_tests() {
@@ -38,6 +50,7 @@ run_node_tests() {
     # a run that a leaked handle holds open; without it the run has no limit.
 
     # Every *.test.js and every test.js; a git pathspec * also matches /.
+    # (A .mjs exclusion here would be dead: these pathspecs never return one.)
     while IFS= read -r file; do
         test_files+=("$file")
     done < <(git ls-files '*.test.js' '*/test.js')
@@ -65,6 +78,16 @@ run_node_tests() {
             return 2
             ;;
     esac
+    case "$NODE_TEST_CONCURRENCY" in
+        *[!0-9]*)
+            echo "NODE_TEST_CONCURRENCY must be a non-negative integer" >&2
+            return 2
+            ;;
+    esac
+    # Zero means Node's own default, which is one worker per CPU.
+    if [ "$NODE_TEST_CONCURRENCY" -gt 0 ]; then
+        node_test_args+=("--test-concurrency=$NODE_TEST_CONCURRENCY")
+    fi
 
     if ! command -v timeout >/dev/null 2>&1; then
         if [ "${GITHUB_ACTIONS:-}" = "true" ]; then

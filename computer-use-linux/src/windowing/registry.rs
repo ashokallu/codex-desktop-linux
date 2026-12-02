@@ -187,11 +187,24 @@ pub struct WindowListing {
     pub failed_backends: Vec<&'static str>,
 }
 
+// Scoped to the current test task, so a simulated compositor failure cannot
+// affect another test or any production window inventory.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_WINDOW_LIST: std::result::Result<Vec<WindowInfo>, ()>;
+}
+
 pub async fn list_windows() -> Result<Vec<WindowInfo>> {
     Ok(list_windows_with_failures().await?.windows)
 }
 
 pub async fn list_windows_with_failures() -> Result<WindowListing> {
+    #[cfg(test)]
+    if let Ok(result) = TEST_WINDOW_LIST.try_with(Clone::clone) {
+        return result
+            .map(|windows| WindowListing { windows, failed_backends: Vec::new() })
+            .map_err(|_| anyhow!("test window inventory failed"));
+    }
     first_answer(list_windows_for, || {
         x11::can_exact_focus().then(x11::list_windows_for_exact_focus)
     })

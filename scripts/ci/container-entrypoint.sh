@@ -11,7 +11,8 @@ install_apt() {
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         bash ca-certificates curl dbus dpkg-dev g++ gcc git gnupg make nodejs npm \
-        pkg-config python3 ripgrep rpm rpm2cpio sudo tar unzip util-linux xz-utils
+        gjs pkg-config python3 ripgrep rpm rpm2cpio rustup sudo tar unzip \
+        util-linux xz-utils
 }
 
 install_fedora() {
@@ -36,6 +37,18 @@ prepare() {
     if command -v git >/dev/null 2>&1; then
         git config --global --add safe.directory "$REPO_DIR"
     fi
+    if [ "$CI_JOB" = core ]; then
+        local rustup_bin
+        rustup_bin="$(command -v rustup)"
+        export CARGO_HOME=/ci-cache/cargo
+        export RUSTUP_HOME=/ci-cache/rustup
+        export CARGO_TARGET_DIR=/ci-cache/target
+        mkdir -p "$CARGO_HOME/bin" "$CARGO_TARGET_DIR"
+        ln -sf "$rustup_bin" "$CARGO_HOME/bin/rustup"
+        export PATH="$CARGO_HOME/bin:$PATH"
+        rustup toolchain install stable --profile minimal --component clippy
+        rustup default stable
+    fi
 }
 
 build_clean_app() {
@@ -50,7 +63,10 @@ run_core() {
     # tests reserve and clean up their own unique directories beneath it.
     mkdir -p --mode=0755 /run/user
     bash tests/scripts_smoke.sh
+    node --test computer-use-linux/gnome-shell-extension/activity-policy.test.mjs
+    gjs -m computer-use-linux/gnome-shell-extension/pause-store.test.mjs
     if ! node --test scripts/patch-linux-window-ui.test.js scripts/patches/runner.test.js \
+        scripts/patches/engine.test.js \
         scripts/patches/lib/global-shortcuts-portal.test.js \
         scripts/patches/core/*/test.js \
         scripts/lib/linux-features.test.js linux-features/*/test.js >"$node_test_log" 2>&1; then
@@ -61,6 +77,8 @@ run_core() {
     if command -v cargo >/dev/null 2>&1; then
         cargo test -p codex-update-manager
         cargo test -p codex-record-replay-linux
+        cargo test -p codex-computer-use-linux
+        cargo clippy -p codex-computer-use-linux --all-targets -- -D warnings
         cargo test --manifest-path global-dictation-linux/Cargo.toml
     fi
 }
@@ -123,8 +141,12 @@ run_install_deps() {
 
 run_nix() {
     export NIX_CONFIG="${NIX_CONFIG:-experimental-features = nix-command flakes}"
-    nix flake check --no-write-lock-file --option sandbox false
-    nix build .#codex-desktop --no-link --option sandbox false
+    # The repository is bind-mounted with the host user's ownership while the
+    # Nix image runs as root.  Use an explicit path flake so libgit2 does not
+    # reject the otherwise read-only checkout as an unowned Git repository.
+    local flake_ref="path:$REPO_DIR"
+    nix flake check "$flake_ref" --no-write-lock-file --option sandbox false
+    nix build "$flake_ref#codex-desktop" --no-link --option sandbox false
 }
 
 [ -n "$CI_JOB" ] || die "missing job"

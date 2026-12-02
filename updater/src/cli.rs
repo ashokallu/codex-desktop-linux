@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "codex-update-manager",
-    about = "Signed Linux-package updater for codex-desktop"
+    name = "rosterloom-update-manager",
+    about = "Signed Linux-package updater for rosterloom"
 )]
 pub struct Cli {
     #[command(subcommand)]

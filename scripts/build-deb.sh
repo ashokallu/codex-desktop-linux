@@ -16,11 +16,14 @@ POSTRM_TEMPLATE="$REPO_DIR/packaging/linux/codex-update-manager.postrm"
 POSTINST_TEMPLATE="$REPO_DIR/packaging/linux/codex-update-manager.postinst"
 PACKAGED_RUNTIME_TEMPLATE="$REPO_DIR/packaging/linux/codex-packaged-runtime.sh"
 
-PACKAGE_NAME="${PACKAGE_NAME:-codex-desktop}"
+PACKAGE_NAME="rosterloom"
+PACKAGE_DISPLAY_NAME="Rosterloom"
+PACKAGE_COMMENT="Rosterloom for OpenAI ChatGPT on Linux"
 PACKAGE_VERSION="${PACKAGE_VERSION:-$(date -u +%Y.%m.%d.%H%M%S)}"
 ICON_SOURCE="$(resolve_package_icon_source)"
 MAX_BUILD_THREADS="${MAX_BUILD_THREADS:-0}"
-UPDATER_BINARY_SOURCE="${UPDATER_BINARY_SOURCE:-$REPO_DIR/target/release/codex-update-manager}"
+DEB_COMPRESSION="${DEB_COMPRESSION:-xz}"
+UPDATER_BINARY_SOURCE="${UPDATER_BINARY_SOURCE:-$REPO_DIR/target/release/rosterloom-update-manager}"
 UPDATER_SERVICE_SOURCE="${UPDATER_SERVICE_SOURCE:-$SERVICE_TEMPLATE}"
 PACKAGED_RUNTIME_SOURCE="${PACKAGED_RUNTIME_SOURCE:-$PACKAGED_RUNTIME_TEMPLATE}"
 
@@ -48,6 +51,12 @@ map_arch() {
 
 main() {
     validate_max_build_threads
+    local -a compression_args=()
+    case "$DEB_COMPRESSION" in
+        xz) compression_args=(-Zxz) ;;
+        zstd) compression_args=(-Zzstd -z3) ;;
+        *) error "DEB_COMPRESSION must be xz or zstd" ;;
+    esac
 
     ensure_app_layout
     ensure_file_exists "$CONTROL_TEMPLATE" "control template"
@@ -61,7 +70,7 @@ main() {
         ensure_file_exists "$POSTINST_TEMPLATE" "Debian postinst template"
         ensure_file_exists "$PACKAGED_RUNTIME_SOURCE" "packaged launcher runtime helper"
     else
-        info "Building package without codex-update-manager (PACKAGE_WITH_UPDATER=0)"
+        info "Building package without rosterloom-update-manager (PACKAGE_WITH_UPDATER=0)"
     fi
     command -v dpkg-deb >/dev/null 2>&1 || error "dpkg-deb is required"
     command -v dpkg >/dev/null 2>&1 || error "dpkg is required"
@@ -79,7 +88,7 @@ main() {
         "$PKG_ROOT/opt"
 
     stage_common_package_files "$PKG_ROOT"
-    stage_optional_update_builder_bundle "$PKG_ROOT"
+    stage_optional_update_builder_bundle "$PKG_ROOT" deb
     write_launcher_stub "$PKG_ROOT"
     stage_linux_feature_package_resources "$PKG_ROOT" "deb"
     run_linux_feature_package_hooks "$PKG_ROOT" "deb"
@@ -129,7 +138,7 @@ main() {
         "$feature_dependency_suffix"
     if ! package_with_updater_enabled; then
         cat >> "$PKG_ROOT/DEBIAN/control" <<'CONTROL'
- This package was built without codex-update-manager. Update manually from a trusted checkout.
+ This package was built without rosterloom-update-manager. Update manually from a trusted checkout.
 CONTROL
     fi
     chmod 0644 "$PKG_ROOT/DEBIAN/control"
@@ -143,16 +152,21 @@ CONTROL
     else
         write_no_updater_deb_postinst "$PKG_ROOT/DEBIAN/postinst"
         write_no_updater_deb_prerm "$PKG_ROOT/DEBIAN/prerm"
+        write_no_updater_deb_preinst "$PKG_ROOT/DEBIAN/preinst"
+        write_no_updater_deb_postrm "$PKG_ROOT/DEBIAN/postrm"
     fi
-    append_deb_apparmor_postinst "$PKG_ROOT/DEBIAN/postinst"
+    prepend_deb_apparmor_postinst "$PKG_ROOT/DEBIAN/postinst"
 
+    local variant=manual
+    if package_with_updater_enabled; then variant=managed; fi
+    "$(package_node_binary)" "$REPO_DIR/scripts/lib/verify-rosterloom-deb.js" "$PKG_ROOT" "$variant"
     mkdir -p "$DIST_DIR"
-    info "Building $output_file"
+    info "Building $output_file (compression: $DEB_COMPRESSION)"
     if [ "$MAX_BUILD_THREADS" != "0" ]; then
         info "Debian package compression threads: $MAX_BUILD_THREADS"
-        DPKG_DEB_THREADS_MAX="$MAX_BUILD_THREADS" dpkg-deb --root-owner-group --build "$PKG_ROOT" "$output_file" >&2
+        DPKG_DEB_THREADS_MAX="$MAX_BUILD_THREADS" dpkg-deb --root-owner-group "${compression_args[@]}" --build "$PKG_ROOT" "$output_file" >&2
     else
-        dpkg-deb --root-owner-group --build "$PKG_ROOT" "$output_file" >&2
+        dpkg-deb --root-owner-group "${compression_args[@]}" --build "$PKG_ROOT" "$output_file" >&2
     fi
     info "Built package: $output_file"
 }

@@ -1,5 +1,7 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+
 const marker = "/*preferred-editor-file-links*/";
 // Match the unique compiled file-reference dispatch, not minified aliases or
 // filenames. Upstream compiles the click branches into one conditional chain
@@ -30,13 +32,18 @@ function applyPreferredEditorFileLinks(source) {
   const insertion = `${marker}!${browserClick}&&!${modifiedClick}&&${sourcePath}.test(${path})?${dispatch}({${args}}):`;
   const markerCount = source.split(marker).length - 1;
   if (markerCount !== 0) {
-    if (markerCount === 1 && source.slice(index - insertion.length, index) === insertion) return source;
+    if (markerCount === 1 && source.slice(index - insertion.length, index) === insertion) {
+      recordStrategy("plain-file-click", "already-applied");
+      return source;
+    }
     return drift(source);
   }
+  recordStrategy("plain-file-click", "upstream");
   return source.slice(0, index) + insertion + source.slice(index);
 }
 
 function drift(source) {
+  recordStrategy("plain-file-click", "none");
   console.warn("[preferred-editor-file-links] File-reference click contract changed or is ambiguous. Disable preferred-editor-file-links and rebuild, or update its patch for the current official package.");
   return source;
 }

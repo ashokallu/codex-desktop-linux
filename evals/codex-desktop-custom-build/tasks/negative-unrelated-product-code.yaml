@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-negative-unrelated-product-code
+name: Negative - unrelated product work
+description: Ordinary product implementation belongs to that product's authoring workflow.
+tags: [trigger, negative]
+inputs:
+  prompt: "Add a unit test for an unrelated web application's catalog requester and fix the failing implementation."
+expected:
+  should_trigger: false
+graders:
+  - name: should_not_trigger_unrelated_product
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: negative
+      threshold: 0.75

@@ -54,6 +54,7 @@ settings.
     "stageHook": "./stage.sh"
   },
   "resources": [],
+  "stageOutputs": [],
   "runtimeHooks": {},
   "packageResources": [],
   "packageDependencies": {},
@@ -83,6 +84,7 @@ Manifest fields:
 | `entrypoints.stageHook` | Last-resort app staging script |
 | `entrypoints.cleanupHook` | Cleanup script discovered for disabled features |
 | `resources` | Declarative files copied into the app tree |
+| `stageOutputs` | Declared regular files produced by a feature's stage hook |
 | `runtimeHooks` | Launcher environment and lifecycle extensions |
 | `packageResources` | Declarative files outside the app tree in native packages |
 | `packageDependencies` | deb/RPM/pacman/ebuild runtime dependency mapping |
@@ -188,6 +190,16 @@ features are valid; disabled feature modules are not loaded. Execution warnings
 from valid descriptors are reported separately and remain subject to candidate
 acceptance checks.
 
+Every descriptor the engine enforces must prove its match through
+`recordStrategy(<descriptor-id>, ...)` from `scripts/patches/strategy-telemetry.js`.
+Record `"upstream"` when the patch rewrote the source, `"already-applied"` only
+where the patch can re-derive its own output from the live source, and `"none"`
+on any drift path. An unchanged enabled result without that proof is reported
+as a failure, so upstream drift can no longer masquerade as a successful no-op.
+Asset matchers must not record telemetry: `patchUniqueAssetFile` probes every
+candidate asset, so a matcher that records would attribute one asset's drift to
+another.
+
 Features may share ordinary patch libraries in `scripts/patches/lib/`. For
 example, `global-dictation` and `wayland-global-shortcuts` each install an
 idempotent portal backend from that directory and select their own command IDs.
@@ -213,7 +225,31 @@ added only when unavoidable and must remain feature-agnostic.
 
 Sources stay inside the feature. Targets stay inside the app and cannot be the
 app root. Modes are quoted octal strings. Staged files are tracked so disabling
-a feature removes framework-owned files on the next rebuild.
+a feature removes declaratively copied files on the next rebuild.
+
+For a file that must be produced by a `stageHook` rather than copied from the
+feature source, declare `stageOutputs` with its target and quoted mode. Targets
+must be under `.codex-linux/features/<feature-id>/`, and modes must be
+owner-readable without group or other write permission. After all stage hooks
+succeed, the framework checks that every output is an owned, single-link
+regular file with the declared mode and then records it in the staged
+manifest. The path must be absent after cleanup before the hook starts; the
+hook must create it exclusively and handle a concurrent replacement itself. An
+incomplete declaration prevents package file inventory. If a registered or
+pending hook output is still present during restaging, the framework holds and
+requires a clean candidate; it does not unlink a possibly replaced file. A
+failed hook's unregistered output is left for inspection. Staging metadata
+does not establish the output's provenance or signed runtime identity; the
+feature must verify those separately.
+
+```json
+{
+  "stageOutputs": [{
+    "target": ".codex-linux/features/my-feature/helper",
+    "mode": "0555"
+  }]
+}
+```
 
 ## Runtime hooks
 

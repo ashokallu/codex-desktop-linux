@@ -30,10 +30,11 @@ function rpc(socket) {
     }
   });
   let sequence = 0;
-  return input => new Promise(resolve => {
+  return (input, requestMeta) => new Promise(resolve => {
     const id = ++sequence;
     pending.set(id, resolve);
-    socket.write(`${JSON.stringify({ id, input })}\n`);
+    socket.write(`${JSON.stringify({ id, input,
+      ...(requestMeta === undefined ? {} : { requestMeta }) })}\n`);
   });
 }
 
@@ -43,6 +44,7 @@ test('host bridge validates requests before launching the unsandboxed backend', 
   const socketPath = path.join(root, 'native.sock');
   const backend = path.join(root, 'backend.cjs');
   const marker = path.join(root, 'backend-started');
+  const log = path.join(root, 'backend-requests.jsonl');
   fs.writeFileSync(backend, `
 require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started');
 const readline = require('node:readline');
@@ -53,6 +55,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   if(request.method === 'initialize') return reply({protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}});
   if(request.method === 'notifications/initialized') { initialized=true; return; }
   if(!initialized) process.exit(8);
+  require('node:fs').appendFileSync(${JSON.stringify(log)}, line+'\\n');
   reply({content:[{type:'text',text:JSON.stringify({windows:[{window_id:22,title:'Editor',app_id:'editor',focused:true}]})}]});
 });
 `);
@@ -78,9 +81,16 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   assert.match(rejected.error, /not supported/);
   assert.equal(fs.existsSync(marker), false);
 
-  const listed = await request({ method: 'list_apps' });
+  const invalidMeta = await request({ method: 'list_apps' }, { threadId: 'spoofed' });
+  assert.match(invalidMeta.error, /invalid Linux Computer Use request metadata/);
+  assert.equal(fs.existsSync(marker), false);
+
+  const threadId = '00dc7289-3600-7000-8000-000000000007';
+  const listed = await request({ method: 'list_apps' }, { threadId });
   assert.deepEqual(listed.result, [{ id: 'linux-window:22', displayName: 'editor', title: 'Editor', isRunning: true, focused: true }]);
   assert.equal(fs.existsSync(marker), true);
+  const backendCall = JSON.parse(fs.readFileSync(log, 'utf8').trim());
+  assert.deepEqual(backendCall.params._meta, { threadId });
 });
 
 test('bridge socket path requires a private absolute runtime directory', async t => {
@@ -156,7 +166,7 @@ test('launcher reuses one host authority and only its owner token can stop it', 
   const scripts = path.join(appDir, 'resources/plugins/openai-bundled/plugins/unified-computer-use/scripts');
   fs.mkdirSync(runtime, { mode: 0o700 });
   fs.mkdirSync(scripts, { recursive: true });
-  for (const name of ['native-backend-service.mjs', 'native-protocol.mjs']) {
+  for (const name of ['native-backend-service.mjs', 'native-protocol.mjs', 'bulk-text-transaction.mjs', 'bulk-text-staging.js']) {
     fs.copyFileSync(path.join(__dirname, name), path.join(scripts, name));
   }
   const env = {
@@ -201,7 +211,7 @@ test('launcher registers a new owner while the previous launcher exits', async t
   const scripts = path.join(appDir, 'resources/plugins/openai-bundled/plugins/unified-computer-use/scripts');
   fs.mkdirSync(runtime, { mode: 0o700 });
   fs.mkdirSync(scripts, { recursive: true });
-  for (const name of ['native-backend-service.mjs', 'native-protocol.mjs']) {
+  for (const name of ['native-backend-service.mjs', 'native-protocol.mjs', 'bulk-text-transaction.mjs', 'bulk-text-staging.js']) {
     fs.copyFileSync(path.join(__dirname, name), path.join(scripts, name));
   }
   const owner = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);

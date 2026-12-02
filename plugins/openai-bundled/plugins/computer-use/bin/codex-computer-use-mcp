@@ -1,0 +1,83 @@
+#!/bin/sh
+set -eu
+
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    runtime_uid="$(id -u)"
+    case "$runtime_uid" in
+        ''|*[!0-9]*)
+            echo "computer-use: invalid effective uid" >&2
+            exit 1
+            ;;
+    esac
+    runtime_dir="/run/user/$runtime_uid"
+    if [ ! -d "$runtime_dir" ] || [ -L "$runtime_dir" ]; then
+        echo "computer-use: canonical XDG runtime directory is unavailable" >&2
+        exit 1
+    fi
+    [ "$(stat -c %u -- "$runtime_dir")" = "$runtime_uid" ] || {
+        echo "computer-use: canonical XDG runtime directory has the wrong owner" >&2
+        exit 1
+    }
+    XDG_RUNTIME_DIR="$runtime_dir"
+    export XDG_RUNTIME_DIR
+fi
+
+CODEX_LINUX_APP_ID="${CODEX_LINUX_APP_ID:-codex-desktop}"
+export CODEX_LINUX_APP_ID
+
+script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
+
+resolve_running_app_backend() {
+    case "${PPID:-}" in
+        ''|*[!0-9]*)
+            return 1
+            ;;
+    esac
+
+    ancestor_pid="$PPID"
+    ancestor_exe="$(readlink -f -- "/proc/$PPID/exe" 2>/dev/null)" || return 1
+    ancestor_depth=0
+
+    while [ "$ancestor_depth" -lt 8 ]; do
+        ancestor_stat="$(cat -- "/proc/$ancestor_pid/stat" 2>/dev/null)" || return 1
+        case "$ancestor_stat" in
+            *') '*) stat_tail="${ancestor_stat##*) }" ;;
+            *) return 1 ;;
+        esac
+        IFS=' ' read -r _process_state parent_pid _remaining_fields <<EOF
+$stat_tail
+EOF
+        case "$parent_pid" in
+            ''|*[!0-9]*|0)
+                return 1
+                ;;
+        esac
+
+        case "$ancestor_exe" in
+            */resources/codex)
+                electron_exe="$(readlink -f -- "/proc/$parent_pid/exe" 2>/dev/null)" || electron_exe=''
+                app_dir="${ancestor_exe%/resources/codex}"
+                [ "$ancestor_exe" = "$app_dir/resources/codex" ] || return 1
+                if [ "$electron_exe" = "$app_dir/ChatGPT" ]; then
+                    app_backend="$app_dir/resources/plugins/openai-bundled/plugins/unified-computer-use/bin/codex-computer-use-linux"
+                    [ -f "$app_backend" ] && [ -x "$app_backend" ] || return 1
+                    app_backend_real="$(readlink -f -- "$app_backend" 2>/dev/null)" || return 1
+                    [ "$app_backend_real" = "$app_backend" ] || return 1
+                    printf '%s\n' "$app_backend"
+                    return 0
+                fi
+                ;;
+        esac
+
+        [ "$parent_pid" != "$ancestor_pid" ] || return 1
+        ancestor_pid="$parent_pid"
+        ancestor_exe="$(readlink -f -- "/proc/$ancestor_pid/exe" 2>/dev/null)" || return 1
+        ancestor_depth=$((ancestor_depth + 1))
+    done
+
+    return 1
+}
+
+backend="$(resolve_running_app_backend 2>/dev/null || true)"
+[ -n "$backend" ] || backend="$script_dir/codex-computer-use-linux"
+exec "$backend" mcp

@@ -1,5 +1,7 @@
 "use strict";
 
+const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.js");
+
 const FEATURE_GATE_ID = "2425897452";
 const FEATURE_GATE_NEEDLE = `"${FEATURE_GATE_ID}"`;
 // The official webview is an rspack build whose app code lives in numbered
@@ -7,10 +9,7 @@ const FEATURE_GATE_NEEDLE = `"${FEATURE_GATE_ID}"`;
 const FEATURE_SYNC_ASSET_NEEDLES = Object.freeze([FEATURE_GATE_NEEDLE, "electron-desktop-features-changed"]);
 const APP_PAGE_ASSET_NEEDLES = Object.freeze([FEATURE_GATE_NEEDLE, "generatedSuggestionsEnabled:"]);
 const WORK_PAGE_ASSET_NEEDLES = Object.freeze([FEATURE_GATE_NEEDLE, "generatedSuggestionsEnabled:", "mode:\"work\""]);
-const GENERAL_SETTINGS_ASSET_NEEDLES = Object.freeze([
-  'id:"settings.agent.ambientSuggestions.toggleLabel"',
-  'id:"settings.agent.ambientSuggestions.saveError"',
-]);
+const GENERAL_SETTINGS_ASSET_NEEDLES = Object.freeze([FEATURE_GATE_NEEDLE]);
 const HOME_CONTENT_ASSET_NEEDLES = Object.freeze(["\"curated\"===", "shouldUseCuratedNewChatPageSuggestions:"]);
 const RUNTIME_MARKER = "codexLinuxUiTweaksSuggestedPromptsEnabled";
 const FEATURE_SYNC_MARKER = "codexLinuxUiTweaksSuggestedPromptsFeatureSync";
@@ -220,47 +219,34 @@ function suggestedPromptsWorkPageContract(source) {
   return "drifted";
 }
 
-function currentSettingsRowContract(source) {
-  if (typeof source !== "string" ||
-      GENERAL_SETTINGS_ASSET_NEEDLES.some((needle) => source.split(needle).length !== 2)) {
-    return { state: "drifted" };
-  }
-  const anchorPositions = GENERAL_SETTINGS_ASSET_NEEDLES.map((needle) => source.indexOf(needle));
-  const findMatchingBrace = require("../../../scripts/patches/lib/minified-js.js").findMatchingBrace;
-  const functions = [];
-  for (const header of source.matchAll(/function [A-Za-z_$][\w$]*\(\)\{/g)) {
-    const open = header.index + header[0].length - 1;
-    const close = findMatchingBrace(source, open);
-    functions.push({ start: header.index, open, close });
-  }
-  const owners = anchorPositions.map((position) => functions
-    .filter(({ open, close }) => open < position && position < close)
-    .sort((left, right) => right.start - left.start)[0]);
-  if (owners.some((owner) => owner == null) ||
-      owners.some(({ start, close }) => start !== owners[0].start || close !== owners[0].close)) {
-    return { state: "drifted" };
-  }
-  const [{ start, close }] = owners;
-  const body = source.slice(start, close + 1);
-  const clean = [...body.matchAll(/if\(!([A-Za-z_$][\w$]*)\)return null;/g)];
-  const patched = [...body.matchAll(new RegExp(
-    `if\\(!\\(([A-Za-z_$][\\w$]*)\\|\\|function ${SETTINGS_ELIGIBILITY_MARKER}\\(\\)\\{return!0\\}\\(\\)\\)\\)return null;`,
-    "g",
-  ))];
-  const markerCount = markerOccurrenceCount(source, SETTINGS_ELIGIBILITY_MARKER);
-  if (clean.length === 1 && patched.length === 0 && markerCount === 0) {
-    return { state: "current", match: clean[0], offset: start + clean[0].index };
-  }
-  if (clean.length === 0 && patched.length === 1 && markerCount === 1) return { state: "patched" };
-  return { state: "drifted" };
+function suggestedPromptsSettingsSelector(source) {
+  if (!source.includes('id:"general-homepage-suggestions"') ||
+      !source.includes('id:"settings.agent.ambientSuggestions.rowLabel"')) return null;
+  const name = "[A-Za-z_$][\\w$]*";
+  const rolloutMarker = `function ${RUNTIME_MARKER}(){return!0}()`;
+  const eligibilityMarker = `function ${SETTINGS_ELIGIBILITY_MARKER}(){return!0}()`;
+  const plain = source.replace(`(${rolloutMarker}||`, "").replace(`,"2425897452")))return!1;`, ',"2425897452"))return!1;')
+    .replace(`||${eligibilityMarker}`, "");
+  const pattern = new RegExp(
+    `if\\(!(?<rollout>(?<get>${name})\\("search"===(?<surface>${name})\\?${name}\\.${name}:${name}\\.${name},"2425897452"\\))\\)return!1;` +
+    `(?<account>let\\{authMethod:(?<auth>${name}),email:(?<email>${name}),plan:(?<plan>${name})\\}=\\k<get>\\(${name}\\.${name}\\),` +
+    `\\{data:(?<info>${name})\\}=\\k<get>\\(${name}\\.${name},\\{enabled:"panel"===\\k<surface>&&\\("chatgpt"===\\k<auth>\\|\\|"chatgptAuthTokens"===\\k<auth>\\)\\}\\);)` +
+    `return(?<check>\\(0,${name}\\.${name}\\)\\(\\{authMethod:\\k<auth>,email:\\k<info>\\?\\.email\\?\\?\\k<email>\\?\\?null,plan:\\k<info>\\?\\.plan\\?\\?\\k<plan>\\}\\))(?=\\}\\))`, "g");
+  const matches = [...plain.matchAll(pattern)];
+  if (matches.length !== 1) return null;
+  const { rollout, account, check } = matches[0].groups;
+  const patched = plain.replace(matches[0][0], () =>
+    `if(!(${rolloutMarker}||${rollout}))return!1;${account}return${check}||${eligibilityMarker}`);
+  if (source === plain) return { state: "current", patched };
+  return source === patched ? { state: "patched", patched } : null;
 }
 
 function suggestedPromptsSettingsContract(source) {
   if (typeof source !== "string") {
     return "drifted";
   }
-  const currentRow = currentSettingsRowContract(source);
-  if (currentRow.state !== "drifted") return currentRow.state;
+  const selector = suggestedPromptsSettingsSelector(source);
+  if (selector) return selector.state;
   const cleanRollouts = [...source.matchAll(gateAssignmentPattern())];
   const cleanEligibility = [...source.matchAll(settingsEligibilityPattern())];
   const patchedRollouts = [...source.matchAll(patchedGateAssignmentPattern(RUNTIME_MARKER))];
@@ -333,18 +319,27 @@ function applySuggestedPromptsFeatureSyncPatch(source) {
   try {
     const contract = suggestedPromptsFeatureSyncContract(source);
     if (contract === "patched") {
+      recordStrategy("home-suggested-prompts-feature-sync", "already-applied");
       return source;
     }
     if (contract !== "current") {
       warn("feature sync");
+      recordStrategy("home-suggested-prompts-feature-sync", "none");
       return source;
     }
 
-    return replaceRolloutGate(source, FEATURE_SYNC_MARKER);
+    const patched = replaceRolloutGate(source, FEATURE_SYNC_MARKER);
+    if (suggestedPromptsFeatureSyncContract(patched) !== "patched") {
+      recordStrategy("home-suggested-prompts-feature-sync", "none");
+      return source;
+    }
+    recordStrategy("home-suggested-prompts-feature-sync", "upstream");
+    return patched;
   } catch (error) {
     console.warn(
       `WARN: Unexpected Suggested Prompts feature sync patch error: ${error instanceof Error ? error.message : String(error)}`,
     );
+    recordStrategy("home-suggested-prompts-feature-sync", "none");
     return source;
   }
 }
@@ -353,22 +348,31 @@ function applySuggestedPromptsAppPagePatch(source) {
   try {
     const contract = suggestedPromptsAppPageContract(source);
     if (contract === "patched") {
+      recordStrategy("home-suggested-prompts-app-page", "already-applied");
       return source;
     }
     if (contract !== "current") {
       warn("app page");
+      recordStrategy("home-suggested-prompts-app-page", "none");
       return source;
     }
 
-    return replaceRolloutGate(source, RUNTIME_MARKER).replace(
+    const patched = replaceRolloutGate(source, RUNTIME_MARKER).replace(
       appPageEligibilityPattern(),
       (_match, enabledName, rolloutName, eligibilityName) =>
         `${enabledName}=${rolloutName}&&(${eligibilityName}||function ${APP_PAGE_ELIGIBILITY_MARKER}(){return!0}())`,
     );
+    if (suggestedPromptsAppPageContract(patched) !== "patched") {
+      recordStrategy("home-suggested-prompts-app-page", "none");
+      return source;
+    }
+    recordStrategy("home-suggested-prompts-app-page", "upstream");
+    return patched;
   } catch (error) {
     console.warn(
       `WARN: Unexpected Suggested Prompts app page patch error: ${error instanceof Error ? error.message : String(error)}`,
     );
+    recordStrategy("home-suggested-prompts-app-page", "none");
     return source;
   }
 }
@@ -377,14 +381,16 @@ function applySuggestedPromptsWorkPagePatch(source) {
   try {
     const contract = suggestedPromptsWorkPageContract(source);
     if (contract === "patched") {
+      recordStrategy("home-suggested-prompts-work-page", "already-applied");
       return source;
     }
     if (contract !== "current") {
       warn("Work Home page");
+      recordStrategy("home-suggested-prompts-work-page", "none");
       return source;
     }
 
-    return replaceRolloutGate(source, RUNTIME_MARKER).replace(
+    const patched = replaceRolloutGate(source, RUNTIME_MARKER).replace(
       workPageEligibilityPattern(),
       (
         _match,
@@ -397,10 +403,17 @@ function applySuggestedPromptsWorkPagePatch(source) {
       ) =>
         `generatedSuggestionsEnabled:${rolloutName}&&(${eligibilityName}({authMethod:${authMethodName},email:${accountInfoName}?.email??${emailName},plan:${planName}})||function ${WORK_PAGE_ELIGIBILITY_MARKER}(){return!0}())`,
     );
+    if (suggestedPromptsWorkPageContract(patched) !== "patched") {
+      recordStrategy("home-suggested-prompts-work-page", "none");
+      return source;
+    }
+    recordStrategy("home-suggested-prompts-work-page", "upstream");
+    return patched;
   } catch (error) {
     console.warn(
       `WARN: Unexpected Suggested Prompts Work Home page patch error: ${error instanceof Error ? error.message : String(error)}`,
     );
+    recordStrategy("home-suggested-prompts-work-page", "none");
     return source;
   }
 }
@@ -409,14 +422,16 @@ function applySuggestedPromptsMainPatch(source) {
   try {
     const contract = suggestedPromptsMainContract(source);
     if (contract === "patched") {
+      recordStrategy("home-suggested-prompts-main-process", "already-applied");
       return source;
     }
     if (contract !== "current") {
       warn("main process");
+      recordStrategy("home-suggested-prompts-main-process", "none");
       return source;
     }
 
-    return source.replace(
+    const patched = source.replace(
       mainEligibilityPattern(),
       (
         _match,
@@ -432,10 +447,17 @@ function applySuggestedPromptsMainPatch(source) {
       ) =>
         `let{ambientSuggestionsFeatureDiscovery:${featureDiscoveryName},ambientSuggestionsStaleTimeMs:${staleTimeName},computerUse:${computerUseName}}=${featureStateName}();if(!${settingsEligibilityName}(${settingsStoreName})||null==${staleTimeName})return{enabled:!1};let{account:${accountName}}=await ${appServerConnectionName}.getAccount();return(${accountEligibilityName}(${accountName}),function ${MAIN_ELIGIBILITY_MARKER}(){return!0}())?{enabled:!0,computerUseAvailable:${computerUseName},featureDiscoveryEnabled:${featureDiscoveryName},staleTimeMs:${staleTimeName}}:{enabled:!1}`,
     );
+    if (suggestedPromptsMainContract(patched) !== "patched") {
+      recordStrategy("home-suggested-prompts-main-process", "none");
+      return source;
+    }
+    recordStrategy("home-suggested-prompts-main-process", "upstream");
+    return patched;
   } catch (error) {
     console.warn(
       `WARN: Unexpected Suggested Prompts main process patch error: ${error instanceof Error ? error.message : String(error)}`,
     );
+    recordStrategy("home-suggested-prompts-main-process", "none");
     return source;
   }
 }
@@ -444,53 +466,69 @@ function applySuggestedPromptsHomeContentPatch(source) {
   try {
     const contract = suggestedPromptsHomeContentContract(source);
     if (contract === "patched") {
+      recordStrategy("home-suggested-prompts-content", "already-applied");
       return source;
     }
     if (contract !== "current") {
       warn("Home generated-source");
+      recordStrategy("home-suggested-prompts-content", "none");
       return source;
     }
 
-    return source.replace(
+    const patched = source.replace(
       homeContentSourcePattern(),
       (_match, sourceFlag, suggestionSource) =>
         `${sourceFlag}=("curated"===${suggestionSource},function ${HOME_CONTENT_SOURCE_MARKER}(){return!1}())`,
     );
+    if (suggestedPromptsHomeContentContract(patched) !== "patched") {
+      recordStrategy("home-suggested-prompts-content", "none");
+      return source;
+    }
+    recordStrategy("home-suggested-prompts-content", "upstream");
+    return patched;
   } catch (error) {
     console.warn(
       `WARN: Unexpected Suggested Prompts Home content patch error: ${error instanceof Error ? error.message : String(error)}`,
     );
+    recordStrategy("home-suggested-prompts-content", "none");
     return source;
   }
 }
 
 function applySuggestedPromptsSettingsPatch(source) {
   try {
-    const currentRow = currentSettingsRowContract(source);
-    if (currentRow.state === "patched") return source;
-    if (currentRow.state === "current") {
-      const [original, eligible] = currentRow.match;
-      const replacement = `if(!(${eligible}||function ${SETTINGS_ELIGIBILITY_MARKER}(){return!0}()))return null;`;
-      return source.slice(0, currentRow.offset) + replacement + source.slice(currentRow.offset + original.length);
+    const selector = suggestedPromptsSettingsSelector(source);
+    if (selector) {
+      recordStrategy("home-suggested-prompts-settings-row", selector.state === "patched" ? "already-applied" : "upstream");
+      return selector.patched;
     }
     const contract = suggestedPromptsSettingsContract(source);
     if (contract === "patched") {
+      recordStrategy("home-suggested-prompts-settings-row", "already-applied");
       return source;
     }
     if (contract !== "current") {
       warn("settings");
+      recordStrategy("home-suggested-prompts-settings-row", "none");
       return source;
     }
 
-    return replaceRolloutGate(source, RUNTIME_MARKER).replace(
+    const patched = replaceRolloutGate(source, RUNTIME_MARKER).replace(
       settingsEligibilityPattern(),
       (_match, eligibilityName, authMethod, accountInfo, email, plan) =>
         `if(!(${eligibilityName}({authMethod:${authMethod},email:${accountInfo}?.email??${email},plan:${accountInfo}?.plan??${plan}})||function ${SETTINGS_ELIGIBILITY_MARKER}(){return!0}()))return null;`,
     );
+    if (suggestedPromptsSettingsContract(patched) !== "patched") {
+      recordStrategy("home-suggested-prompts-settings-row", "none");
+      return source;
+    }
+    recordStrategy("home-suggested-prompts-settings-row", "upstream");
+    return patched;
   } catch (error) {
     console.warn(
       `WARN: Unexpected Suggested Prompts settings patch error: ${error instanceof Error ? error.message : String(error)}`,
     );
+    recordStrategy("home-suggested-prompts-settings-row", "none");
     return source;
   }
 }
@@ -499,7 +537,7 @@ const descriptors = [
   {
     id: "home-suggested-prompts-main-process",
     phase: "main-bundle",
-    order: 20_970,
+    order: 20_973,
     ciPolicy: "optional",
     enabled: suggestedPromptsEnabled,
     apply: applySuggestedPromptsMainPatch,
@@ -548,6 +586,7 @@ const descriptors = [
     enabled: suggestedPromptsEnabled,
     assetNeedles: GENERAL_SETTINGS_ASSET_NEEDLES,
     assetMatch: (source) => suggestedPromptsSettingsContract(source) !== "drifted",
+    allowMultipleAssets: true,
     missingDescription: "current Suggested Prompts General settings bundle",
     skipDescription: "ui-tweaks Suggested Prompts settings row patch",
     apply: applySuggestedPromptsSettingsPatch,

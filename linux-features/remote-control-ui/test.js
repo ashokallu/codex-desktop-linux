@@ -214,7 +214,6 @@ test("remote-control visibility validates the earlier remote-mobile owner before
 
   assert.match(patched, /codexLinuxRemoteControlVisibilityEnabled\*\/\/\*codexLinuxRemoteControlUiVisibilityEnabled/u);
   assert.equal(patch.apply(patched, {}), patched);
-
   const ambiguous = mobile + mobile;
   const result = captureWarns(() => patch.apply(ambiguous, {}));
   assert.equal(result.value, ambiguous);
@@ -267,6 +266,18 @@ test("remote-control UI feature patches every rspack chunk copy and records patc
             ["feature:remote-control-ui:remote-connections-visibility", "applied"],
             ["feature:remote-control-ui:remote-control-connections-visibility", "applied"],
             ["feature:remote-control-ui:experimental-features", "applied"],
+          ],
+        );
+        const secondReport = createPatchReport();
+        captureWarns(() => patchExtractedApp(tempApp, { report: secondReport }));
+        assert.deepEqual(
+          secondReport.patches
+            .filter((patch) => patch.featureId === "remote-control-ui")
+            .map((patch) => [patch.name, patch.status]),
+          [
+            ["feature:remote-control-ui:remote-connections-visibility", "already-applied"],
+            ["feature:remote-control-ui:remote-control-connections-visibility", "already-applied"],
+            ["feature:remote-control-ui:experimental-features", "already-applied"],
           ],
         );
       } finally {

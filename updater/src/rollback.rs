@@ -182,7 +182,7 @@ async fn run_with_launcher(
     launcher_program: &Path,
 ) -> Result<()> {
     if liveness::is_app_running(config)? {
-        println!("ChatGPT Community is running. Close it before rollback.");
+        println!("Rosterloom is running. Close it before rollback.");
         return Ok(());
     }
     let package = match state.artifact_paths.rollback_package_path.clone() {
@@ -251,7 +251,7 @@ async fn run_with_launcher(
     apply_successful_rollback(state, package, install::installed_package_version());
     state.error_message = None;
     state.save_updater(&paths.state_file)?;
-    println!("Rolled back codex-desktop to {}.", state.installed_version);
+    println!("Rolled back rosterloom to {}.", state.installed_version);
     Ok(())
 }
 
@@ -287,7 +287,7 @@ mod tests {
         paths.ensure_dirs()?;
 
         let workspace = dir.path().join("workspaces/2026.09.10.120000");
-        let source = workspace.join("dist/codex-desktop-2026.09.10.120000.deb");
+        let source = workspace.join("dist/rosterloom-2026.09.10.120000.deb");
         fs::create_dir_all(source.parent().expect("package parent"))?;
         fs::write(&source, b"recovered legacy package")?;
 

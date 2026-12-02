@@ -108,7 +108,7 @@ fn apt_command(path: &Path) -> Result<Command> {
     let mut command = Command::new(program_path(APT_CANDIDATES, "apt"));
     command
         .current_dir(parent)
-        .args(["install", "-y", "--allow-downgrades"])
+        .args(["install", "-y", "--no-remove", "--allow-downgrades"])
         .arg(format!("./{file_name}"));
     Ok(command)
 }
@@ -215,14 +215,20 @@ mod tests {
 
     #[test]
     fn builds_local_apt_rollback_command() -> Result<()> {
-        let command = apt_command(Path::new("/tmp/build/codex.deb"))?;
+        let command = apt_command(Path::new("/tmp/build/rosterloom.deb"))?;
         assert!(command.get_program().to_string_lossy().ends_with("apt"));
         assert_eq!(
             command
                 .get_args()
                 .map(|value| value.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
-            vec!["install", "-y", "--allow-downgrades", "./codex.deb"]
+            vec![
+                "install",
+                "-y",
+                "--no-remove",
+                "--allow-downgrades",
+                "./rosterloom.deb"
+            ]
         );
         Ok(())
     }
@@ -289,7 +295,7 @@ mod tests {
     #[test]
     fn builds_pkexec_command_for_privileged_rollback() {
         let command = pkexec_command(
-            Path::new("/usr/bin/codex-update-manager"),
+            Path::new("/usr/bin/rosterloom-update-manager"),
             Path::new("/tmp/update.rpm"),
         );
         let args: Vec<_> = command
@@ -300,7 +306,7 @@ mod tests {
             args,
             vec![
                 "--disable-internal-agent",
-                "/usr/bin/codex-update-manager",
+                "/usr/bin/rosterloom-update-manager",
                 "install-rollback-rpm",
                 "--path",
                 "/tmp/update.rpm"

@@ -196,7 +196,8 @@ export async function createHostBridgeServer({ socketPath, backendPath, backendM
             return;
           }
           if (message.control !== undefined) throw new Error('invalid Linux Computer Use host control request');
-          try { writeResponse(socket, { id: message.id, result: await getService().handleRpc(message.input) }); }
+          try { writeResponse(socket, { id: message.id,
+            result: await getService().handleRpc(message.input, message.requestMeta) }); }
           catch (error) { writeResponse(socket, { id: message.id, error: error instanceof Error ? error.message : String(error) }); }
         }).catch(() => socket.destroy());
       }

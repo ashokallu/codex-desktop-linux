@@ -161,7 +161,7 @@ function slashStartsRegex(previous) {
 // literals (including nested substitutions), comments, and regular expression
 // literals, whose quotes and braces are not code. Minified bundles contain
 // regexes such as /[`"']+/ that a quote-only scanner misreads.
-function findMatchingBrace(source, openIndex) {
+function scanBrace(source, openIndex, targetIndex = null) {
   if (!Number.isInteger(openIndex) || openIndex < 0) {
     return -1;
   }
@@ -188,6 +188,12 @@ function findMatchingBrace(source, openIndex) {
   };
 
   for (let i = openIndex; i < source.length; i += 1) {
+    // The scanner skips over strings, comments and regex literals in a single
+    // step. A target passed by one of those steps is not executable code.
+    if (targetIndex !== null) {
+      if (i === targetIndex) return depth;
+      if (i > targetIndex) return -1;
+    }
     const char = source[i];
     if (isWhitespace(char)) {
       continue;
@@ -218,7 +224,7 @@ function findMatchingBrace(source, openIndex) {
         continue;
       }
       if (depth === 0) {
-        return i;
+        return targetIndex === null ? i : -1;
       }
       previous = { kind: "punct", value: "}" };
     } else if (char === "/" && source[i + 1] === "/") {
@@ -268,6 +274,17 @@ function findMatchingBrace(source, openIndex) {
   }
 
   return -1;
+}
+
+function findMatchingBrace(source, openIndex) {
+  return scanBrace(source, openIndex);
+}
+
+// Return the enclosing brace depth at the start of a code token. Positions in
+// comments, literals, or beyond the enclosing brace are rejected.
+function braceDepthAt(source, openIndex, targetIndex) {
+  if (!Number.isInteger(targetIndex) || targetIndex <= openIndex) return -1;
+  return scanBrace(source, openIndex, targetIndex);
 }
 
 function findLastRegexMatch(source, regex) {
@@ -345,6 +362,7 @@ function findExportedAlias(source, localName) {
 module.exports = {
   HANDLER_PREFIX_LOOKBACK,
   TRAY_GUARD_LOOKAHEAD,
+  braceDepthAt,
   escapeRegExp,
   findCallBlock,
   findDisposableVar,

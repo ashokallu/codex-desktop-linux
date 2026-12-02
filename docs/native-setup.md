@@ -1,41 +1,31 @@
 # Native setup
 
-This guide covers a native `codex-desktop` installation built from OpenAI's
-official signed Linux package. The installed desktop entry is **ChatGPT
-Community**; the package, command, and installation directory remain
-`codex-desktop` and `/opt/codex-desktop`.
+This guide covers a native `rosterloom` installation built from OpenAI's
+official signed Linux package. The installed desktop entry is **Rosterloom**.
+The Debian package installs the `rosterloom` command under `/usr/bin` and the
+application under `/opt/rosterloom`.
 
 ## Fast native install
 
-On a supported Debian/Ubuntu, Fedora, openSUSE, Arch-derived, Gentoo, or compatible
-distribution:
+Prior testing used Ubuntu 24.04 amd64. The release candidate's build and
+launch checks are pending. Other distributions and arm64 remain unverified.
+Gentoo and Nix/NixOS are unsupported.
 
-```bash
-git clone https://github.com/ilysenko/codex-desktop-linux.git
-cd codex-desktop-linux
-make bootstrap-native
-```
+On Ubuntu 24.04, follow the [release profile preparation](build-and-packaging.md#prepare-the-release-profile)
+and [helper recording and packaging](build-and-packaging.md#record-helper-inputs-and-package)
+steps. They prepare Rust, the source-pinned CLI, and the scope gate in one
+shell. After you have a Debian artifact, run `make install`. It verifies the
+local package identity and lets APT resolve runtime dependencies.
 
-`bootstrap-native` runs the dependency installer, builds any release helpers
-needed by enabled features, verifies and stages the official application,
-builds the package format detected for the distribution, and installs the
-newest artifact from `dist/`.
-
-If dependencies are already present:
-
-```bash
-make install-native
-```
-
-`install-native` does not open the feature wizard. With no local feature file,
-it uses the committed empty configuration. Required core compatibility patches
-still apply; ASAR extraction is skipped only when both core and enabled feature
-descriptor sets are empty. See the [ASAR invariant](build-and-packaging.md#baseline-asar-invariant)
-for hash comparisons and unchanged-report behavior.
+The build uses the configuration from `CODEX_LINUX_FEATURES_CONFIG` or
+`features.json`, then falls back to the committed release profile and
+example configuration in that order.
 
 ## Guided installer
 
-After cloning the repository, launch the standalone installer:
+Prepare the [release build inputs](build-and-packaging.md#prepare-the-release-profile)
+in the current shell before opening the guided installer with the default
+feature selection:
 
 ```bash
 ./install-community
@@ -56,11 +46,12 @@ flow:
 
 The graphical installer does not change feature implementation files or feature
 settings. It updates the enabled-feature list and its own installer preferences
-in the gitignored `linux-features/features.json`, preserving any existing
-feature settings unchanged.
+in the gitignored `linux-features/features.json`. A fresh selection starts from
+the release profile and carries its settings into the first save. An existing
+override supplies its own selection and settings.
 
 Native output always keeps the repository package identity
-`codex-desktop` under `/opt/codex-desktop`. The updater choice controls only
+`rosterloom` under `/opt/rosterloom`. The updater choice controls only
 whether the update manager is included; it never changes the package name,
 executable identity, or installation root.
 
@@ -71,14 +62,14 @@ To configure features without installing yet, use:
 
 ```bash
 make setup-native
-make install-native
 ```
 
-Setup alone does not build or install anything. Read the README inside each
-selected feature directory.
+Setup saves the selection. Follow the release build and packaging steps for
+the selected profile. Read the README inside each enabled feature directory.
 
 ## Non-interactive setup
 
+Keep the release preparation exports for each build using the default profile.
 CI, repeatable local installs, and scripted test machines can configure the
 wizard through environment variables:
 
@@ -124,149 +115,15 @@ For an already-downloaded official package:
 UPSTREAM_DEB=/absolute/path/chatgpt_<version>_<arch>.deb make install-native
 ```
 
-The build verifies the local body against signed stable metadata by default,
+The build verifies the local body against signed stable metadata,
 including control fields, size, and SHA-256, then checks the required payload.
-All builds verify without prompting or reading user input. Only the explicit
-`--skip-oai-official-sig-verification` installer option retains structural
-checks and records the skip; see [local package verification](build-and-packaging.md#build-the-application-tree).
-Gentoo independently checks signed provenance again before packaging.
+All builds verify without prompting or reading user input; see
+[local package verification](build-and-packaging.md#build-the-application-tree).
 
 ## Gentoo local ebuild
 
-The canonical entry remains `make bootstrap-native`. On Gentoo it selects a
-Portage-managed local ebuild rather than `.deb`, even if `dpkg-deb` is present:
-
-```bash
-mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/codex-desktop-dev/tmp"
-export TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}/codex-desktop-dev/tmp"
-make bootstrap-native UPSTREAM_DEB=/absolute/path/chatgpt_<version>_amd64.deb
-```
-
-The Gentoo implementation supports glibc hosts and defaults to
-`PACKAGE_WITH_UPDATER=0`. Only features explicitly audited with
-`gentoo.supported: true` are accepted. `ui-tweaks` and `remote-mobile-control`
-have audited package builds on amd64 OpenRC and remain disabled by default.
-Their cleanup and device-key store hooks use `flock`, so each declares
-`sys-apps/util-linux` in `gentoo.dependencies.RDEPEND`; a combined build includes
-that runtime dependency only once. No additional bootstrap, Portage build, or
-merge dependencies are introduced. `community-features-in-gui-settings` also
-supports the updater-free ebuild path without adding dependencies or package
-hooks: its catalog is embedded in ASAR and regenerated from the full source
-checkout on manual updates. No separate updater-builder snapshot is needed.
-See the [catalog's Gentoo validation scope](../linux-features/community-features-in-gui-settings/README.md#gentoo)
-for the distinction between packaging checks and live GUI/update acceptance.
-Other repository features remain unsupported
-until separately audited and declared.
-The [remote mobile feature](../linux-features/remote-mobile-control/README.md)
-uses its existing Desktop-owned app-server and declarative cold-start resource.
-The ebuild does not install an OpenRC or systemd remote-control service, or
-enable Linux Computer Use. Phone pairing and account-side availability require
-a separate runtime check; package acceptance does not establish either.
-Unsupported features or an explicitly enabled updater are rejected before
-building the application. The updater-mode check precedes dependency
-installation; feature checks run after Node is available.
-On Gentoo, `./install-community` uses this canonical terminal bootstrap instead
-of the graphical feature wizard. Gentoo requires Node.js 22.12.0 or newer with
-npm for the default ASAR tooling. Portage owns the files in
-`/opt/codex-desktop`, `/usr/bin/codex-desktop`, and the community desktop entry
-and icon. It does not install the official `chatgpt` identity or maintainer
-scripts. The application is selected in Portage's world set so depclean does
-not remove it. The application merge ignores `EMERGE_DEFAULT_OPTS` and disables
-binary-package reuse/fetching so it installs the verified local payload through
-the generated ebuild; this does not change global Portage configuration.
-Update by rerunning the same Make command with the latest signed
-stable package.
-
-The regular-user builder stages the existing shared native layout, revalidates
-its input provenance against the pinned signed stable index (including explicit
-local deb input), and generates `dist/gentoo/repository/`. `make gentoo` performs
-this packaging step alone after `make build-app`. The generated ebuild unpacks
-its Manifest-checked local DISTDIR payload into Portage's image directory; it does not
-run `make`, download upstream sources, invoke sudo, or bypass Portage.
-Binary-payload extraction explicitly preserves modes rather than using the
-source-oriented default `unpack` permission normalization; archive ownership
-is not restored.
-
-The [Gentoo feature contract](linux-features-architecture.md#gentoo-feature-contract)
-separates regular-user `bootstrap` dependencies from the generated ebuild's
-`BDEPEND`, `DEPEND`, `RDEPEND`, and `IDEPEND`. Bootstrap resolves enabled feature
-build tools before `make install-native` compiles helpers or stages the app;
-these tools do not become package runtime dependencies. Version, slot/subslot,
-and unconditional USE constraints are supported, and the host's EAPI 8 Portage
-parser validates all declared atoms. Masks, keywords, licenses, and USE policy
-for feature dependencies are not automatically relaxed. Direct
-`make install-native` assumes bootstrap tools are already installed.
-Gentoo packaging requires Python with Portage, as supplied on a Gentoo host.
-
-Audited features may use `packageResources` and ordinary user-space
-`packageHooks` with `formats: ["ebuild"]`. External resources must be below
-`usr/` or `etc/`, outside `/opt/codex-desktop`; their modes survive packaging
-and Portage's image copy. Hooks run after resource staging and before permission
-normalization, not as root during merge. A hook failure or unsupported staging
-root rejects packaging. No feature hook is embedded in `pkg_*`, and this
-framework does not add updater services or systemd-dependent integration.
-
-Dependency installation and repository deployment use the same
-`scripts/sudo-with-alert.sh` mechanism as other native formats. Installation
-deploys a dedicated generated repository to `/var/db/repos/codex-desktop-local`
-and registers `/etc/portage/repos.conf/codex-desktop-local.conf`. It creates
-package-scoped keyword/license files named `codex-desktop-local` under
-`package.accept_keywords` and `package.license`; global Portage policy is not
-changed. Unmanaged files at these exact paths are never overwritten.
-All protected targets are checked before deployment begins. Repository,
-configuration, and newly introduced distfiles are staged beside their targets;
-a failed deployment or Portage invocation restores the previous generation.
-Concurrent installers are serialized, and recovery copies are retained if
-restoration itself fails.
-
-The repository's scripts and ebuild template are MIT-licensed. This does not
-relicense OpenAI's application payload or its third-party components. Their
-license files are preserved. The generated ebuild declares `MIT` plus
-`all-rights-reserved` conservatively for the application, and restricts binary
-redistribution/mirroring. These are local build artifacts, not published
-community binary releases.
-
-To verify or remove the native package:
-
-```bash
-portageq match / app-misc/codex-desktop
-/usr/bin/codex-desktop --diagnose
-sudo emerge --unmerge app-misc/codex-desktop
-```
-
-A user-local AppImage command or desktop entry may still shadow the native
-entry. The package installer preserves these user files; use the explicit
-`/usr/bin/codex-desktop` path to test the native installation. User profiles,
-proxy settings, and a `CODEX_CLI_PATH` override are independent of package
-ownership. Both installations normally share the upstream profile, so exit
-one before launching the other.
-
-After unmerging, the dedicated local repository and its three generated
-Portage configuration files can be removed if no longer needed. Existing
-repositories and global Portage configuration are not part of this cleanup.
-
-For a stable-only dependency audit, after generating the local repository:
-
-```bash
-bash scripts/sudo-with-alert.sh env TMPDIR="$TMPDIR" \
-  bash tests/gentoo_stable_dependencies.sh dist/gentoo/repository
-```
-
-This read-only emerge plan runs in a transient mount namespace/chroot with a
-separate Portage configuration and no host VDB. It allows only stable `::gentoo`
-dependencies; only the local application gets a scoped testing keyword. A
-stable-version stage3/toolchain baseline is recorded as `package.provided` to
-avoid trying to bootstrap Gentoo from zero. Documentation tooling uses the
-temporary `dev-python/pillow -truetype` source-bootstrap setting in this isolated
-configuration; no host USE settings change. It tests dependency visibility and
-resolution, not compilation of the stable libraries or runtime on a separately
-installed stable Gentoo system. Scratch is removed when the audit exits.
-
-The stable-only audit was run once on 2026-10-03 for official package
-`26.930.31730` against that day's Gentoo tree and machine state, before the
-subsequent `emerge -uvDN @world`; it has not been rerun for the updated host or
-newer official packages. Local install/launch testing uses OpenRC and KDE Plasma
-Wayland; a Gentoo systemd environment has not been tested.
+Rosterloom does not support Gentoo. The inherited ebuild targets the legacy
+community package. Using it can replace or remove an existing installation.
 
 ## Native helper builds
 
@@ -302,14 +159,14 @@ are explicitly confirmed.
 ## Verify the installation
 
 ```bash
-command -v codex-desktop
-codex-desktop --diagnose
-systemctl --user status codex-update-manager.service --no-pager
+command -v rosterloom
+rosterloom --diagnose
+systemctl --user status rosterloom-update-manager.service --no-pager
 ```
 
-The official `chatgpt` and Community `codex-desktop` packages can coexist. By
+The official `chatgpt` and `rosterloom` packages can coexist. By
 default both retain the upstream `Codex` user profile, so fully exit one before
-starting the other. Enable `community-profile-isolation` when Community needs a
+starting the other. Enable `community-profile-isolation` when Rosterloom needs a
 separate Codex state directory, Electron profile, and bundled-CLI child path.
 
 ## Uninstall

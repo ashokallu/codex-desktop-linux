@@ -137,8 +137,10 @@ test("disabled feature preserves chunks, enabled feature patches every duplicate
     const report = createPatchReport();
     patchExtractedApp(dir, { ...options, report });
     assert.deepEqual(enabledFeatureFailuresFromReport(report), []);
-    assert.equal(report.patches.length, 1);
-    assert.equal(report.patches[0].status, "applied");
+    const featurePatches = report.patches.filter(({ sourceKind, featureId }) =>
+      sourceKind === "feature" && featureId === "filesystem-root-follow-ups");
+    assert.equal(featurePatches.length, 1);
+    assert.equal(featurePatches[0].status, "applied");
     for (const filename of files) assert.equal(evaluate(fs.readFileSync(filename, "utf8"))(base), false);
     assert.equal(fs.readFileSync(unrelated, "utf8"), chunk(9, "function other(){}"));
   });

@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-diagnose
+name: Positive - diagnose missing packaged capability
+description: Missing custom feature/plugin behavior after install belongs to diagnosis.
+tags: [trigger, positive]
+inputs:
+  prompt: "Computer Use disappeared from ChatGPT Community after the update even though the patch report is green. Diagnose and repair the custom build."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_runtime_diagnosis
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

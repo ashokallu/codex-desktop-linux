@@ -1,101 +1,115 @@
 "use strict";
 
-const JS_IDENT = "[A-Za-z_$][\\w$]*";
+const {
+  escapeRegExp,
+  findMatchingBrace,
+} = require("../../scripts/patches/lib/minified-js.js");
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+const IDENT = "[A-Za-z_$][\\w$]*";
 const PATCH_MARKER = "codexLinuxApiKeyModelVisibility";
+const STRATEGY_GROUP = "api-key-model-visibility-ui";
 const ASSET_NEEDLES = ["useHiddenModels", "codex-auto-review", "availableAccessPrograms"];
 
-function warn(message, patchName) {
-  console.warn(`WARN: ${message} - skipping ${patchName}`);
+function visibilityContracts(source) {
+  const headerPattern = new RegExp(
+    `function(?: ${IDENT})?\\(\\{additionalAvailableModels:(?<additional>${IDENT}),` +
+    `apiKeyDaybreakSupported:(?<daybreak>${IDENT}),authMethod:(?<auth>${IDENT}),` +
+    `availableModels:(?<available>${IDENT}),hasConfiguredModelCatalog:(?<catalog>${IDENT}),` +
+    `isCustomModelProvider:(?<custom>${IDENT}),model:(?<model>${IDENT}),` +
+    `useHiddenModels:(?<hidden>${IDENT})\\}\\)\\{`, "g",
+  );
+  const markerCount = source.split(PATCH_MARKER).length - 1;
+  return [...source.matchAll(headerPattern)].flatMap((header) => {
+    const { additional, daybreak, auth, available, catalog, custom, model, hidden } = header.groups;
+    const open = header.index + header[0].length - 1;
+    const end = findMatchingBrace(source, open);
+    if (end < 0) return [];
+    const body = source.slice(open + 1, end);
+    const access = body.match(new RegExp(`^let (${IDENT})=`))?.[1];
+    const arrows = [...body.matchAll(
+      new RegExp(`\\.some\\((${IDENT})=>[^)]*${escapeRegExp("standard")}[^)]*\\)`, "g"),
+    )];
+    if (!access || arrows.length !== 1) return [];
+    const arrow = arrows[0][1];
+    const namedGate = `${hidden}&&!${custom}&&${auth}!==\`amazonBedrock\``;
+    const namedNative = `let ${access}=${model}.availableAccessPrograms?.cyber;return ` +
+      `${auth}===\`apikey\`&&!${daybreak}&&${access}!=null&&${access}.length>0&&` +
+      `!${access}.includes(\`standard\`)?!1:${additional}?.has(${model}.model)===!0||` +
+      `${model}.model!==\`codex-auto-review\`&&(${catalog}&&!${model}.hidden||` +
+      `(${namedGate}?${available}.has(${model}.model)||${auth}===\`apikey\`&&${daybreak}&&` +
+      `!${model}.hidden&&${access}?.some(${arrow}=>${arrow}!==\`standard\`)===!0:!${model}.hidden))`;
+    const doubleGate = `${hidden}&&!${custom}&&"amazonBedrock"!==${auth}`;
+    const doubleNative = `let ${access}=${model}.availableAccessPrograms?.cyber;return(` +
+      `"apikey"!==${auth}||!!${daybreak}||null==${access}||!(${access}.length>0)||` +
+      `!!${access}.includes("standard"))&&(${additional}?.has(${model}.model)===!0||` +
+      `"codex-auto-review"!==${model}.model&&(${catalog}&&!${model}.hidden||(${doubleGate}?` +
+      `${available}.has(${model}.model)||"apikey"===${auth}&&${daybreak}&&!${model}.hidden&&` +
+      `${access}?.some(${arrow}=>"standard"!==${arrow})===!0:!${model}.hidden)))`;
+    const variants = [
+      {
+        native: namedNative,
+        patched: namedNative.replace(
+          namedGate,
+          `${namedGate}&&${auth}!==\`apikey\`/*${PATCH_MARKER}*/`,
+        ),
+      },
+      {
+        native: doubleNative,
+        patched: doubleNative.replace(
+          doubleGate,
+          `${doubleGate}&&"apikey"!==${auth}/*${PATCH_MARKER}*/`,
+        ),
+      },
+    ];
+    for (const { native, patched } of variants) {
+      let state = null;
+      if (body === native && markerCount === 0) state = "current";
+      if (body === patched && markerCount === 1) state = "patched";
+      if (state) return [{ bodyStart: open + 1, bodyEnd: end, patched, state }];
+    }
+    return [];
+  });
 }
 
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function visibilityContract(source) {
+  const contracts = visibilityContracts(source);
+  return contracts.length === 1 ? contracts[0] : null;
 }
 
 function applyApiKeyModelVisibilityPatch(source) {
-  if (source.includes(PATCH_MARKER)) {
+  const contracts = visibilityContracts(source);
+  const contract = contracts.length === 1 ? contracts[0] : null;
+  if (!contract) {
+    recordStrategy(STRATEGY_GROUP, "none");
+    console.warn(
+      contracts.length > 1
+        ? "WARN: Desktop model allowlist gate is ambiguous - skipping API key model visibility patch"
+        : "WARN: Could not find desktop model allowlist gate - skipping API key model visibility patch",
+    );
     return source;
   }
-
-  // Current upstream (rspack/SWC) shape: the per-model visibility predicate is
-  // inlined into the catalog filter. It destructures the visibility inputs and
-  // gates the Statsig allowlist behind
-  //   `useHiddenModels&&!isCustomModelProvider&&"amazonBedrock"!==authMethod`.
-  // Bypass the allowlist for API-key hosts the same way it is already bypassed
-  // for Amazon Bedrock, so they fall through to `!model.hidden`.
-  const headerPattern = new RegExp(
-    `function(?: ${JS_IDENT})?\\(\\{additionalAvailableModels:(${JS_IDENT}),` +
-      `apiKeyDaybreakSupported:(${JS_IDENT}),authMethod:(${JS_IDENT}),` +
-      `availableModels:(${JS_IDENT}),hasConfiguredModelCatalog:(${JS_IDENT}),` +
-      `isCustomModelProvider:(${JS_IDENT}),model:(${JS_IDENT}),useHiddenModels:(${JS_IDENT})\\}\\)\\{`,
-    "g",
-  );
-  const headers = [...source.matchAll(headerPattern)];
-  const edits = [];
-  for (const header of headers) {
-    const [
-      ,
-      ,
-      ,
-      authMethod,
-      availableModels,
-      hasConfiguredModelCatalog,
-      isCustomModelProvider,
-      model,
-      useHiddenModels,
-    ] = header;
-    const bodyStart = header.index + header[0].length;
-    const bodyEnd = source.indexOf("}", bodyStart);
-    if (bodyEnd === -1 || bodyEnd - bodyStart > 1000) continue;
-    const body = source.slice(bodyStart, bodyEnd + 1);
-    const m = escapeRegExp(model);
-    const gate =
-      `${escapeRegExp(useHiddenModels)}&&!${escapeRegExp(isCustomModelProvider)}&&` +
-      `"amazonBedrock"!==${escapeRegExp(authMethod)}`;
-    const gatePattern = new RegExp(
-      `"codex-auto-review"!==${m}\\.model&&\\(${escapeRegExp(hasConfiguredModelCatalog)}&&` +
-        `!${m}\\.hidden\\|\\|\\((${gate})\\?${escapeRegExp(availableModels)}\\.has\\(${m}\\.model\\)`,
-    );
-    const gateMatch = gatePattern.exec(body);
-    if (gateMatch == null || !new RegExp(`:!${m}\\.hidden\\)\\)\\)\\}$`).test(body)) {
-      continue;
-    }
-    const at =
-      bodyStart + gateMatch.index + gateMatch[0].indexOf(gateMatch[1]) + gateMatch[1].length;
-    edits.push({ at, text: `&&"apikey"!==${authMethod}/*${PATCH_MARKER}*/` });
+  if (contract.state === "patched") {
+    recordStrategy(STRATEGY_GROUP, "already-applied");
+    return source;
   }
-
-  if (headers.length === 1 && edits.length === 1) {
-    const [{ at, text }] = edits;
-    return `${source.slice(0, at)}${text}${source.slice(at)}`;
-  }
-
-  if (headers.length > 0 || ASSET_NEEDLES.every((needle) => source.includes(needle))) {
-    warn(
-      headers.length > 1
-        ? "Desktop model allowlist gate is ambiguous"
-        : "Could not find desktop model allowlist gate",
-      "API key model visibility patch",
-    );
-  }
-  return source;
+  recordStrategy(STRATEGY_GROUP, "upstream");
+  return source.slice(0, contract.bodyStart) + contract.patched + source.slice(contract.bodyEnd);
 }
 
-const descriptors = [
-  {
-    id: "api-key-model-visibility-ui",
-    phase: "webview-asset",
-    order: 20550,
-    ciPolicy: "optional",
-    assetNeedles: ASSET_NEEDLES,
-    missingDescription: "desktop model allowlist webview chunk",
-    skipDescription: "API key model visibility patch",
-    apply: applyApiKeyModelVisibilityPatch,
-  },
-];
+const descriptors = [{
+  id: STRATEGY_GROUP,
+  phase: "webview-asset",
+  order: 20550,
+  ciPolicy: "optional",
+  assetNeedles: ASSET_NEEDLES,
+  missingDescription: "desktop model allowlist webview chunk",
+  skipDescription: "API key model visibility patch",
+  apply: applyApiKeyModelVisibilityPatch,
+}];
 
 module.exports = {
   ASSET_NEEDLES,
   applyApiKeyModelVisibilityPatch,
+  visibilityContract,
   descriptors,
 };

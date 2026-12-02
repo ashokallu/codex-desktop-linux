@@ -9,7 +9,8 @@ const {
   linuxTargetSummary,
 } = require("./linux-target-context.js");
 const {
-  enabledLinuxFeatureIds,
+  enabledLinuxFeaturesConfig,
+  linuxFeaturesConfigDigest,
   linuxFeaturesRoot,
 } = require("./linux-features.js");
 
@@ -293,6 +294,7 @@ function buildInfo(options) {
   const env = options.env ?? process.env;
   const target = options.linuxTarget ?? detectLinuxTargetContext();
   const metadata = options.upstreamMetadata ?? {};
+  const featureConfig = enabledLinuxFeaturesConfig({ featuresRoot });
   return {
     schemaVersion: 2,
     generatedAt: isoTimestamp(env),
@@ -315,7 +317,8 @@ function buildInfo(options) {
     linuxTarget: linuxTargetInfo(target),
     packageProfile: packageProfile(target),
     linuxFeatures: {
-      enabled: enabledLinuxFeatureIds({ featuresRoot }),
+      enabled: featureConfig.enabled,
+      configSha256: linuxFeaturesConfigDigest(featureConfig),
     },
   };
 }

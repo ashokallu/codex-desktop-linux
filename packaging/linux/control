@@ -3,10 +3,10 @@ Version: __VERSION__
 Section: utils
 Priority: optional
 Architecture: __ARCH__
-Maintainer: ChatGPT Community for Linux Maintainers
+Maintainer: Rosterloom for Linux Maintainers
 Depends: __UPSTREAM_DEPENDENCIES__, __UPDATER_DEPENDENCIES____LINUX_FEATURE_DEPENDENCIES__
 Recommends: __UPSTREAM_RECOMMENDS__
 Suggests: __UPSTREAM_SUGGESTS__
-Description: ChatGPT Community for Linux
- Custom codex-desktop distribution built from OpenAI's signed official Linux package.
+Description: Rosterloom for Linux
+ Rosterloom desktop distribution built from OpenAI's signed official Linux package.
  The complete official Linux runtime, Codex CLI, rg, and code-mode host are bundled.

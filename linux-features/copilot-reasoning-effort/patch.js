@@ -255,6 +255,12 @@ module.exports = {
       id: "persistence-contract",
       name: "copilot-reasoning-effort-persistence-contract",
       phase: "webview-asset",
+      // A descriptor that does not author an order is placed by the feature
+      // loader at 20_000 + featureIndex * 100 + index * 10, so its slot moved
+      // with the enabled set and could land on a slot another descriptor
+      // authored. These are the slots the loader gave the first descriptor of
+      // this feature, kept in the order the feature declares them.
+      order: 20_000,
       assetNeedles: PERSISTENCE_NEEDLES,
       missingDescription: "current model-and-reasoning persistence owner",
       skipDescription: "Copilot reasoning effort persistence validation",
@@ -264,6 +270,7 @@ module.exports = {
       id: "model-list",
       name: "copilot-reasoning-effort-model-list",
       phase: "webview-asset",
+      order: 20_010,
       assetNeedles: MODEL_LIST_NEEDLES,
       missingDescription: "model list bundle",
       skipDescription: "Copilot reasoning effort model list patch",
@@ -273,6 +280,7 @@ module.exports = {
       id: "ui-dropdown",
       name: "copilot-reasoning-effort-ui-dropdown",
       phase: "webview-asset",
+      order: 20_020,
       assetNeedles: DROPDOWN_NEEDLES,
       missingDescription: "current reasoning effort dropdown owner",
       skipDescription: "Copilot reasoning effort dropdown patch",
@@ -282,6 +290,7 @@ module.exports = {
       id: "ui-slash-command",
       name: "copilot-reasoning-effort-ui-slash-command",
       phase: "webview-asset",
+      order: 20_030,
       assetNeedles: SLASH_NEEDLES,
       missingDescription: "current reasoning slash command owner",
       skipDescription: "Copilot reasoning slash command patch",

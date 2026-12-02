@@ -29,11 +29,19 @@
     }
   ],
   "runtimeHooks": {
-    "launcher": {
-      "source": "host-service-hook.sh",
-      "name": "host-service.sh",
-      "mode": "0755"
-    },
+    "electronArgs": "electron-args",
+    "launcher": [
+      {
+        "source": "host-service-hook.sh",
+        "name": "host-service.sh",
+        "mode": "0755"
+      },
+      {
+        "source": "launcher-hook.sh",
+        "name": "bundled-codex.sh",
+        "mode": "0755"
+      }
+    ],
     "afterExit": {
       "source": "host-service-hook.sh",
       "name": "host-service-cleanup.sh",

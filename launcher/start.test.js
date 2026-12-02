@@ -285,9 +285,11 @@ test("launcher reports only one anonymous usage event per UTC day", (t) => {
   const root = createApp(t);
   const binDir = path.join(root, "bin");
   const callsPath = path.join(root, "curl-calls");
+  const donePath = path.join(root, "curl-done");
   writeExecutable(
     path.join(binDir, "curl"),
     `#!/bin/bash
+trap 'printf done > "$TEST_ROOT/curl-done"' EXIT
 printf 'call\\n' >> "$TEST_ROOT/curl-calls"
 printf '<%s>\\n' "$@" >> "$TEST_ROOT/curl-arguments"
 `,
@@ -302,6 +304,14 @@ printf '<%s>\\n' "$@" >> "$TEST_ROOT/curl-arguments"
     XDG_STATE_HOME: path.join(root, "state"),
   };
 
+  delete env.CODEX_LINUX_ENABLE_USAGE_REPORTING;
+  const defaultLaunch = runLauncherWithReporting(root, [], { env, encoding: "utf8" });
+  assert.equal(defaultLaunch.status, 7);
+  assert.equal(defaultLaunch.stderr, "");
+  assert.equal(fs.existsSync(callsPath), false);
+  assert.equal(fs.existsSync(env.XDG_STATE_HOME), false);
+
+  env.CODEX_LINUX_ENABLE_USAGE_REPORTING = "1";
   for (let launch = 0; launch < 2; launch += 1) {
     const result = runLauncherWithReporting(root, [], {
       env,
@@ -310,6 +320,7 @@ printf '<%s>\\n' "$@" >> "$TEST_ROOT/curl-arguments"
     assert.equal(result.status, 7);
     assert.equal(result.stderr, "");
   }
+  waitForFile(donePath);
 
   assert.equal(fs.readFileSync(callsPath, "utf8"), "call\n");
   const args = fs.readFileSync(path.join(root, "curl-arguments"), "utf8");
@@ -323,7 +334,7 @@ printf '<%s>\\n' "$@" >> "$TEST_ROOT/curl-arguments"
   assert.doesNotMatch(args, /version|architecture|language|referrer|screen|title|rnd/i);
 });
 
-test("launcher usage reporting has one opt-out and suppresses curl failures", (t) => {
+test("launcher usage reporting honors the disable override and suppresses curl failures", (t) => {
   const disabledRoot = createApp(t);
   const disabledBin = path.join(disabledRoot, "bin");
   writeExecutable(
@@ -337,6 +348,7 @@ printf 'unexpected\\n' >> "$TEST_ROOT/curl-calls"
       ...process.env,
       CODEX_HOME: path.join(disabledRoot, "codex-home"),
       CODEX_LINUX_DISABLE_USAGE_REPORTING: "1",
+      CODEX_LINUX_ENABLE_USAGE_REPORTING: "1",
       PATH: `${disabledBin}:${process.env.PATH}`,
       TEST_ROOT: disabledRoot,
       XDG_STATE_HOME: path.join(disabledRoot, "state"),
@@ -361,6 +373,7 @@ printf 'unexpected\\n' >> "$TEST_ROOT/curl-calls"
       ...process.env,
       CODEX_HOME: path.join(missingRoot, "codex-home"),
       CODEX_LINUX_DISABLE_USAGE_REPORTING: "0",
+      CODEX_LINUX_ENABLE_USAGE_REPORTING: "1",
       PATH: missingBin,
       TEST_ROOT: missingRoot,
       XDG_STATE_HOME: path.join(missingRoot, "state"),
@@ -377,6 +390,7 @@ printf 'unexpected\\n' >> "$TEST_ROOT/curl-calls"
   writeExecutable(
     path.join(failingBin, "curl"),
     `#!/bin/bash
+trap 'printf done > "$TEST_ROOT/curl-done"' EXIT
 printf 'simulated curl failure\\n' >&2
 exit 22
 `,
@@ -386,6 +400,7 @@ exit 22
       ...process.env,
       CODEX_HOME: path.join(failingRoot, "codex-home"),
       CODEX_LINUX_DISABLE_USAGE_REPORTING: "0",
+      CODEX_LINUX_ENABLE_USAGE_REPORTING: "1",
       PATH: `${failingBin}:${process.env.PATH}`,
       TEST_ROOT: failingRoot,
       XDG_STATE_HOME: path.join(failingRoot, "state"),
@@ -395,6 +410,7 @@ exit 22
   assert.equal(failing.status, 7);
   assert.equal(failing.stdout, "");
   assert.equal(failing.stderr, "");
+  waitForFile(path.join(failingRoot, "curl-done"));
   // The reporter reserved the day before the failed request, and it finished
   // before the run returned.
   assert.equal(
@@ -672,6 +688,33 @@ test("launcher canonicalizes CODEX_HOME loaded from an environment hook", (t) =>
 
   assert.equal(result.status, 7);
   assert.equal(fs.readFileSync(path.join(root, "codex-home"), "utf8").trim(), physicalCodexHome);
+});
+
+test("Computer Use launcher hook overrides an inherited global Codex path", (t) => {
+  const root = createApp(t);
+  const hook = path.resolve(__dirname, "../linux-features/computer-use-linux/launcher-hook.sh");
+  const stagedHook = path.join(root, ".codex-linux", "launcher.d", "bundled-codex.sh");
+  fs.mkdirSync(path.dirname(stagedHook), { recursive: true });
+  fs.copyFileSync(hook, stagedHook);
+  fs.chmodSync(stagedHook, 0o755);
+  writeExecutable(path.join(root, "ChatGPT"), `#!/bin/bash
+printf '%s\n' "$CODEX_CLI_PATH" > "$TEST_ROOT/codex-cli-path"
+exit 7
+`);
+
+  const result = childProcess.spawnSync(path.join(root, "start.sh"), [], {
+    env: {
+      ...process.env,
+      CODEX_CLI_PATH: "/user/global/codex-shim",
+      TEST_ROOT: root,
+    },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 7);
+  assert.equal(
+    fs.readFileSync(path.join(root, "codex-cli-path"), "utf8"),
+    `${path.join(root, "resources", "codex")}\n`,
+  );
 });
 
 test("launcher loads global and app-specific Electron flags", (t) => {
@@ -1117,4 +1160,64 @@ test("launcher replaces only matching retired Browser and Chrome plugin caches",
     unrelatedClient,
   );
   assert.equal(fs.statSync(pluginAppserver).mode & 0o022, 0);
+});
+
+function writeGuardFixture(root) {
+  const library = path.join(root, ".codex-linux/lib/libcodex-sigchld-guard.so");
+  fs.mkdirSync(path.dirname(library), { recursive: true });
+  fs.writeFileSync(library, "fixture");
+  return library;
+}
+
+function launcherEnvironment(root, overrides = {}) {
+  const env = { ...process.env, TEST_ROOT: root, XDG_CONFIG_HOME: path.join(root, "config") };
+  delete env.LD_PRELOAD;
+  delete env.CODEX_LINUX_DISABLE_SIGCHLD_GUARD;
+  return { ...env, ...overrides };
+}
+
+function observedPreload(root, overrides) {
+  writeExecutable(path.join(root, "ChatGPT"), `#!/bin/bash
+printf '%s\\n' "\${LD_PRELOAD-<unset>}" > "$TEST_ROOT/preload"
+exit 0
+`);
+  const result = childProcess.spawnSync(path.join(root, "start.sh"), [], {
+    env: launcherEnvironment(root, overrides),
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return fs.readFileSync(path.join(root, "preload"), "utf8").trim();
+}
+
+test("launcher preloads the SIGCHLD guard into the main process only when it is staged", (t) => {
+  const root = createApp(t);
+  assert.equal(observedPreload(root), "<unset>");
+
+  const library = writeGuardFixture(root);
+  assert.equal(observedPreload(root), library);
+  assert.equal(
+    observedPreload(root, { LD_PRELOAD: "/opt/other/libother.so" }),
+    `${library}:/opt/other/libother.so`,
+  );
+  assert.equal(observedPreload(root, { CODEX_LINUX_DISABLE_SIGCHLD_GUARD: "1" }), "<unset>");
+});
+
+test("diagnose reports the SIGCHLD guard and warns when it is missing", (t) => {
+  const root = createApp(t);
+  const diagnose = () =>
+    childProcess.spawnSync(path.join(root, "start.sh"), ["--diagnose"], {
+      env: launcherEnvironment(root),
+      encoding: "utf8",
+    });
+
+  const missing = diagnose();
+  assert.equal(missing.status, 0);
+  assert.match(missing.stderr, /SIGCHLD guard library is missing/);
+  assert.doesNotMatch(missing.stdout, /libcodex-sigchld-guard\.so/);
+
+  writeGuardFixture(root);
+  const present = diagnose();
+  assert.equal(present.status, 0);
+  assert.match(present.stdout, /ok: .*\/\.codex-linux\/lib\/libcodex-sigchld-guard\.so/);
+  assert.doesNotMatch(present.stderr, /SIGCHLD guard/);
 });

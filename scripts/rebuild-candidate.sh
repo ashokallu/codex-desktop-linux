@@ -6,11 +6,11 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 usage() {
     cat <<'HELP'
-Usage: scripts/rebuild-candidate.sh [--install] [--skip-oai-official-sig-verification] [path/to/chatgpt_*.deb]
+Usage: scripts/rebuild-candidate.sh [--install] [path/to/chatgpt_*.deb]
 
 Builds from an explicitly supplied official package or resolves the current
 package through OpenAI's signed stable APT index. Local builds verify without
-prompting; only the explicit skip flag selects an unverified local build.
+prompting.
 
 Environment:
   CODEX_NEXT_APP_DIR   Candidate destination (default: ./codex-app-next)
@@ -25,7 +25,6 @@ args=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --install) install_after_build=1 ;;
-        --skip-oai-official-sig-verification) args+=("$1") ;;
         -h|--help) usage; exit 0 ;;
         -*) usage >&2; exit 2 ;;
         *)

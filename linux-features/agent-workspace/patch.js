@@ -3,9 +3,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const {
-  findCodexRequestWebviewAsset,
+  createWebviewAssetEdits,
   listWebviewScriptAssets,
+  stageCodexRequestWebviewAsset,
 } = require("../../scripts/patches/lib/assets.js");
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
 const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
 const SETTINGS_ASSET = "agent-workspaces-linux.js";
 const SETTINGS_SLUG = "agent-workspaces";
@@ -1746,22 +1748,22 @@ function relativeImportPath(fromAsset, toAsset) {
   return relative.startsWith(".") ? relative : `./${relative}`;
 }
 
-function collectAgentWorkspaceSettingsPatches(extractedDir) {
+function collectAgentWorkspaceSettingsPatches(extractedDir, pending = createWebviewAssetEdits(webviewAssetsDir(extractedDir))) {
   const assetsDir = webviewAssetsDir(extractedDir);
   if (!fs.existsSync(assetsDir)) {
     throw new Error(`missing webview assets directory ${assetsDir}`);
   }
   let request;
   try {
-    request = findCodexRequestWebviewAsset(assetsDir);
-  } catch {
-    // Current rspack may wrap factories as `id:(function(...){...})`, a form
-    // the shared legacy locator does not parse. Resolve the same semantic
-    // request wrapper locally and require unique module/export ownership.
+    request = stageCodexRequestWebviewAsset(assetsDir, pending);
+  } catch (error) {
+    if (error.code !== "CODEX_REQUEST_ASSET_NOT_FOUND") throw error;
+    // Retain the historical inline wrapper lookup for older settings chunks.
     const matches = [];
     for (const assetName of listWebviewScriptAssets(extractedDir)) {
-      const source = fs.readFileSync(path.join(assetsDir, assetName), "utf8");
+      const source = pending.read(assetName);
       if (!source.includes("vscode://codex/${")) continue;
+      if (source.includes("codexDesktopLinuxRequest")) continue;
       const chunkId = source.match(/(?:^|[;\n])export const __rspack_esm_id(?:s=\[|=)(\d+)\]?;/)?.[1];
       for (const module of rspackModules(source)) {
         const body = source.slice(module.start, module.end);
@@ -1779,7 +1781,7 @@ function collectAgentWorkspaceSettingsPatches(extractedDir) {
   const assets = [];
   for (const assetName of listWebviewScriptAssets(extractedDir)) {
     if (assetName === SETTINGS_ASSET) continue;
-    const source = fs.readFileSync(path.join(assetsDir, assetName), "utf8");
+    const source = pending.read(assetName);
     if (needles.some((needle) => source.includes(needle))) {
       assets.push({ assetName, source, modules: rspackModules(source) });
     }
@@ -1842,6 +1844,7 @@ function collectAgentWorkspaceSettingsPatches(extractedDir) {
     for (const { module, text } of [...assetEdits.values()].sort((a, b) => b.module.start - a.module.start)) {
       patchedSource = patchedSource.slice(0, module.start) + text + patchedSource.slice(module.end);
     }
+    pending.stage(asset.assetName, asset.source, patchedSource);
     patches.push({ filePath: path.join(assetsDir, asset.assetName), currentSource: asset.source, patchedSource });
   }
   return { patches, request };
@@ -1849,17 +1852,16 @@ function collectAgentWorkspaceSettingsPatches(extractedDir) {
 
 function patchAgentWorkspaceSettingsAssets(extractedDir) {
   try {
-    const { patches } = collectAgentWorkspaceSettingsPatches(extractedDir);
-    const settingsPath = path.join(webviewAssetsDir(extractedDir), SETTINGS_ASSET);
+    const assetsDir = webviewAssetsDir(extractedDir);
+    const pending = createWebviewAssetEdits(assetsDir);
+    collectAgentWorkspaceSettingsPatches(extractedDir, pending);
+    const settingsPath = path.join(assetsDir, SETTINGS_ASSET);
     const settingsSource = buildAgentWorkspaceSettingsSource();
     const previousSettingsSource = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, "utf8") : null;
 
-    fs.writeFileSync(settingsPath, settingsSource, "utf8");
-    let changed = previousSettingsSource !== settingsSource ? 1 : 0;
-    for (const patch of patches) {
-      fs.writeFileSync(patch.filePath, patch.patchedSource, "utf8");
-      changed += 1;
-    }
+    pending.stage(SETTINGS_ASSET, previousSettingsSource, settingsSource);
+    const changed = pending.commit();
+    recordStrategy("agent-workspace-settings-page", changed ? "upstream" : "already-applied");
     return { matched: true, changed };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -43,7 +43,7 @@ pub struct WindowInfo {
     pub terminal: Option<TerminalWindowContext>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct WindowBounds {
     pub x: Option<i32>,
     pub y: Option<i32>,

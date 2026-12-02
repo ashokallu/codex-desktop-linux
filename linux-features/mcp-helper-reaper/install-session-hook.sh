@@ -31,9 +31,18 @@ case "$app_dir" in
     /nix/store/*) fallback_app_dir="" ;;
 esac
 
+python_executable="$(command -v python3 || true)"
+# A PATH shim can require per-directory trust and fail before Python starts.
+# Prefer the system interpreter when available; retain PATH for systems such
+# as Nix that do not provide /usr/bin/python3.
+if [ -x /usr/bin/python3 ]; then
+    python_executable=/usr/bin/python3
+fi
+[ -n "$python_executable" ] || exit 0
+
 CODEX_MCP_HELPER_REAPER_FALLBACK_APP_DIR="$fallback_app_dir" \
 CODEX_MCP_HELPER_REAPER_HOOKS_FILE="$hooks_file" \
-python3 - <<'PY'
+"$python_executable" - <<'PY'
 import json
 import os
 import shlex

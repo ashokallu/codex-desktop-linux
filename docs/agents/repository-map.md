@@ -33,7 +33,7 @@
 
 The official Linux package supplies the complete application runtime and
 bundled commands. There is no repository-owned runtime replacement layer.
-The packaged desktop entry is **ChatGPT Community**; `codex-desktop` remains
+The packaged desktop entry is **Rosterloom**; `rosterloom` remains
 the package, executable, and installation-path identity.
 
 Generated output includes `codex-app/`, `codex-app.backup-*`, candidates,
@@ -44,7 +44,7 @@ Generated output includes `codex-app/`, `codex-app.backup-*`, candidates,
 - `linux-features/features.example.json` is the committed feature-free
   baseline; `features.json` is local state.
 - `stage_update_builder_bundle()` in `scripts/lib/package-common.sh` assembles
-  the minimal rebuild bundle under `/opt/codex-desktop/update-builder/` in native
+  the minimal rebuild bundle under `/opt/rosterloom/update-builder/` in native
   package staging. It selects enabled descriptors, resources, plugin templates,
   and prebuilt helpers from their source owners.
 - `nix/upstream-linux-packages.json` contains release pins derived from signed
@@ -52,5 +52,4 @@ Generated output includes `codex-app/`, `codex-app.backup-*`, candidates,
   `latest` URL.
 - The official payload owns Electron/native modules/plugins. Repository crates
   and resources must have an active optional-feature or packaging consumer.
-- Historical migration facts belong in `CHANGELOG.md` and the migration record,
-  not in active runtime instructions.
+- Historical migration facts belong in `CHANGELOG.md`.

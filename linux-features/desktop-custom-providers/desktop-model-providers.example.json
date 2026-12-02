@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "default_provider": "openai",
+  "providers": [
+    {
+      "id": "openai",
+      "label": "ChatGPT / OpenAI",
+      "description": "Uses your existing OpenAI login"
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "description": "Uses your DeepSeek API key",
+      "api": {
+        "base_url": "https://api.deepseek.com/",
+        "env_key": "DEEPSEEK_API_KEY"
+      },
+      "web_search": "disabled"
+    },
+    {
+      "id": "mimo",
+      "label": "MiMo",
+      "api": {
+        "base_url": "https://api.xiaomimimo.com/v1",
+        "env_key": "MIMO_API_KEY"
+      },
+      "web_search": "disabled"
+    },
+    {
+      "id": "minimax",
+      "label": "MiniMax",
+      "description": "Uses your MiniMax API key. Session caching is unavailable: the endpoint does not restore a stored response state.",
+      "api": {
+        "base_url": "https://api.minimax.io/v1",
+        "env_key": "MINIMAX_API_KEY"
+      }
+    },
+    {
+      "id": "qwencloud",
+      "label": "QwenCloud Token Plan",
+      "session_cache": false,
+      "description": "Uses your Singapore QwenCloud Token Plan key",
+      "api": {
+        "base_url": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "env_key": "QWENCLOUD_API_KEY"
+      },
+      "web_search": "disabled"
+    },
+    {
+      "id": "meta",
+      "label": "Meta Model API",
+      "credential_source": "muse-cli",
+      "reasoning_summary": "auto",
+      "disabled_app_tools": {
+        "connector_2128aebfecb84f64a069897515042a44": [
+          "gmail.create_draft",
+          "gmail.forward_emails",
+          "gmail.send_email",
+          "gmail.update_draft"
+        ]
+      },
+      "api": {
+        "base_url": "https://api.meta.ai/v1",
+        "env_key": "MODEL_API_KEY"
+      }
+    },
+    {
+      "id": "kimi",
+      "label": "Kimi Code",
+      "description": "Uses your Kimi Code API key",
+      "api": {
+        "base_url": "https://api.kimi.ai/coding/v1",
+        "env_key": "KIMI_API_KEY"
+      },
+      "web_search": "disabled"
+    },
+    {
+      "id": "mistral",
+      "label": "Mistral",
+      "description": "Uses your Mistral API key",
+      "api": {
+        "base_url": "https://api.mistral.ai/v1",
+        "env_key": "MISTRAL_API_KEY"
+      },
+      "web_search": "disabled"
+    }
+  ],
+  "model_providers": {
+    "deepseek-flash": "deepseek",
+    "deepseek-v4-pro": "deepseek",
+    "mimo-v2.6-flash": "mimo",
+    "mimo-v2.6-pro": "mimo",
+    "MiniMax-M3.1-Flash": "minimax",
+    "qwen3.8-max": "qwencloud",
+    "qwen3.8-flash": "qwencloud",
+    "deepseek-v4.1-flash-1017": "qwencloud",
+    "glm-5.3": "qwencloud",
+    "muse-wonder-1.0": "meta",
+    "muse-wonder-full-1.0": "meta",
+    "k3.1-pro": "kimi",
+    "k3.1-pro-highspeed": "kimi",
+    "kimi-for-coding": "kimi",
+    "kimi-for-coding-highspeed": "kimi",
+    "mistral-large-4": "mistral",
+    "zai-glm-5-3": "mistral",
+    "zai-glm-5-3-flash": "mistral",
+    "deepseek-v4-1-flash-1017": "mistral"
+  }
+}

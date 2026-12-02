@@ -1,7 +1,7 @@
 #!/bin/bash
 set -Eeuo pipefail
 
-CODEX_LINUX_APP_ID="${CODEX_LINUX_APP_ID:-__CODEX_LINUX_APP_ID__}"
+CODEX_LINUX_APP_ID="__CODEX_LINUX_APP_ID__"
 CODEX_LINUX_APP_DISPLAY_NAME="${CODEX_LINUX_APP_DISPLAY_NAME:-__CODEX_LINUX_APP_DISPLAY_NAME__}"
 CODEX_LINUX_APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CODEX_LINUX_APP_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/$CODEX_LINUX_APP_ID"
@@ -17,6 +17,7 @@ CODEX_LINUX_FEATURES_DIR="$HOOK_ROOT/features"
 CODEX_LINUX_LAUNCHER_LOG="$CODEX_LINUX_APP_CACHE_DIR/launcher.log"
 export CODEX_LINUX_FEATURES_DIR CODEX_LINUX_LAUNCHER_LOG
 ATTACHED_CLI="$CODEX_LINUX_FEATURES_DIR/shared-app-server-socket/attached-cli.sh"
+SIGCHLD_GUARD_LIBRARY="$HOOK_ROOT/lib/libcodex-sigchld-guard.so"
 
 usage() {
     printf 'Usage: %s [--diagnose] [ChatGPT arguments or URI]\n' "$0"
@@ -46,6 +47,12 @@ diagnose() {
             failed=1
         fi
     done
+    if [ -f "$SIGCHLD_GUARD_LIBRARY" ]; then
+        printf 'ok: %s\n' "$SIGCHLD_GUARD_LIBRARY"
+    else
+        printf '%s\n' \
+            "warning: SIGCHLD guard library is missing ($SIGCHLD_GUARD_LIBRARY); an official runtime that installs its no-op SIGCHLD handler after Node spawns a child will stop reaping children." >&2
+    fi
     if [ -r /proc/sys/kernel/unprivileged_userns_clone ] &&
        [ "$(cat /proc/sys/kernel/unprivileged_userns_clone)" = "0" ]; then
         printf '%s\n' \
@@ -55,8 +62,9 @@ diagnose() {
 }
 
 report_daily_usage() {
+    [ "${CODEX_LINUX_ENABLE_USAGE_REPORTING:-0}" = "1" ] || return 0
+    [ "${CODEX_LINUX_DISABLE_USAGE_REPORTING:-0}" != "1" ] || return 0
     (
-        [ "${CODEX_LINUX_DISABLE_USAGE_REPORTING:-0}" != "1" ] || exit 0
         command -v curl >/dev/null 2>&1 || exit 0
 
         local report_day
@@ -120,7 +128,6 @@ canonicalize_codex_home() {
     physical_codex_home="$(CDPATH='' cd -P -- "$requested_codex_home" && pwd -P)"
     export CODEX_HOME="$physical_codex_home"
 }
-
 refresh_legacy_bundled_plugin_cache() {
     local plugin_id="$1"
     local bundled_plugin="$CODEX_LINUX_APP_DIR/resources/plugins/openai-bundled/plugins/$plugin_id"
@@ -328,6 +335,16 @@ append_ozone_platform() {
     ELECTRON_ARGS+=("--ozone-platform=wayland")
 }
 
+# The official runtime installs a no-op SIGCHLD handler that can displace
+# libuv's child watcher and silently stop child reaping. The guard keeps the
+# working handler; it loads into the main process only and removes itself
+# from LD_PRELOAD there. See launcher/sigchld-guard/README.md.
+enable_sigchld_guard() {
+    [ "${CODEX_LINUX_DISABLE_SIGCHLD_GUARD:-0}" != "1" ] || return 0
+    [ -f "$SIGCHLD_GUARD_LIBRARY" ] || return 0
+    export LD_PRELOAD="$SIGCHLD_GUARD_LIBRARY${LD_PRELOAD:+:$LD_PRELOAD}"
+}
+
 run_launcher_hooks() {
     local hook
     local output
@@ -357,7 +374,7 @@ run_launcher_hooks() {
 
 if [ "${1:-}" = "--cli" ]; then
     if [ ! -x "$ATTACHED_CLI" ]; then
-        printf '%s\n' 'codex-desktop: --cli requires the shared-app-server-socket feature' >&2
+        printf '%s\n' 'rosterloom: --cli requires the shared-app-server-socket feature' >&2
         exit 2
     fi
     shift
@@ -398,6 +415,7 @@ fi
 
 report_daily_usage
 run_hook_directory "$HOOK_ROOT/cold-start.d" cold-start &
+enable_sigchld_guard
 
 if [ ! -d "$HOOK_ROOT/after-exit.d" ] ||
    ! find "$HOOK_ROOT/after-exit.d" -maxdepth 1 -type f -perm -u+x -print -quit | grep -q .; then

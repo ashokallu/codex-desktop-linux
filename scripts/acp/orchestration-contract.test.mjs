@@ -1,0 +1,327 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+const root = new URL("../../", import.meta.url);
+const base = "plugins/openai-bundled/plugins/acp-client/skills/acp-client-orchestration/";
+
+test("all three Planner routes require the current roster and a bounded allocation", () => {
+  const skill = read(base + "SKILL.md");
+  assert.match(skill, /\]\(references\/role-assigned-workflow\.md#planner-allocation\)/);
+  const workflow = readFileSync(new URL(base + "references/role-assigned-workflow.md", root), "utf8");
+  const allocation = workflow.split("## Planner Allocation\n")[1]?.split("\n## ")[0].replace(/\s+/g, " ");
+  assert.ok(allocation);
+  assert.match(allocation, /reads the current ACP grant before allocating work in all three cases/);
+  assert.match(allocation, /ACP Planner enabled\..*Always pass the current roster/);
+  assert.match(allocation, /Main selected as Planner\..*reads the Planner brief.*using the current roster/);
+  assert.match(allocation, /ACP council granted with Planner off\..*as orchestrator.*enabled ACP roles/);
+  assert.match(allocation, /With an unassigned grant, use its exact choices without a council role/);
+  assert.match(allocation, /every work slice one accountable owner/);
+  assert.match(allocation, /Before opening any new session.*session reuse check/);
+  assert.match(allocation, /Consider context occupancy when the host reports it/);
+  assert.match(allocation, /Optimize \*\*time to a verified result\*\*/);
+  assert.match(allocation, /startup and context transfer, and integration and review time/);
+  assert.match(allocation, /Exclude tokens per second from scheduling/);
+  assert.match(allocation, /every parallel session, name its distinct deliverable.*independently.*overlap shortens completion/);
+  assert.match(allocation, /explicit structured approval of the final Planner proposal is required even when automatic ACP plan approval is enabled/);
+});
+
+test("project and packaged briefs keep the same Planner allocation instructions", () => {
+  const plannerAllocation = file => readFileSync(new URL(file, root), "utf8")
+    .split("## Allocate work\n")[1]?.split("\n## ")[0];
+  const shippedPlanner = plannerAllocation(base + "briefs/planner.md");
+  assert.ok(shippedPlanner);
+  assert.equal(plannerAllocation(".codex-council/planner.md"), shippedPlanner);
+  const planner = shippedPlanner.replace(/\s+/g, " ");
+  assert.match(planner, /current ACP roster supplied by Main/);
+  assert.match(planner, /one accountable owner for each work slice/);
+  assert.match(planner, /compatible session to reuse, or the reason a new session is needed after checking reuse/);
+  assert.match(planner, /Justify every parallel session/);
+  for (const file of [".codex-council/orchestrator.md", base + "briefs/orchestrator.md"]) {
+    const main = read(file).replace(/\s+/g, " ");
+    assert.match(main, /assigns Planner to Main, read the Planner brief/);
+    assert.match(main, /council with Planner off, plan as orchestrator/);
+    assert.match(main, /Before an ACP Planner starts, Main always supplies.*host-granted roster/);
+    assert.match(main, /Check compatible sessions and useful retained context before every new session/);
+  }
+});
+
+test("ACP requires a Desktop task row before Main or delegated work", () => {
+  const skill = readFileSync(new URL(base + "SKILL.md", root), "utf8");
+  const requestPlane = skill.split("## First: Request Plane\n")[1].split("\n### ACP routing")[0].replace(/\s+/g, " ");
+  assert.match(requestPlane, /before starting task work or delegating, read the Desktop task list and create or refresh the matching row/);
+  assert.match(requestPlane, /Main-owned work as Active before the first work action, including focused fixes and investigations/);
+  assert.match(requestPlane, /delegated work as Pending before dispatch and move it to Active as soon as its start is verified/);
+  const taskList = skill.split("### Keep the Desktop task list current\n")[1].split("\n### ")[0].replace(/\s+/g, " ");
+  assert.match(taskList, /Reconcile the board before the final response/);
+  assert.match(taskList, /correct it immediately and verify the readback before continuing/);
+});
+
+test("ACP requires a reminder acknowledgment before task actions", () => {
+  const skill = readFileSync(new URL(base + "SKILL.md", root), "utf8");
+  const requestPlane = skill.split("## First: Request Plane\n")[1].split("\n## ")[0];
+  const instructions = requestPlane.replace(/\s+/g, " ");
+  assert.match(instructions, /for each user message, always acknowledge them in brief user-facing commentary before routing, dispatching, or taking the next task action/);
+  assert.match(instructions, /how many reminders you actually read, summarize the ones relevant to the current ask, and say how they inform your next concrete action/);
+  assert.match(instructions, /Label a partial read\. Say when the list is empty or none apply\. If reading fails or the tool is unavailable, say so/);
+  assert.match(instructions, /When the owner assigns you as orchestrator, say that you are the orchestrator in the same acknowledgment/);
+  assert.match(instructions, /Check the current ACP grant and briefly name the selected council or state that the council is absent or cannot be verified/);
+  assert.match(instructions, /State who owns the next action and why\. When Main takes direct ownership, give the specific reason that applies to this request/);
+});
+
+test("the packaged reminder preset matches the host's startup defaults", () => {
+  const skill = readFileSync(new URL(base + "SKILL.md", root), "utf8");
+  const preset = skill.split("### Load default Desktop reminders\n")[1].split("\n### ")[0];
+  const reminders = Array.from(preset.matchAll(/^  \d+\. (.+(?:\n {5,}\S.*)*)/gm),
+    ([, entry]) => entry.replace(/\n +/g, " "));
+  const hostDefaults = JSON.parse(readFileSync(new URL("linux-features/live-task-list/default-reminders.json", root)));
+  assert.deepEqual(reminders, hostDefaults);
+  assert.match(preset, /a `create` operation per missing/);
+});
+
+test("ACP delegation prefers healthy grants and permits native fallback when unavailable", () => {
+  const skill = read(base + "SKILL.md");
+  assert.match(skill, /selected Workhorse model and effort may run multiple ACP sessions/);
+  assert.match(skill, /same\s+granted tuple to more than one session/);
+  const routing = skill.slice(skill.indexOf("### ACP routing before delegation"), skill.indexOf("### Load default Desktop reminders"));
+  assert.match(routing, /read `acp_get_turn_grant` and\s+`acp_get_grant_changes`/);
+  assert.match(routing, /With a healthy current-turn ACP grant, \*\*delegate only through the selected\s+ACP agents\*\*/);
+  assert.match(routing, /nonempty `agents` list\s+with `roleIntent\.mode: unassigned` is a direct ACP selection in either a\s+project or a projectless chat/);
+  assert.match(skill, /`mainMayExecute: true`\s+does not make a grant with selected agent tuples empty/);
+  assert.match(routing, /Do not use `spawn_agent`/);
+  assert.match(routing, /eligible selected role fits the assignment, that role owns it in\s+either approval mode/);
+  assert.ok(routing.indexOf("`acp_list_child_tasks`") > 0);
+  assert.ok(routing.indexOf("`acp_list_child_tasks`") < routing.indexOf("If it is `true`"));
+  assert.match(routing, /Check `orchestrationPolicy\.autoApprovePlans` in the\s+current turn's grant before posting a plan or asking for a decision/);
+  assert.match(routing, /If it is `true`, dispatch within the grant without posting an approval\s+plan or requesting a decision/);
+  assert.match(routing, /If it is `false`, scope the assignment, post the standalone\s+`ACP round plan`, and request the owner's decision/);
+  assert.match(routing, /Only an explicit Decline\s+or owner direction to Main transfers the assignment to Main/);
+  assert.match(routing, /When ACP is confirmed off or no usable ACP grant is available, Main may\s+choose native subagents/);
+  assert.match(routing, /If the grant state is unknown, resolve it before delegating/);
+  assert.match(routing, /Pending or\s+refused ACP approval does not authorize substituting native subagents/);
+  assert.match(read(base + "briefs/orchestrator.md"), /delegate through the selected ACP council only/);
+  assert.match(read(".codex/skills/work-orchestration/SKILL.md"), /current-turn routing check before applying this skill's subagent guidance/);
+  assert.match(read("AGENTS.md"), /complete its current-turn\s+routing check before choosing a delegation surface/);
+  assert.doesNotMatch(skill, /it may use a small subagent team/);
+  const reuse = read(base + "references/round-execution.md");
+  assert.match(reuse, /A possible\s+write-scope mismatch alone does not justify a fresh session/);
+  assert.match(reuse, /use a bounded follow-up within its current\s+access to identify the path/);
+  assert.match(reuse, /Workhorse, omit `write_scope` to use the host's whole-checkout default within\s+the owner's grant/);
+  assert.match(reuse, /Set a narrower path\s+restriction only when the owner specifies it or the route requires it/);
+  assert.match(skill, /Automatic\s+round-plan approval does not select a session for this decision/);
+  assert.match(skill, /On every new user prompt, identify what the owner is asking for and read\s+`desktop_task_list_read` when available before routing it/);
+  assert.match(reuse, /Read its exact `acpChildId` with `acp_read_child_task` in the same chat, using `session_preflight: true`/);
+  assert.match(reuse, /view: "summary"` and exact `roles` \(for example `\["workhorse"\]`\)/);
+  assert.match(reuse, /explicit choice using `request_user_decision` in `blocking_input`/);
+  assert.match(reuse, /Recheck the same row, grant and host decision after the choice/);
+});
+
+test("ACP approval instructions provide the literal plan and assigned-seat preflight", () => {
+  const skill = read(base + "SKILL.md");
+  const workflow = readFileSync(new URL(base + "references/role-assigned-workflow.md", root), "utf8");
+  assert.match(skill, /role-assigned-workflow\.md#approval-plan-format/);
+  const template = workflow.match(/```text\n(ACP round plan:\n[\s\S]*?)\n```/)?.[1];
+  assert.deepEqual(template?.split("\n").filter(Boolean).map(line => line.replace(/ <[^>]+>$/, "")), [
+    "ACP round plan:",
+    "- Objective:",
+    "- Council this turn:",
+    "- Who gets what, and why:",
+    "- Access:",
+    "- Bounds:",
+  ]);
+  assert.match(workflow, /Before presenting the plan, read the live turn grant/);
+  assert.match(workflow, /councilWorkflow\.seats/);
+  assert.match(workflow, /plan-not-observed/);
+  assert.match(workflow, /council_member_not_selected/);
+});
+const read = name => readFileSync(new URL(name, root), "utf8").replace(/\s+/g, " ");
+
+test("rolling concurrency refills independent slots without crossing safety barriers", () => {
+  for (const mirror of [".codex", ".agents", ".claude"]) {
+    const skill = read(`${mirror}/skills/work-orchestration/SKILL.md`);
+    assert.match(skill, /\[delegation\]\(references\/scope-delegation-slicing\.md/);
+    const coordination = read(`${mirror}/skills/work-orchestration/references/scope-delegation-slicing.md`);
+    assert.match(coordination, /refill a freed prompt slot as soon as its exact prompt reaches a terminal state/);
+    assert.match(coordination, /Count active prompts and unconfirmed dispatches against the owner's cap/);
+    assert.match(coordination, /a completed prompt in an idle session does not occupy an active-prompt slot/);
+    assert.match(coordination, /Include earlier-role sessions when their prompt or dispatch may still be active/);
+    assert.match(coordination, /Required dependency or review barriers and unresolved writer effects hold the affected work/);
+    assert.match(coordination, /Never cancel or replay a session merely to create capacity/);
+  }
+  const council = read(".codex-council/orchestrator.md");
+  assert.match(council, /refill each freed prompt slot after its exact terminal signal instead of waiting for a whole batch/);
+  const bundledCouncil = read(base + "briefs/orchestrator.md");
+  assert.match(bundledCouncil, /refill each freed prompt slot after its exact terminal signal instead of waiting for a whole batch/);
+  const parallel = read(base + "references/parallel-dispatch.md");
+  assert.match(parallel, /refill a freed prompt slot after the exact prompt reaches a terminal state/);
+  assert.match(parallel, /Count active prompts and unconfirmed dispatches against the cap/);
+  assert.match(parallel, /Include earlier-role sessions when their prompt or dispatch may still be active/);
+  assert.match(parallel, /Tool errors can be non-JSON text: check the content shape and catch parsing failures/);
+  assert.match(parallel, /Never print those objects whole, even after successful decoding/);
+  assert.match(parallel, /Do not cancel or replay a session to manufacture capacity/);
+  const bundledParallel = read(base + "briefs/references/parallel-dispatch.md");
+  assert.match(bundledParallel, /refill a freed prompt slot after the exact prompt reaches a terminal state/);
+  assert.match(bundledParallel, /Count active prompts and unconfirmed dispatches against the cap/);
+  assert.match(bundledParallel, /Include earlier-role sessions when their prompt or dispatch may still be active/);
+  assert.match(bundledParallel, /Tool errors can be non-JSON text: check the content shape and catch parsing failures/);
+  assert.match(bundledParallel, /Never print those objects whole, even after successful decoding/);
+  assert.match(bundledParallel, /Writable new-child sends use `completion: "settled"`/);
+  assert.match(bundledParallel, /existing-child follow-up, use `completion: "accepted"`/);
+  assert.match(bundledParallel, /`completion: "dispatch"` is restricted to read-only sends/);
+});
+
+test("interrupted rounds reconcile receipts before interpreting filtered lists", () => {
+  assert.match(read(base + "SKILL.md"), /references\/round-execution\.md#dispatch-observe-and-join/);
+  const text = read(base + "references/round-execution.md");
+  assert.match(text, /Reconcile from saved send receipts and the suspended-resumable ledger first/);
+  assert.match(text, /missing from the list is unknown, not never dispatched/);
+  assert.match(text, /Never resend that lane until delivery and any writer are reconciled/);
+});
+test("ACP starts use independent cells and reconcile a missing launch before resubmission", () => {
+  const skill = read(base + "SKILL.md");
+  const dispatch = read(base + "references/parallel-dispatch.md");
+  assert.match(skill, /standalone early-yield `functions.exec` cell with exactly one `acp_send_child_task` call/);
+  assert.match(skill, /Do not batch launches with `Promise.all` or `Promise.allSettled`/);
+  assert.match(dispatch, /use `acp_get_session_startup_status` to look for that launch/);
+  assert.match(dispatch, /look up the original `intent_id` with `acp_read_child_task`/);
+  assert.match(dispatch, /same intent and identical send inputs only after the original send is proven not dispatched/);
+});
+test("ACP wait guidance distinguishes dispatch receipts from prompt completion", () => {
+  const skill = read(base + "SKILL.md");
+  const dispatch = read(base + "references/parallel-dispatch.md");
+  assert.match(skill, /switch from the send cell to `acp_observe_child_task`/);
+  assert.match(dispatch, /Send returned a running or accepted receipt[^\n]+until_ready: true/);
+  assert.match(dispatch, /Prompt completion is reported while the reusable session says `running`[^\n]+acp_read_child_task/);
+  assert.match(dispatch, /Group observation returned `STORE_BUSY`[^\n]+individual completion observations/);
+});
+test("ACP workflow holds uncertain sends and full boards without widening authority", () => {
+  const skill = read(base + "SKILL.md");
+  const dispatch = read(base + "references/parallel-dispatch.md");
+  const taskTools = read("linux-features/live-task-list/native-tools.js");
+  assert.match(dispatch, /prompt-changed[^\n]+cursor-reset[^\n]+original prompt first/);
+  assert.match(dispatch, /completeResult\.identity\.promptId[^\n]+completeResult\.complete/);
+  assert.match(dispatch, /An ACP observation cell yielded[^\n]+Wait on that observation cell/);
+  assert.match(dispatch, /not-dispatched[^\n]+identified attempt/);
+  assert.match(dispatch, /missing startup or intent rows, and a local transport write leave delivery unresolved/);
+  assert.match(dispatch, /Sending or uncertain entries are held/);
+  assert.match(skill, /On `item_limit`, reread and update the matching assignment/);
+  assert.match(skill, /keep the new assignment in the visible checklist/);
+  assert.match(taskTools, /On item_limit, re-read and update the existing row/);
+  assert.match(taskTools, /Preserve an initialized empty list/);
+  assert.match(skill, /Main-authored reminders provide context, including pinned ones/);
+  assert.match(taskTools, /A pin does not grant authority to Main-authored context/);
+});
+test("delayed replies retain dependency barriers and distinguish assignment expiry", () => {
+  const text = read(base + "references/orchestrator-contract.md");
+  assert.match(read(base + "references/round-execution.md"), /read every result before dependent work/);
+  assert.match(text, /An observation timeout is not an assignment deadline or a failed child/);
+  assert.match(text, /Do not resend or take over while a writer may still be active/);
+  assert.match(text, /Cancellation requires the live tool's authority/);
+});
+test("capability snapshots invalidate on grant changes without inferring owner intent", () => {
+  const text = read(base + "references/orchestrator-contract.md");
+  assert.match(text, /Changed grants, schemas, admissions or config invalidate/);
+  assert.match(text, /refused grant proves only the refusal/);
+  assert.match(text, /record a recovery entry with attempts: 0 and outcome: not-applicable/);
+  assert.match(text, /model-not-bindable/);
+});
+test("review outage rules agree across generic and ACP routing", () => {
+  for (const mirror of [".codex", ".agents", ".claude"]) {
+    const text = read(mirror + "/skills/cross-harness-workflow/SKILL.md");
+    assert.doesNotMatch(text, /no self-review fallback/);
+    assert.match(text, /explicitly selected CLI transport/);
+    assert.doesNotMatch(text, /attempt ceiling, expected output/);
+  }
+  const routing = read(base + "references/council-routing.md");
+  assert.match(routing, /select only necessary non-identifying fields/);
+  assert.match(routing, /Do not print raw nested session/);
+  assert.match(read(base + "references/role-routing.md"), /independent-approval effects remain held/);
+});
+test("source delivery and manifest deltas preserve bounds and required fields", () => {
+  assert.match(read(base + "references/orchestrator-contract.md"), /do not invent a\s+round cap/);
+  assert.match(read(base + "references/orchestrator-contract.md"), /actual context-size constraints/);
+  assert.match(read(base + "references/council-loop.md"), /unchanged fields are explicitly inherited/);
+});
+
+test("writer scope uses whole paths and checkout stays pinned through dispatch", () => {
+  for (const file of [".codex-council/orchestrator.md", base + "briefs/orchestrator.md"]) {
+    const text = read(file);
+    assert.match(text, /not a filename stem or glob/);
+    assert.match(text, /yielded `settled` call is not confirmation/);
+  }
+});
+
+test("retained-checkout recovery matches the conditional native writer contract", () => {
+  const capabilities = read("linux-features/acp-task-ui/host-release-contracts.mjs");
+  const service = read("linux-features/acp-task-ui/host-child-task-service.mjs");
+  const reuse = read("linux-features/acp-task-ui/host-checkout-reuse.mjs");
+  const nativeTools = read("linux-features/acp-task-ui/host-agent-tools.js");
+  assert.match(capabilities, /targetTransfer: false/);
+  assert.match(service, /targetTransfer: currentReleaseRoute.targetTransfer/);
+  assert.match(service, /cross-agent isolated-worktree reopen requires explicit modelId and effortId/);
+  assert.match(service, /worktreeReused: true/);
+  assert.match(service, /!\["read-only", "isolated-worktree"\]\.includes\(source.targetMode\)/);
+  assert.match(reuse, /priorLock.state === "reconciliation-required"/);
+  assert.match(nativeTools, /A retained writer requires write_scope, confirmed cleanup and effects at preparation/);
+  assert.match(nativeTools, /Writers supply dispatch intent_id; the host verifies terminal cleanup and stable in-scope effects/);
+  for (const file of ["references/workhorse-recovery.md", "briefs/references/workhorse-recovery.md"]) {
+    const guide = read(base + file);
+    assert.match(guide, /Same harness and model are allowed, not required/, file);
+    assert.match(guide, /source marked `reconciliation-required` remains fenced until the host\s+records a release/, file);
+    assert.match(guide, /shared source default remains `dispatchCapabilities.targetTransfer: false`/, file);
+    assert.match(guide, /applicable host writer-release route must currently advertise `true`/, file);
+    assert.match(guide, /Source implementation does not establish package, installed or live-route acceptance/, file);
+  }
+});
+
+test("role compatibility covers all 36 combinations and keeps three session families", () => {
+  const policy = readFileSync(new URL(base + "references/role-session-compatibility.md", root), "utf8");
+  const roles = ["I", "P", "A", "W", "C", "R"];
+  const rows = policy.split("\n").filter(line => /^\| [IPAWCR] \|/.test(line));
+  assert.equal(rows.length, 6);
+  const matrix = rows.map(line => line.split("|").slice(1, -1).map(cell => cell.trim()));
+  assert.deepEqual(matrix.map(row => row[0]), roles);
+  for (let i = 0; i < 6; i++) {
+    assert.equal(matrix[i].length, 7);
+    for (let j = 0; j < 6; j++) {
+      const expected = i === j ? "Preferred" : i < 4 && j < 4 ? "Conditional" : "Banned";
+      assert.equal(matrix[i][j + 1], expected, `${roles[i]}/${roles[j]}`);
+      assert.equal(matrix[i][j + 1], matrix[j][i + 1]);
+    }
+  }
+  const normalized = policy.replace(/\s+/g, " ");
+  for (const required of [
+    "every pair must pass", "actual contributions", "new admitted isolated writer",
+    "Fresh same-model judges are permissible", "not reliable future model behavior",
+    "same independent judge", "Static tests prove table coverage",
+    "C/R remain separate even when both are read-only", "retire the affected lineage from further council-role dispatch",
+  ]) assert.ok(normalized.includes(required), required);
+});
+
+test("project and portable recovery guidance preserves the same session and the fifth retry delay", () => {
+  for (const file of [".codex-council/orchestrator.md", base + "briefs/orchestrator.md"]) {
+    const text = read(file);
+    assert.match(text, /automatic-resume state first/);
+    assert.match(text, /30–45 seconds between ordinary attempts and five minutes before the fifth/);
+    assert.match(text, /continue on that same session/);
+    assert.match(text, /Never automatically revive an owner-cancelled session or replay a message whose delivery is uncertain/);
+  }
+});
+
+test("ACP entry points route to their compatibility table", () => {
+  for (const file of ["SKILL.md", "references/role-routing.md", "references/session-continuity.md", "references/orchestrator-contract.md"]) {
+    assert.match(read(base + file), /role-session-compatibility\.md/);
+  }
+  assert.match(read(base + "references/session-continuity.md"),
+    /Before every next-role session selection/);
+  assert.match(read(base + "references/role-session-compatibility.md"),
+    /before every next-role session selection/);
+});
+
+test("explicit owner tuples are preserved without using stale roster defaults", () => {
+  const entry = read(".codex/skills/cross-harness-workflow/SKILL.md");
+  const planning = read(".codex/skills/cross-harness-workflow/references/council-planning.md");
+  assert.match(entry, /Explicit model, session, role, or transport selections bind those fields too/);
+  assert.match(planning, /use the members and exact model\/effort choices the owner names/);
+  assert.match(planning, /Do not replace an explicitly requested tuple/);
+  assert.match(planning, /old repository model list as proof of availability/);
+});

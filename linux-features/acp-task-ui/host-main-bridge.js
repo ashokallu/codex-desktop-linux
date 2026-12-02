@@ -1,0 +1,806 @@
+"use strict";
+// This module also supplies the installed runtime's load witness. Only the
+// source patching path may load the build-only telemetry module.
+function recordStrategy(group, strategy) {
+  return require("../../scripts/patches/strategy-telemetry.js").recordStrategy(group, strategy);
+}
+
+// Main-bundle half of the ACP child-task host bridge.
+//
+// Two fail-closed splices against semantic anchors (no minified names, no
+// hashes, no offsets):
+//
+//   1. A loader is appended to the end of the main bundle after a newline, so
+//      the upstream source-map comment cannot swallow it. It lazily imports
+//      the staged `host-runtime.mjs` from
+//      `<appDir>/.codex-linux/features/acp-task-ui/` and memoizes the router.
+//   2. ACP requests are connected to the host's webview fetch route. Older
+//      bundles use a handler map; current bundles dispatch fetch messages
+//      through the view-message handler.
+//
+// Every handler answers with an error when the loader is absent, so a partial
+// or drifted patch can never look like a working bridge.
+
+const HOST_MARKER = "codexLinuxAcpHostBridgeV1";
+const ROUTE_GLOBAL = "__codexLinuxAcpHostRouteV1";
+const ROUTE_PREFIX = "linux-acp-child-task";
+const FEATURE_DIR_ENV = "CODEX_LINUX_ACP_TASK_UI_FEATURE_DIR";
+const STAGED_FEATURE_RELATIVE_DIR = ".codex-linux/features/acp-task-ui";
+const RUNTIME_MODULE = "host-runtime.mjs";
+const COUNCIL_DEFAULTS_MODULE = "host-council-defaults.mjs";
+const CONNECTION_SHAPE_MODULE = "connection-shape.js";
+
+// Anchor: the host request handler map already exposed to the renderer. It is
+// the same entry point `agent-workspace` uses, so drift here is shared and
+// loud rather than silent.
+const HANDLER_MAP_ANCHOR = '"set-remote-wsl-connections-enabled":async({enabled:';
+const FETCH_ROUTE_MARKER = "/*codex-linux-acp-fetch-route*/";
+const FETCH_HELPER_MARKER = "async function codexLinuxAcpFetch(";
+
+// Bridge action -> host request route.
+const ROUTES = Object.freeze({
+  acpStartupStatus: `${ROUTE_PREFIX}-startup-status`,
+  setAcpStartupEnabled: `${ROUTE_PREFIX}-startup-set-enabled`,
+  recordCouncilStartupReady: `${ROUTE_PREFIX}-startup-council-ready`,
+  eligibleAgents: `${ROUTE_PREFIX}-agents`,
+  checkProjectlessAgentWithRefresh: `${ROUTE_PREFIX}-check-projectless-agent`,
+  loadCouncilDefaults: `${ROUTE_PREFIX}-load-project-council`,
+  projectCouncilPresence: `${ROUTE_PREFIX}-project-council-presence`,
+  refreshAgentModels: `${ROUTE_PREFIX}-refresh-models`,
+  refreshAgentAuth: `${ROUTE_PREFIX}-recheck-login`,
+  setAgentAuthAutomatic: `${ROUTE_PREFIX}-auth-automatic`,
+  readAgentAuthStatus: `${ROUTE_PREFIX}-auth-status`,
+  trustedHostRoutes: `${ROUTE_PREFIX}-trusted-host-routes`,
+  commitOwnerDirectSend: `${ROUTE_PREFIX}-owner-direct-send`,
+  send: `${ROUTE_PREFIX}-send`,
+  startGrantedChild: `${ROUTE_PREFIX}-granted-start`,
+  sendGrantedFollowUp: `${ROUTE_PREFIX}-granted-follow-up`,
+  findNativeSessions: `${ROUTE_PREFIX}-native-sessions-find`,
+  branchNativeSession: `${ROUTE_PREFIX}-native-sessions-branch`,
+  inspectLinkedReplacement: `${ROUTE_PREFIX}-linked-replacement-inspect`,
+  startLinkedReplacement: `${ROUTE_PREFIX}-linked-replacement`,
+  closeFailedTurn: `${ROUTE_PREFIX}-close-failed-turn`,
+  list: `${ROUTE_PREFIX}-list`,
+  turnHistory: `${ROUTE_PREFIX}-turn-history`,
+  read: `${ROUTE_PREFIX}-read`,
+  previewReply: `${ROUTE_PREFIX}-preview-reply`,
+  sessionSlashCommands: `${ROUTE_PREFIX}-slash-commands`,
+  cancel: `${ROUTE_PREFIX}-cancel`,
+  interruptTurn: `${ROUTE_PREFIX}-interrupt-turn`,
+  readQueuedFollowUpText: `${ROUTE_PREFIX}-queued-follow-up-read`,
+  editQueuedFollowUp: `${ROUTE_PREFIX}-queued-follow-up-edit`,
+  deleteQueuedFollowUp: `${ROUTE_PREFIX}-queued-follow-up-delete`,
+  validateFolder: `${ROUTE_PREFIX}-folder-validate`,
+  prepareGrant: `${ROUTE_PREFIX}-grant-prepare`,
+  abortGrant: `${ROUTE_PREFIX}-grant-abort`,
+  grantCommit: `${ROUTE_PREFIX}-grant-commit`,
+  revokeGrant: `${ROUTE_PREFIX}-grant-revoke`,
+  readPlanAutoApproval: `${ROUTE_PREFIX}-plan-auto-approval-read`,
+  readModelWaitPreferences: `${ROUTE_PREFIX}-model-wait-preferences-read`,
+  setModelWaitPreference: `${ROUTE_PREFIX}-model-wait-preference-set`,
+  readAutoCompactPreferences: `${ROUTE_PREFIX}-auto-compact-preferences-read`,
+  setAutoCompactPreference: `${ROUTE_PREFIX}-auto-compact-preference-set`,
+  readAcpCouncilLayout: `${ROUTE_PREFIX}-council-layout-read`,
+  writeAcpCouncilLayout: `${ROUTE_PREFIX}-council-layout-write`,
+  readContextOccupancy: `${ROUTE_PREFIX}-context-occupancy-read`,
+  setPlanAutoApproval: `${ROUTE_PREFIX}-plan-auto-approval-set`,
+  disablePlanAutoApproval: `${ROUTE_PREFIX}-plan-auto-approval-disable`,
+  readAutopilotMode: `${ROUTE_PREFIX}-autopilot-read`,
+  setAutopilotMode: `${ROUTE_PREFIX}-autopilot-set`,
+  readTaskAttentionAlerts: `${ROUTE_PREFIX}-task-attention-alerts-read`,
+  setTaskAttentionAlerts: `${ROUTE_PREFIX}-task-attention-alerts-set`,
+  readTaskCouncil: `${ROUTE_PREFIX}-task-council-read`,
+  revokeTaskCouncil: `${ROUTE_PREFIX}-task-council-revoke`,
+  inspectWorkflowReadiness: `${ROUTE_PREFIX}-readiness-inspect`,
+  codexHostDiagnosticsGrant: `${ROUTE_PREFIX}-codex-host-diagnostics-grant`,
+  codexHostDiagnostics: `${ROUTE_PREFIX}-codex-host-diagnostics`,
+  codexHostDiagnosticsRevoke: `${ROUTE_PREFIX}-codex-host-diagnostics-revoke`,
+  codexGrant: `${ROUTE_PREFIX}-codex-grant`,
+  codexGrantChanges: `${ROUTE_PREFIX}-codex-grant-changes`,
+  codexRefreshAgentModels: `${ROUTE_PREFIX}-codex-refresh-models`,
+  codexStartupStatus: `${ROUTE_PREFIX}-codex-startup-status`,
+  codexCheckFailedTurns: `${ROUTE_PREFIX}-codex-check-failed-turns`,
+  codexList: `${ROUTE_PREFIX}-codex-list`,
+  codexRead: `${ROUTE_PREFIX}-codex-read`,
+  codexContextOccupancy: `${ROUTE_PREFIX}-codex-context-occupancy`,
+  codexPeek: `${ROUTE_PREFIX}-codex-peek`,
+  codexSend: `${ROUTE_PREFIX}-codex-send`,
+  codexPrepareTransfer: `${ROUTE_PREFIX}-codex-transfer-prepare`,
+  codexDispatchTransfer: `${ROUTE_PREFIX}-codex-transfer-dispatch`,
+  codexReadTransfer: `${ROUTE_PREFIX}-codex-transfer-read`,
+  codexSettleTransfer: `${ROUTE_PREFIX}-codex-transfer-settle`,
+  codexCancel: `${ROUTE_PREFIX}-codex-cancel`,
+  codexManageQueued: `${ROUTE_PREFIX}-codex-queued-manage`,
+  codexAutopilot: `${ROUTE_PREFIX}-codex-autopilot`,
+});
+
+function countOccurrences(source, needle) {
+  if (needle.length === 0) return 0;
+  let count = 0;
+  let index = 0;
+  while ((index = source.indexOf(needle, index)) !== -1) {
+    count += 1;
+    index += needle.length;
+  }
+  return count;
+}
+
+function warn(message) {
+  console.warn(`WARN: ${message} - skipping ACP child-task host bridge patch`);
+}
+
+// Serialized into the trusted main bootstrap before any feature import. This
+// witnesses supplied module bytes; residual main-process assumptions are named.
+function createLoadWitness(moduleApi, featureDirectory) {
+  const fs = require("node:fs"), path = require("node:path"), url = require("node:url"), crypto = require("node:crypto");
+  const nativeText = Function.prototype.toString, createHash = crypto.createHash;
+  const generation = crypto.randomUUID(), receipts = new Map(), canaries = new Map();
+  const trustAssumptions = Object.freeze(["trusted-main-assumed:pre-captured-registration",
+    "trusted-main-assumed:compile-monkeypatch", "trusted-main-assumed:intrinsics"]);
+  let root = null, poisoned = null, observer = null, observerAlive = false, epoch = 0, certificate = null;
+  let probePending = null, probes = 0;
+  let handlePrototype = null, deregister = null, deregisterDescriptor = null, mediatedDeregister = null;
+  const preloaded = new Set();
+  const digest = value => createHash("sha256").update(value).digest("hex");
+  const original = moduleApi.registerHooks, descriptor = Object.getOwnPropertyDescriptor(moduleApi, "registerHooks");
+  try { root = fs.realpathSync(featureDirectory); if (root !== featureDirectory) poisoned = "feature_path_redirected"; }
+  catch { poisoned = "feature_path_unavailable"; }
+  if (root) for (const file of Object.keys(require.cache)) if (file.startsWith(root + path.sep)) preloaded.add(file);
+  function bytes(value) {
+    if (typeof value === "string") return Buffer.from(value);
+    if (value instanceof ArrayBuffer) return Buffer.from(value.slice(0));
+    if (ArrayBuffer.isView(value)) return Buffer.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+    throw Error("source_not_supplied");
+  }
+  function load(resource, context, nextLoad) {
+    const result = nextLoad(resource, context);
+    let file = null, canary = canaries.get(resource);
+    try {
+      if (!canary && resource.startsWith("file:")) {
+        const parsed = new URL(resource), candidate = url.fileURLToPath(parsed);
+        if (root && (candidate === root || candidate.startsWith(root + path.sep))) {
+          file = candidate;
+          if (parsed.search || parsed.hash || fs.realpathSync(candidate) !== candidate) throw Error("protected_module_redirected");
+        }
+      }
+      if (!file && !canary) return result;
+      if (file && preloaded.has(file)) throw Error("protected_module_cached_before_bootstrap");
+      // Synchronous require() can leave .js format unspecified. The reference
+      // ingress is explicitly a CommonJS module in this execution partition;
+      // supply that format to Node rather than asserting an inferred format.
+      const format = result.format ?? (file === path.join(root, "host-native-origin.js") ? "commonjs" : null);
+      if (!["module", "commonjs", "json"].includes(format)) throw Error("unsupported_source_format");
+      const supplied = bytes(result.source), receipt = Object.freeze({ path: file, sha256: digest(supplied),
+        format, generation, epoch });
+      if (canary) canary.receipt = receipt;
+      else if (receipts.has(file)) {
+        const prior = receipts.get(file);
+        // ESM can load a view of a previously witnessed CJS cache entry. Keep
+        // the first receipt only when the supplied bytes and format agree.
+        if (format !== "commonjs" || prior.format !== format || prior.sha256 !== receipt.sha256)
+          throw Error("ambiguous_module_receipt");
+      }
+      else receipts.set(file, receipt);
+      // The observer is outermost. Own binary storage so inner hooks cannot
+      // mutate the evaluated buffer after their load callback returns.
+      return typeof result.source === "string" && result.format === format ? result :
+        { ...result, format, source: typeof result.source === "string" ? result.source : supplied };
+    } catch (error) { poisoned = error.message; return result; }
+  }
+  function installObserver() {
+    observer = original.call(moduleApi, { load }); observerAlive = true;
+    // Node returns non-extensible handles. Preserve their identity and mediate
+    // the configurable prototype method, including foreign deregistration.
+    const prototype = Object.getPrototypeOf(observer);
+    if (handlePrototype && prototype !== handlePrototype) { poisoned = "hook_handle_type_changed"; return; }
+    if (!handlePrototype) {
+      handlePrototype = prototype; deregisterDescriptor = Object.getOwnPropertyDescriptor(prototype, "deregister");
+      deregister = deregisterDescriptor?.value;
+      mediatedDeregister = function (...args) {
+        const result = deregister.apply(this, args); epoch++; certificate = null;
+        if (this === observer) { observerAlive = false; poisoned = "observer_deregistered"; }
+        return result;
+      };
+      try { Object.defineProperty(prototype, "deregister", { ...deregisterDescriptor, value: mediatedDeregister }); }
+      catch { poisoned = "hook_handle_unobservable"; }
+    }
+  }
+  function coordinator(hooks) {
+    if (observerAlive) { deregister.call(observer); observerAlive = false; }
+    let handle;
+    try {
+      handle = original.call(moduleApi, hooks);
+      epoch++; certificate = null;
+      return handle;
+    } finally { installObserver(); }
+  }
+  function check() {
+    if (poisoned) throw Error(poisoned);
+    const current = Object.getOwnPropertyDescriptor(moduleApi, "registerHooks");
+    if (moduleApi.registerHooks !== coordinator || current?.value !== coordinator ||
+        current.writable !== descriptor.writable || current.configurable !== descriptor.configurable || current.enumerable !== descriptor.enumerable)
+      throw Error("hook_coordinator_replaced");
+    if (!observerAlive || !observer) throw Error("observer_deregistered");
+    const handleDescriptor = Object.getOwnPropertyDescriptor(handlePrototype, "deregister");
+    if (handleDescriptor?.value !== mediatedDeregister || handleDescriptor.writable !== deregisterDescriptor.writable ||
+        handleDescriptor.configurable !== deregisterDescriptor.configurable || handleDescriptor.enumerable !== deregisterDescriptor.enumerable)
+      throw Error("hook_deregister_replaced");
+    // Upstream telemetry replaces the ambient toString after this bootstrap.
+    // Reflection uses our private original capture, so it cannot mask ingress
+    // replacements; requiring the unused ambient slot to match breaks loading.
+    if (crypto.createHash !== createHash)
+      throw Error("bootstrap_intrinsic_changed");
+  }
+  try {
+    if (typeof original !== "function" || !descriptor) throw Error("register_hooks_absent");
+    Object.defineProperty(moduleApi, "registerHooks", { ...descriptor, value: coordinator });
+    moduleApi.syncBuiltinESMExports?.(); installObserver();
+  } catch (error) { poisoned = error.message; }
+  async function probe() {
+    check();
+    if (certificate?.epoch === epoch) return certificate;
+    if (probePending) return probePending;
+    probePending = (async () => {
+      check(); if (++probes > 128) throw Error("loading_canary_limit");
+      const marker = "muse-loading-canary-" + generation + "-" + probes;
+      const resource = "data:text/javascript," + encodeURIComponent("export default " + JSON.stringify("original-" + marker));
+      const transformed = "export default " + JSON.stringify(marker), expected = digest(Buffer.from(transformed));
+      const canary = {}; canaries.set(resource, canary);
+      let handle;
+      try {
+        handle = coordinator({ load(candidate, context, nextLoad) {
+          return candidate === resource ? { format: "module", source: transformed, shortCircuit: true } : nextLoad(candidate, context);
+        } });
+        const probeEpoch = epoch;
+        const evaluated = await import(resource);
+        check();
+        if (epoch !== probeEpoch || evaluated.default !== marker || canary.receipt?.sha256 !== expected) throw Error("observer_not_outermost");
+      } finally { try { handle?.deregister(); } finally { canaries.delete(resource); } }
+      check();
+      certificate = Object.freeze({ epoch, sha256: expected, generation, probe: probes, verified: true });
+      return certificate;
+    })();
+    try { return await probePending; } catch (error) { poisoned = error.message; throw error; }
+    finally { probePending = null; }
+  }
+  return Object.freeze({ generation, featureDir: root, trustAssumptions,
+    check, probe, functionText: fn => nativeText.call(fn),
+    of: file => receipts.get(file) ?? null,
+    snapshot: () => Object.freeze({ state: poisoned ? "unavailable" : "proven", reason: poisoned,
+      generation, epoch, certificate, receipts: [...receipts.values()], trustAssumptions }) });
+}
+
+// Appended verbatim to the main bundle. Plain ES5-compatible source: it is
+// spliced into an already-bundled file, so nothing transforms it.
+function hostLoaderSource() {
+  return `
+;globalThis.${ROUTE_GLOBAL}=(function ${HOST_MARKER}(){
+var pending=null,storedActivityPending=null;
+var quitDrain=null,allowQuit=false,quitHookInstalled=false;
+// This is process-local: every Desktop start requires a fresh opt-in.
+// The app-wide bit stays the capability ceiling; the per-chat map scopes
+// the chat panel switch. Runtime startup provides shared discovery without
+// enabling any other chat. The legacy unscoped switch keeps its own default.
+var acpStartupEnabled=false,acpStartupRevision=0,acpAutopilotGeneration=0,acpStartupPriorityKinds=[],acpStartupProjectRoot=null,acpStartupStartedAt=0,grantOperations=0,selectedTurns=new Set();
+var acpDefaultEnabled=false,acpActiveChats=new Set();
+var acpChatEnabled=new Map(),acpChatRevision=new Map(),acpChatOffCount=new Map();
+var acpChatAvailabilityFile=null,acpCouncilLayout="classic",acpCouncilLayoutSource="default",acpCouncilLayoutFile=null;
+var acpTaskAttentionAlertsFile=null;
+try{
+var nodePath=require("node:path"),nodeFs=require("node:fs");
+var childStateRoot=process.env.CODEX_LINUX_ACP_CHILD_TASK_ROOT||nodePath.join(process.env.XDG_STATE_HOME||nodePath.join(process.env.HOME||"", ".local", "state"),"codex-desktop","acp-child-tasks");
+acpChatAvailabilityFile=nodePath.join(childStateRoot,"acp-chat-availability.json");
+acpCouncilLayoutFile=nodePath.join(childStateRoot,"acp-council-layout.json");
+acpTaskAttentionAlertsFile=nodePath.join(childStateRoot,"acp-task-attention-alerts.json");
+}catch(_){}
+function loadAcpChatAvailability(){
+try{
+if(!acpChatAvailabilityFile||!require("node:fs").existsSync(acpChatAvailabilityFile))return;
+var stored=JSON.parse(require("node:fs").readFileSync(acpChatAvailabilityFile,"utf8"));
+if(!stored||typeof stored!=="object"||stored.version!==1||!stored.chats||typeof stored.chats!=="object"||Array.isArray(stored.chats))return;
+for(var id of Object.keys(stored.chats)){if(!/^[A-Za-z0-9:._-]{1,256}$/.test(id))continue;var entry=stored.chats[id];if(!entry||typeof entry.enabled!=="boolean"||!Number.isSafeInteger(entry.revision)||entry.revision<0)continue;
+if(acpChatEnabled.size>=4096)break;
+acpChatEnabled.set(id,entry.enabled);acpChatRevision.set(id,entry.revision);}
+}catch(_){}
+}
+function persistAcpChatAvailability(){
+try{if(!acpChatAvailabilityFile)return false;var fs=require("node:fs"),path=require("node:path");var chats={};acpChatEnabled.forEach(function(enabled,key){chats[key]={enabled:enabled,revision:acpChatRevision.get(key)??0};});fs.mkdirSync(path.dirname(acpChatAvailabilityFile),{recursive:true,mode:0o700});var tmp=acpChatAvailabilityFile+".tmp-"+process.pid;fs.writeFileSync(tmp,JSON.stringify({version:1,chats:chats}),{mode:0o600});fs.renameSync(tmp,acpChatAvailabilityFile);return true;}catch(_){return false;}
+}
+loadAcpChatAvailability();
+function loadAcpCouncilLayout(){
+try{
+if(!acpCouncilLayoutFile||!require("node:fs").existsSync(acpCouncilLayoutFile))return;
+var stored=JSON.parse(require("node:fs").readFileSync(acpCouncilLayoutFile,"utf8"));
+if(!stored||typeof stored!=="object"||Array.isArray(stored)||stored.version!==1)return;
+if(stored.layout==="classic"||stored.layout==="ledger"){acpCouncilLayout=stored.layout;acpCouncilLayoutSource="file";}
+}catch(_){}
+}
+function persistAcpCouncilLayout(layout){
+try{if(!acpCouncilLayoutFile)return false;var fs=require("node:fs"),path=require("node:path");fs.mkdirSync(path.dirname(acpCouncilLayoutFile),{recursive:true,mode:0o700});var tmp=acpCouncilLayoutFile+".tmp-"+process.pid;fs.writeFileSync(tmp,JSON.stringify({version:1,layout:layout}),{mode:0o600});fs.renameSync(tmp,acpCouncilLayoutFile);return true;}catch(_){return false;}
+}
+loadAcpCouncilLayout();
+function acpChatEffective(key){
+if(!acpStartupEnabled)return false;
+if(key==null)return true;
+return acpDefaultEnabled?acpChatEnabled.get(key)!==false:acpActiveChats.has(key);
+}
+function acpChatGen(key){if(key===undefined)return acpAutopilotGeneration;return acpAutopilotGeneration+(acpChatOffCount.get(key)??0);}
+function acpChatAvailabilitySnapshot(){
+var chats={};var shown=0;
+acpChatEnabled.forEach(function(enabled,key){if(shown>=4096)return;chats[key]={chatIntent:enabled,chatEnabled:acpChatEffective(key),chatRevision:acpChatRevision.get(key)??0};shown++;});
+return chats;
+}
+function acpChatAvailabilityKey(key){return typeof key==="string"&&/^[A-Za-z0-9:._-]{1,256}$/.test(key)?key:null;}
+function readTaskAttentionAlerts(){
+if(!acpTaskAttentionAlertsFile)throw Error("Task attention alerts storage is unavailable");
+try{
+var stored=JSON.parse(nodeFs.readFileSync(acpTaskAttentionAlertsFile,"utf8"));
+if(stored?.version!==1||!Array.isArray(stored.enabledTasks)||!stored.enabledTasks.every(acpChatAvailabilityKey))
+throw Error("Task attention alerts storage is invalid");
+return new Set(stored.enabledTasks);
+}catch(error){if(error.code==="ENOENT")return new Set();throw error;}
+}
+globalThis.__codexLinuxAcpTaskAttentionAlertsEnabled=function(conversationId){
+try{return acpChatAvailabilityKey(conversationId)!==null&&acpChatEffective(conversationId)&&readTaskAttentionAlerts().has(conversationId);}
+catch(_){return false;}
+};
+var electronApp=null;
+try{electronApp=require("electron").app;}catch(electronError){}
+function stagedFeatureDir(){
+var nodePath=require("node:path"),nodeFs=require("node:fs"),roots=[],relative=${JSON.stringify(
+    STAGED_FEATURE_RELATIVE_DIR.split("/"),
+  )};
+var override=process.env.${FEATURE_DIR_ENV};
+if(typeof override==="string"&&override.length>0)roots.push(override);
+if(typeof process.resourcesPath==="string"&&process.resourcesPath.length>0)roots.push(nodePath.join.apply(nodePath,[nodePath.dirname(process.resourcesPath)].concat(relative)));
+try{var electronApp=require("electron").app,appPath=electronApp&&typeof electronApp.getAppPath==="function"?electronApp.getAppPath():null;
+if(typeof appPath==="string"&&appPath.length>0)roots.push(nodePath.join.apply(nodePath,[nodePath.dirname(nodePath.dirname(appPath))].concat(relative)));}catch(electronError){}
+for(var index=0;index<roots.length;index++){try{if(nodeFs.existsSync(nodePath.join(roots[index],${JSON.stringify(
+    RUNTIME_MODULE,
+  )})))return roots[index];}catch(existsError){}}
+return null;
+}
+var selectedFeatureDir=stagedFeatureDir();
+// The Desktop registry hands out the public app-server client facade instead
+// of the raw connection. Load the shared adapter so the turn-history route can
+// project either shape onto the contract it needs. A missing adapter leaves
+// the raw entry unchanged.
+var stagedConnectionShape=null;
+try{
+var nodePath=require("node:path"),dir=stagedFeatureDir();
+if(dir!==null){
+var connectionShapeModule=require(nodePath.join(dir,${JSON.stringify(CONNECTION_SHAPE_MODULE)}));
+if(connectionShapeModule&&typeof connectionShapeModule.adaptConnection==="function")stagedConnectionShape=connectionShapeModule;
+}
+}catch(connectionShapeError){}
+globalThis.__codexLinuxAcpConnectionShapeV1=stagedConnectionShape;
+var loadWitness=(${createLoadWitness.toString()})(require("node:module"),selectedFeatureDir);
+function refuse(reason){return{available:false,reason:reason,route:function(action){if(action===${JSON.stringify(
+    "eligibleAgents",
+  )})return Promise.resolve({ok:true,json:{eligibleAgents:[],unavailable:reason}});return Promise.resolve({ok:false,error:reason});}};}
+function describe(error){return error&&typeof error.message==="string"&&error.message.length>0?error.message:String(error);}
+async function loadCouncilDefaults(params){
+var nodePath=require("node:path"),nodeUrl=require("node:url"),dir=stagedFeatureDir();
+if(dir===null)return{ok:false,error:"project council import is not staged in this runtime"};
+try{
+var module=await import(nodeUrl.pathToFileURL(nodePath.join(dir,${JSON.stringify(COUNCIL_DEFAULTS_MODULE)})).href);
+if(!module||typeof module.loadProjectCouncilDefaults!=="function")return{ok:false,error:"project council import is not usable in this runtime"};
+var council=await module.loadProjectCouncilDefaults(params??{});
+return{ok:true,json:Object.assign({loaded:true},council)};
+}catch(error){
+var reason=describe(error).replace(/\s+/g," ").slice(0,1000);
+console.warn("ACP project council was not loaded: "+reason);
+return{ok:false,error:reason};
+}}
+async function projectCouncilPresence(params){
+var nodePath=require("node:path"),nodeUrl=require("node:url"),dir=stagedFeatureDir();
+if(dir===null)return{ok:false,error:"project council status is unavailable"};
+try{
+var module=await import(nodeUrl.pathToFileURL(nodePath.join(dir,${JSON.stringify(COUNCIL_DEFAULTS_MODULE)})).href);
+if(!module||typeof module.projectCouncilPresence!=="function")return{ok:false,error:"project council status is unavailable"};
+return{ok:true,json:await module.projectCouncilPresence(params??{})};
+}catch(error){return{ok:false,error:describe(error).replace(/\s+/g," ").slice(0,1000)};}
+}
+function load(){
+if(pending!==null)return pending;
+pending=(async function(){
+var nodePath=require("node:path"),nodeUrl=require("node:url"),dir=stagedFeatureDir();
+if(dir===null)return refuse("the ACP child-task host runtime is not staged");
+var runtime=await import(nodeUrl.pathToFileURL(nodePath.join(dir,${JSON.stringify(RUNTIME_MODULE)})).href);
+if(!runtime||typeof runtime.createAcpChildTaskRouter!=="function")return refuse("the staged ACP child-task host runtime is not usable");
+return await runtime.createAcpChildTaskRouter({featureDir:dir,loadWitness:loadWitness,enableAuthRefresh:true,paceDesktopStartup:true,startupPriorityKinds:acpStartupPriorityKinds,projectRoot:acpStartupProjectRoot,startupStartedAt:acpStartupStartedAt,
+readAcpControlState:function(threadId){var key=typeof threadId==="string"?threadId:undefined;return{enabled:acpChatEffective(key),generation:acpChatGen(key)};},
+checkPlanApproval:function(params,context){return typeof globalThis.__codexLinuxAcpCheckPlanApprovalV1==="function"&&globalThis.__codexLinuxAcpCheckPlanApprovalV1(params,undefined,context)===true;},
+explainPlanApproval:function(params){return typeof globalThis.__codexLinuxAcpExplainPlanApprovalV1==="function"?globalThis.__codexLinuxAcpExplainPlanApprovalV1(params):"diagnostic-unavailable";}});
+})().catch(function(error){pending=null;return refuse("the ACP child-task host runtime failed to load: "+describe(error));});
+return pending;
+}
+function loadStoredActivity(){
+if(storedActivityPending!==null)return storedActivityPending;
+storedActivityPending=(async function(){
+var nodePath=require("node:path"),nodeUrl=require("node:url"),dir=stagedFeatureDir();
+if(dir===null)throw Error("the ACP activity store is not staged");
+var runtime=await import(nodeUrl.pathToFileURL(nodePath.join(dir,${JSON.stringify(RUNTIME_MODULE)})).href);
+if(!runtime||typeof runtime.createStoredAcpActivityReader!=="function")throw Error("the ACP activity reader is unavailable");
+return await runtime.createStoredAcpActivityReader({featureDir:dir});
+})().catch(function(error){storedActivityPending=null;throw error;});
+return storedActivityPending;
+}
+if(electronApp&&typeof electronApp.on==="function"&&typeof electronApp.quit==="function"){
+electronApp.on("before-quit",function(event){
+if(allowQuit||pending===null)return;
+event.preventDefault();
+if(quitDrain!==null)return;
+quitDrain=load().then(function(router){
+if(typeof router.shutdown!=="function")throw new Error("ACP host has no exact shutdown route");
+return Promise.resolve(router.shutdown({deadlineMs:45000})).then(function(result){if(router.supervised===true&&result?.detached===true&&result?.durable===true&&typeof result.generationId==="string")return {confirmedDetached:true};return result;});
+}).then(function(result){
+if(result?.confirmedEmpty!==true&&result?.confirmedDrainedWithHostHolds!==true&&result?.confirmedDetached!==true)throw new Error("ACP child cleanup or authorized supervisor detach was not confirmed");
+allowQuit=true;electronApp.quit();
+}).catch(function(error){
+console.error("ACP Desktop quit held for exact child cleanup: "+describe(error));
+quitDrain=null;
+});
+});
+quitHookInstalled=true;
+}
+globalThis.__codexLinuxAcpCoreDispatchV1=async function(origin,args,witnesses){
+if(!quitHookInstalled||quitDrain!==null)throw Error("ACP host is draining or unavailable");
+if(!acpChatEffective(origin.threadId)&&(origin.tool!=="acp_cancel_child_task"||pending===null))throw Error("ACP is off; enable it before using Autopilot or starting an agent");
+origin.assertCurrent();var router=await load();origin.assertCurrent();
+if(!acpChatEffective(origin.threadId)&&origin.tool==="acp_autopilot")throw Error("ACP is off; Autopilot is disabled");
+if(router.supervised===true||typeof router.dispatchNative!=="function")throw Error("ACP native origin route unavailable");
+return router.dispatchNative(origin,args,witnesses);
+};
+return async function(action,params){
+if(!quitHookInstalled)return await refuse("the ACP Desktop quit hook is unavailable").route(action);
+if(quitDrain!==null)return await refuse("the ACP host is draining for Desktop shutdown").route(action);
+if(action==="readTaskAttentionAlerts"||action==="setTaskAttentionAlerts"){
+var conversationId=acpChatAvailabilityKey(params?.conversationId);
+if(conversationId===null)return{ok:false,error:"An exact task is required"};
+try{
+var enabledTasks=readTaskAttentionAlerts();
+if(action==="setTaskAttentionAlerts"){
+if(typeof params.enabled!=="boolean")return{ok:false,error:"An explicit attention alerts preference is required"};
+if(params.enabled)enabledTasks.add(conversationId);else enabledTasks.delete(conversationId);
+nodeFs.mkdirSync(nodePath.dirname(acpTaskAttentionAlertsFile),{recursive:true,mode:0o700});
+var tmp=acpTaskAttentionAlertsFile+".tmp-"+process.pid;
+nodeFs.writeFileSync(tmp,JSON.stringify({version:1,enabledTasks:[...enabledTasks]}),{mode:0o600});
+nodeFs.renameSync(tmp,acpTaskAttentionAlertsFile);
+if(!params.enabled&&typeof codexLinuxAttentionAlertSilenceTask==="function")codexLinuxAttentionAlertSilenceTask(conversationId);
+}
+return{ok:true,json:{conversationId,enabled:enabledTasks.has(conversationId)}};
+}catch(_){return{ok:false,error:"Task attention alerts preference is unavailable"};}
+}
+if(action==="acpStartupStatus"){var statusJson={enabled:acpStartupEnabled,defaultEnabled:acpDefaultEnabled,revision:acpStartupRevision};var chatKey=params&&typeof params.conversationId==="string"?acpChatAvailabilityKey(params.conversationId):null;statusJson.chats=acpChatAvailabilitySnapshot();
+if(chatKey!==null){statusJson.chatEnabled=acpChatEffective(chatKey);statusJson.chatIntent=acpChatEnabled.has(chatKey)?acpChatEnabled.get(chatKey):null;statusJson.chatRevision=acpChatRevision.get(chatKey)??0;statusJson.conversationId=chatKey;}
+return{ok:true,json:statusJson};}
+if(action==="setAcpStartupEnabled"){
+if(typeof params?.enabled!=="boolean")return{ok:false,error:"ACP startup selection must be true or false"};
+if(params.conversationId!==undefined){
+var chatKey=params.conversationId;
+if(typeof chatKey!=="string"||!/^[A-Za-z0-9:._-]{1,256}$/.test(chatKey))return{ok:false,error:"ACP chat scope is invalid"};
+if(params.priorityKinds!==undefined&&(!Array.isArray(params.priorityKinds)||params.priorityKinds.length>64||
+params.priorityKinds.some(function(kind){return typeof kind!=="string"||!/^[a-z][a-z0-9-]{0,63}$/.test(kind);})||
+new Set(params.priorityKinds).size!==params.priorityKinds.length))return{ok:false,error:"ACP startup priority is malformed"};
+if(params.projectRoot!=null&&(typeof params.projectRoot!=="string"||params.projectRoot.length>4096||!require("node:path").isAbsolute(params.projectRoot)||/[\\0\\r\\n]/.test(params.projectRoot)))return{ok:false,error:"ACP project checkout is invalid"};
+if(!acpChatEnabled.has(chatKey)&&acpChatEnabled.size>=4096){
+var evictedChatKey=Array.from(acpChatEnabled.keys()).find(function(key){return !acpActiveChats.has(key);});
+if(evictedChatKey===undefined)return{ok:false,error:"Too many enabled ACP chats"};
+acpChatEnabled.delete(evictedChatKey);acpChatRevision.delete(evictedChatKey);
+}
+acpChatEnabled.set(chatKey,params.enabled===true);
+if(params.enabled){
+acpActiveChats.add(chatKey);
+if(!acpStartupEnabled){
+acpStartupEnabled=true;acpStartupStartedAt=Date.now();acpStartupProjectRoot=params.projectRoot||null;
+acpStartupPriorityKinds=Array.isArray(params.priorityKinds)?params.priorityKinds.slice():[];
+if(pending!==null)pending.then(function(router){router.setAuthMaintenanceActive?.(true);}).catch(function(){});
+}
+}else{
+acpActiveChats.delete(chatKey);
+if(typeof codexLinuxAttentionAlertSilenceTask==="function")codexLinuxAttentionAlertSilenceTask(chatKey);
+}
+acpStartupRevision++;
+var chatRev=(acpChatRevision.get(chatKey)??0)+1;acpChatRevision.set(chatKey,chatRev);
+var persisted=persistAcpChatAvailability();
+var chatGen=acpChatGen(chatKey);
+if(!params.enabled){var chatOffCount=(acpChatOffCount.get(chatKey)??0)+1;acpChatOffCount.set(chatKey,chatOffCount);chatGen=acpChatGen(chatKey);if(pending!==null)pending.then(function(router){router.disableAutopilotForThread?.(chatKey,chatGen);}).catch(function(){})}
+if(params.enabled&&acpChatEffective(chatKey)){if(pending!==null)pending.then(function(router){router.resumeFollowUpQueues?.(chatKey);}).catch(function(){})}
+return{ok:true,json:{enabled:acpStartupEnabled,defaultEnabled:acpDefaultEnabled,revision:acpStartupRevision,chats:acpChatAvailabilitySnapshot(),chatEnabled:acpChatEffective(chatKey),chatIntent:params.enabled===true,chatRevision:chatRev,conversationId:chatKey,persisted:persisted}};
+}
+if(params.priorityKinds!==undefined&&(!Array.isArray(params.priorityKinds)||params.priorityKinds.length>64||
+params.priorityKinds.some(function(kind){return typeof kind!=="string"||!/^[a-z][a-z0-9-]{0,63}$/.test(kind);})||
+new Set(params.priorityKinds).size!==params.priorityKinds.length))return{ok:false,error:"ACP startup priority is malformed"};
+if(params.projectRoot!=null&&(typeof params.projectRoot!=="string"||params.projectRoot.length>4096||!require("node:path").isAbsolute(params.projectRoot)||/[\\0\\r\\n]/.test(params.projectRoot)))return{ok:false,error:"ACP project checkout is invalid"};
+if(params.draftOnly===true){
+if(!params.enabled)return{ok:false,error:"Draft ACP startup requires enable"};
+if(!acpStartupEnabled){
+acpStartupEnabled=true;acpStartupRevision++;acpStartupStartedAt=Date.now();acpStartupProjectRoot=params.projectRoot||null;
+acpStartupPriorityKinds=Array.isArray(params.priorityKinds)?params.priorityKinds.slice():[];
+if(pending!==null)pending.then(function(router){router.setAuthMaintenanceActive?.(true);}).catch(function(){});
+}
+return{ok:true,json:{enabled:acpStartupEnabled,defaultEnabled:acpDefaultEnabled,revision:acpStartupRevision,chats:acpChatAvailabilitySnapshot()}};
+}
+if(params.enabled){acpStartupProjectRoot=params.projectRoot||null;acpStartupPriorityKinds=Array.isArray(params.priorityKinds)?params.priorityKinds.slice():[];if(!acpStartupEnabled)acpStartupStartedAt=Date.now();}
+if(!params.enabled){acpAutopilotGeneration++;acpActiveChats.clear();}
+acpDefaultEnabled=params.enabled;
+acpStartupEnabled=params.enabled;acpStartupRevision++;
+if(!params.enabled&&typeof codexLinuxAttentionAlertSilenceTask==="function")codexLinuxAttentionAlertSilenceTask();
+var disabledAutopilotGeneration=acpAutopilotGeneration;
+if(pending!==null)pending.then(function(router){
+if(!params.enabled)router.disableAutopilotForAcpOff?.(disabledAutopilotGeneration);
+if(params.enabled)router.resumeFollowUpQueues?.();
+router.setAuthMaintenanceActive?.(acpStartupEnabled);
+}).catch(function(){});
+return{ok:true,json:{enabled:acpStartupEnabled,defaultEnabled:acpDefaultEnabled,revision:acpStartupRevision,chats:acpChatAvailabilitySnapshot()}};
+}
+if(action==="readAcpCouncilLayout")return{ok:true,json:{layout:acpCouncilLayout,source:acpCouncilLayoutSource}};
+if(action==="writeAcpCouncilLayout"){var nextLayout=params&&params.layout;if(nextLayout!=="classic"&&nextLayout!=="ledger")return{ok:false,error:"ACP council layout must be classic or ledger"};var layoutPersisted=persistAcpCouncilLayout(nextLayout);acpCouncilLayout=nextLayout;acpCouncilLayoutSource=layoutPersisted?"file":"memory";return{ok:true,json:{layout:acpCouncilLayout,source:acpCouncilLayoutSource,persisted:layoutPersisted}};}
+if(action==="list"&&params?.storedFallback===true&&params?.grantOnly!==true){
+try{return await (await loadStoredActivity()).list(params);}
+catch(error){return{ok:false,error:"Stored ACP activity is unavailable"};}
+}
+var gateThread=params&&typeof params.conversationId==="string"&&/^[A-Za-z0-9:._-]{1,256}$/.test(params.conversationId)?params.conversationId:null;
+if(!acpChatEffective(gateThread)){
+if(action==="list"&&params?.grantOnly!==true){
+try{return await (await loadStoredActivity()).list(params);}
+catch(error){return{ok:false,error:"Stored ACP activity is unavailable"};}
+}
+if(action==="read"){
+try{
+var stored=await (await loadStoredActivity()).read(params);
+if(stored?.ok!==true||stored.json?.storedOnly!==true||params?.historyView!==undefined||
+params?.includeHistory===true||pending===null||gateThread===null||stored.json.child?.childId!==params?.childId)return stored;
+try{
+var control=await (await pending).route("read",{conversationId:gateThread,childId:params.childId,interruptControlOnly:true});
+if(control?.ok===true)return {...stored,json:{...stored.json,liveInterruptControl:control.json}};
+}catch(_){}
+return stored;
+}catch(error){return{ok:false,error:"Saved ACP session details are unavailable"};}
+}
+if(action==="codexGrant"||action==="codexGrantChanges"){
+var thread=params?.conversationId,turn=params?.sourceTurnId;
+if(typeof thread!=="string"||!/^[A-Za-z0-9:._-]{1,256}$/.test(thread)||params?.sourceThreadId!==thread||
+typeof turn!=="string"||!/^[A-Za-z0-9:._-]{1,256}$/.test(turn)||params?.sourceHostId!=="local")
+return{ok:false,error:"the ACP grant query needs an exact current task and turn"};
+var turnKey=JSON.stringify([thread,turn]);
+if(!acpStartupEnabled&&pending===null&&process.env.CODEX_LINUX_ACP_SUPERVISOR==="1"&&process.env.CODEX_LINUX_ACP_BACKGROUND_SESSIONS==="1")
+return{ok:false,code:"acp_background_state_unknown",error:"ACP is off and a background supervisor may retain an earlier turn. Enable ACP to inspect its current grant."};
+if(action==="codexGrantChanges"&&(pending===null||!selectedTurns.has(turnKey)&&grantOperations===0))
+return{ok:true,json:{acpEnabled:false,currentState:"disabled",source:"host-recorded-grants",grantsDispatchAuthority:false,
+changes:{baseline:"unavailable",agentChanges:[],otherChanges:[],notice:"The previous grant is unavailable; changes cannot be determined."}}};
+if(pending===null||!selectedTurns.has(turnKey)&&grantOperations===0)return{ok:true,json:{threadId:thread,turnId:turn,
+acpEnabled:false,agents:[],selectionGroups:[],dispatchCapabilities:{dispatchTargets:[]},
+orchestrationPolicy:{autoApprovePlans:false},councilWorkflow:{version:3,selection:"none",state:"disabled",held:false,
+mainMayExecute:true,executionMode:"main-executor",roleIntent:{mode:"unassigned",enabledRoles:[],mainRoles:[]},
+nextAction:acpStartupEnabled?"ACP is off for this chat. Continue ordinary authorized work; enable ACP in this chat before selecting agents.":"ACP is off app-wide. Continue ordinary authorized work; enable ACP app-wide before selecting agents."}}};
+}
+var existingRead=["codexGrant","codexGrantChanges","codexStartupStatus","codexCheckFailedTurns","codexList","codexRead","codexContextOccupancy","codexCancel","codexReadTransfer","read","readContextOccupancy","readQueuedFollowUpText","deleteQueuedFollowUp","list","cancel","interruptTurn","previewReply","sessionSlashCommands","abortGrant","revokeGrant","disablePlanAutoApproval","readAutopilotMode","setAutopilotMode","inspectWorkflowReadiness"];
+if(action==="setAutopilotMode"&&params?.enabled===true)return{ok:false,error:"ACP is off; Autopilot is disabled"};
+if(pending===null||existingRead.indexOf(action)===-1)return{ok:false,error:"ACP is off; enable it before selecting or starting agents"};
+}
+if(action===${JSON.stringify("loadCouncilDefaults")})return await loadCouncilDefaults(params);
+if(action===${JSON.stringify("projectCouncilPresence")})return await projectCouncilPresence(params);
+var grantOperation=action==="prepareGrant"||action==="grantCommit";
+if(grantOperation)grantOperations++;
+try{
+var router=await load();
+if(router.supervised===true&&(action==="readAutopilotMode"||action==="setAutopilotMode"&&params?.enabled===true))
+return{ok:false,error:"ACP Autopilot is unavailable with the background session supervisor"};
+var result=await router.route(action,params);
+if(action==="grantCommit"&&result?.ok===true&&result?.json?.committed===true&&
+typeof params?.threadId==="string"&&typeof params?.turnId==="string"){
+var selected=Array.isArray(params.agentConfigs)&&params.agentConfigs.length>0||
+Array.isArray(params?.councilPreferences?.mainRoles)&&params.councilPreferences.mainRoles.length>0;
+var key=JSON.stringify([params.threadId,params.turnId]);if(selected)selectedTurns.add(key);else selectedTurns.delete(key);
+}
+if(action==="codexGrant"&&!acpChatEffective(params?.conversationId)&&result?.ok===true&&result?.json)
+return{...result,json:{...result.json,acpEnabled:false,acpDisabledReason:"The existing turn grant is retained, but new ACP dispatch is disabled."}};
+if(action==="codexGrantChanges"&&!acpChatEffective(params?.conversationId)&&result?.ok===true&&result?.json)
+return{...result,json:{...result.json,acpEnabled:false}};
+return result;
+}finally{if(grantOperation)grantOperations--;}
+};
+})();
+`;
+}
+
+// One-line handler entries. Each refuses on its own when the loader is absent
+// rather than throwing into the host request dispatcher.
+function hostRouteEntriesSource() {
+  return Object.entries(ROUTES)
+    .map(([action, route]) => {
+      const refusal = `{ok:!1,error:"the ACP child-task host bridge is not installed"}`;
+      if (action === "turnHistory") {
+        return `"${route}":async(__codexAcpParams)=>({ok:!1,error:"Turn history is unavailable on this host bridge"})`;
+      }
+      return (
+        `"${route}":async(__codexAcpParams)=>` +
+        `typeof globalThis.${ROUTE_GLOBAL}==="function"` +
+        `?globalThis.${ROUTE_GLOBAL}(${JSON.stringify(action)},__codexAcpParams??{})` +
+        `:${refusal}`
+      );
+    })
+    .join(",");
+}
+
+// The app server owns turn order. Request only bounded turn metadata; never
+// fetch message bodies just to populate the ACP activity filters.
+async function readAcpTurnHistory(owner, params) {
+  const threadId = params?.conversationId;
+  const cursor = params?.cursor ?? null;
+  if (typeof threadId !== "string" || !/^[A-Za-z0-9:._-]{1,256}$/.test(threadId) ||
+      (cursor !== null && (typeof cursor !== "string" || cursor.length === 0 || cursor.length > 4096))) {
+    return { ok: false, error: "Invalid conversation or turn-history cursor" };
+  }
+  const registry = owner?.appServerConnectionRegistry;
+  const registered = registry?.getMaybeConnection?.("local");
+  const shape = globalThis.__codexLinuxAcpConnectionShapeV1;
+  const connection = shape && registered && typeof shape.adaptConnection === "function"
+    ? shape.adaptConnection(registered)
+    : registered;
+  if (!connection || connection.hostId !== "local" ||
+      typeof connection.isLocalAppServerConnection !== "function" ||
+      !connection.isLocalAppServerConnection() || typeof connection.listThreadTurns !== "function" ||
+      !connection.connection || connection.disposed) {
+    return { ok: false, error: "The local app-server turn history is unavailable" };
+  }
+  const transport = connection.connection;
+  try {
+    const page = await connection.listThreadTurns(threadId, { cursor, itemsView: "notLoaded", limit: 50 });
+    if (connection.disposed || connection.connection !== transport ||
+        registry.getMaybeConnection("local") !== registered) {
+      return { ok: false, error: "The app-server connection changed while loading turn history" };
+    }
+    if (!Array.isArray(page?.data) || page.data.length > 50 ||
+        page.data.some(turn => !turn || typeof turn.id !== "string" ||
+          !/^[A-Za-z0-9:._-]{1,256}$/.test(turn.id) ||
+          !["inProgress", "completed", "failed", "interrupted", "cancelled"].includes(turn.status)) ||
+        (page.nextCursor != null && (typeof page.nextCursor !== "string" ||
+          page.nextCursor.length === 0 || page.nextCursor.length > 4096 || page.nextCursor === cursor))) {
+      return { ok: false, error: "The app server returned invalid turn-history metadata" };
+    }
+    return { ok: true, json: { turns: page.data.map(turn => ({ turnId: turn.id, status: turn.status })),
+      nextCursor: page.nextCursor ?? null } };
+  } catch {
+    return { ok: false, error: "The local app-server turn history could not be loaded" };
+  }
+}
+
+// Since 26.1029 the host forwards webview fetches instead of exposing the
+// old handler map. Answer only our routes and leave other fetches untouched.
+function hostFetchSource() {
+  const actions = Object.fromEntries(Object.entries(ROUTES).map(([action, route]) => [route, action]));
+  return `var codexLinuxAcpReadTurnHistory=${readAcpTurnHistory.toString()};${FETCH_HELPER_MARKER}request,reply,owner){` +
+    `let actions=${JSON.stringify(actions)},url=request?.url,prefix="vscode://codex/";` +
+    `if(typeof url!=="string"||!url.startsWith(prefix))return!1;` +
+    `let route=url.slice(prefix.length);if(!Object.prototype.hasOwnProperty.call(actions,route))return!1;` +
+    `try{let body=request.body,params=typeof body==="string"&&body.length?JSON.parse(body):body??{};` +
+    `let result=actions[route]==="turnHistory"?await codexLinuxAcpReadTurnHistory(owner,params):typeof globalThis.${ROUTE_GLOBAL}==="function"?await globalThis.${ROUTE_GLOBAL}(actions[route],params):{ok:!1,error:"the ACP child-task host bridge is not installed"};` +
+    `reply({type:"fetch-response",responseType:"success",requestId:request.requestId,status:200,headers:{"content-type":"application/json"},bodyJsonString:JSON.stringify(result??null)})}` +
+    `catch(error){reply({type:"fetch-response",responseType:"error",requestId:request.requestId,status:500,error:error instanceof Error?error.message:String(error)})}return!0}`;
+}
+
+function findHostFetchClause(source) {
+  const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+  const forwards = [...source.matchAll(/await this\.fetchWrapper\.handleRequest\(([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*)\);break;case"cancel-fetch":/g)];
+  if (forwards.length !== 1) return null;
+  const [forward] = forwards, [, webContents, request] = forward;
+  const caseIndex = source.lastIndexOf('case"fetch":', forward.index);
+  if (caseIndex < 0) return null;
+  const between = source.slice(caseIndex + 'case"fetch":'.length, forward.index);
+  if (between && !between.startsWith("/*codex-linux-")) return null;
+  const owners = [...source.slice(0, caseIndex).matchAll(/class [A-Za-z_$][\w$]*(?: extends [A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)?\{/g)]
+    .map(match => match.index + match[0].length - 1)
+    .filter(open => {
+      const fields = source.slice(open, open + 1000).split(/[(=]/, 1)[0];
+      return ["fetchWrapper;", "globalState;", "chunkedMessageSender;"].every(field => fields.includes(field));
+    });
+  if (owners.length !== 1 || findMatchingBrace(source, owners[0]) < forward.index ||
+      source.lastIndexOf(`async handleMessage(${webContents},${request}){`, caseIndex) < owners[0]) return null;
+  return { index: caseIndex + 'case"fetch":'.length, webContents, request };
+}
+
+function applyAcpHostMainBridgePatch(source) {
+  if (source.indexOf(HOST_MARKER) !== -1) {
+    const mapComplete = Object.values(ROUTES).every(
+      (route) => countOccurrences(source, `"${route}":async(__codexAcpParams)=>`) === 1,
+    );
+    const fetchComplete = countOccurrences(source, FETCH_ROUTE_MARKER) === 1 &&
+      countOccurrences(source, FETCH_HELPER_MARKER) === 1 && source.includes(hostFetchSource());
+    if (countOccurrences(source, HOST_MARKER) !== 1 || (!mapComplete && !fetchComplete)) {
+      recordStrategy("acp-task-host-main-bridge", "none");
+      warn("Existing ACP child-task host bridge is incomplete");
+    } else {
+      recordStrategy("acp-task-host-main-bridge", "already-applied");
+    }
+    return source;
+  }
+  if (source.includes(FETCH_ROUTE_MARKER) || source.includes(FETCH_HELPER_MARKER)) {
+    recordStrategy("acp-task-host-main-bridge", "none");
+    warn("Existing ACP child-task host bridge is incomplete");
+    return source;
+  }
+  if (countOccurrences(source, HANDLER_MAP_ANCHOR) === 0) {
+    const clause = findHostFetchClause(source);
+    if (!clause) {
+      recordStrategy("acp-task-host-main-bridge", "none");
+      warn("Could not isolate the host request fetch route");
+      return source;
+    }
+    const route = `${FETCH_ROUTE_MARKER}if(await codexLinuxAcpFetch(${clause.request},` +
+      `message=>this.chunkedMessageSender.sendInlineMessageForView(${clause.webContents},message),this))break;`;
+    const patched = source.slice(0, clause.index) + route + source.slice(clause.index) +
+      "\n" + hostFetchSource() + hostLoaderSource();
+    recordStrategy("acp-task-host-main-bridge", "upstream");
+    return patched;
+  }
+  if (countOccurrences(source, HANDLER_MAP_ANCHOR) !== 1) {
+    recordStrategy("acp-task-host-main-bridge", "none");
+    warn("Could not isolate the host request handler map");
+    return source;
+  }
+  for (const route of Object.values(ROUTES)) {
+    if (source.indexOf(`"${route}"`) !== -1) {
+      recordStrategy("acp-task-host-main-bridge", "none");
+      warn(`Host request route '${route}' already exists upstream`);
+      return source;
+    }
+  }
+
+  const patched =
+    // Function replacer: the spliced source is inserted verbatim and can
+    // never be reinterpreted as a `$` replacement pattern.
+    source.replace(HANDLER_MAP_ANCHOR, () => `${hostRouteEntriesSource()},${HANDLER_MAP_ANCHOR}`) +
+    hostLoaderSource();
+
+  if (countOccurrences(patched, HANDLER_MAP_ANCHOR) !== 1) {
+    recordStrategy("acp-task-host-main-bridge", "none");
+    warn("ACP child-task host bridge patch disturbed the handler map anchor");
+    return source;
+  }
+  if (countOccurrences(patched, HOST_MARKER) !== 1) {
+    recordStrategy("acp-task-host-main-bridge", "none");
+    warn("Could not verify the ACP child-task host bridge result");
+    return source;
+  }
+  for (const route of Object.values(ROUTES)) {
+    if (countOccurrences(patched, `"${route}":async(__codexAcpParams)=>`) !== 1) {
+      recordStrategy("acp-task-host-main-bridge", "none");
+      warn(`Could not verify the '${route}' host request route`);
+      return source;
+    }
+  }
+  recordStrategy("acp-task-host-main-bridge", "upstream");
+  return patched;
+}
+
+const descriptors = [
+  {
+    id: "acp-task-host-main-bridge",
+    phase: "main-bundle",
+    order: 20762,
+    ciPolicy: "optional",
+    skipDescription: "ACP child-task host bridge patch",
+    apply: applyAcpHostMainBridgePatch,
+  },
+];
+
+module.exports = {
+  HOST_MARKER,
+  ROUTE_GLOBAL,
+  ROUTE_PREFIX,
+  ROUTES,
+  HANDLER_MAP_ANCHOR,
+  FEATURE_DIR_ENV,
+  STAGED_FEATURE_RELATIVE_DIR,
+  RUNTIME_MODULE,
+  COUNCIL_DEFAULTS_MODULE,
+  hostLoaderSource,
+  createLoadWitness,
+  hostRouteEntriesSource,
+  readAcpTurnHistory,
+  applyAcpHostMainBridgePatch,
+  descriptors,
+};

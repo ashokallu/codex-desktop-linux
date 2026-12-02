@@ -10,6 +10,7 @@ const { descriptors } = require("./patch.js");
 const { loadLinuxFeaturePatchDescriptors } = require("../../scripts/lib/linux-features.js");
 const { findWebviewAssetsContaining, patchAssetFiles } = require("../../scripts/patches/lib/assets.js");
 const { patchBreaksJavaScriptSyntax } = require("../../scripts/patches/lib/javascript-syntax.js");
+const { drainStrategies } = require("../../scripts/patches/strategy-telemetry.js");
 const { STORAGE_KEY, RUNTIME, reasoningVisibilitySnapshot } = require("./runtime.js");
 const { MESSAGE_IDS, translations, settingsContract, settingComponent, catalogPatches, patchSettingsSource, applySettingsPatch } = require("./settings.js");
 
@@ -179,6 +180,21 @@ test("a marker with an inconsistent transcript item is not accepted as patched",
   const result = warnings(() => descriptors[2].apply(corrupted));
   assert.equal(result.value, corrupted);
   assert.equal(result.messages.length, 1);
+});
+
+test("the current transcript recognizes the complete persistent contract", () => {
+  const persistent = descriptors.find(({ id }) => id === "persistent");
+  const transcript = descriptors.find(({ id }) => id === "transcript");
+  const source = 'function check(unit){return "standalone"===unit.kind&&((0,group.test)(unit.item.item,options))}' +
+    'const model={collapsibleUnits:[],persistentUnits:[]};';
+  const ready = persistent.apply(source);
+  assert.notEqual(ready, source);
+  drainStrategies();
+  assert.equal(transcript.apply(ready), ready);
+  assert.deepEqual(drainStrategies(), [{ group: "reasoning-visibility-transcript", strategy: "already-applied" }]);
+  const markerOnly = ready.replace('"reasoning"===unit.item.item.type', '"reasoning"===other.item.item.type');
+  assert.equal(warnings(() => transcript.apply(markerOnly)).messages.length, 1);
+  assert.deepEqual(drainStrategies(), []);
 });
 
 test("content-addressed selection patches every chunk copy and reports needle-only drift", () => {

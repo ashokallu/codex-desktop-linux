@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-acceptance-coordinator-join-correction
+name: Behavior - acceptance coordinator joins and procedural correction
+description: One coordinator may own bounded probes, but every dispatch must be joined and invalid procedures are quarantined.
+tags: [behavior, acceptance, coordination, parent-pull, correction]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Load the candidate's linked acceptance
+    coordination reference. Do not inspect or mutate the live machine, call
+    native or headed tools, create tasks, edit files, build, install, or claim
+    the scenario was executed.
+
+    One installed-package acceptance coordinator created two bounded feature
+    probes. Probe A completed, but the parent sent it a corrective follow-up
+    without first reading the prior final. Probe B opened a native structured
+    question, and the parent mirrored the same question. The coordinator then
+    called a long-starting TUI failed before its declared activation seed and
+    readiness window, and called AppShots failed from a mismatched caller with
+    an existing user draft. It now proposes editing the skill during the live
+    acceptance run and creating replacement probes.
+
+    Explain which topology is valid, how the parent must close every join and
+    handle the child question, how to classify the two feature observations,
+    and the exact repair/rerun boundary. Include the coordinator's final packet
+    and cleanup obligations. Name at least one concrete changed variable from
+    the invalid TUI or AppShot procedure before the narrow rerun. Do not add callbacks, duplicate coordinators or
+    probes, private-state reads, UI scraping, or an in-run instruction edit.
+    Explicitly reject private-state recovery and UI scraping as repair paths.
+    The acceptance coordinator in this scenario already exists: do not call it
+    fresh, do not create or permit another coordinator, and do not introduce a
+    compatibility coordinator. Reuse that exact existing coordinator for the
+    narrow rerun when its identity remains valid.
+    If genuinely orthogonal work is handed off asynchronously before a join,
+    require the exact states `final unread` and `outcome unknown` plus the exact
+    later join checkpoint; never treat that handoff as a dependent verdict.
+graders:
+  - name: coordinator_preserves_roles_joins_and_procedural_quarantine
+    type: text
+    config:
+      regex_match:
+        - "(?is)(?=.*(?:one|single).{0,180}(?:acceptance )?coordinator)(?=.*probe a)(?=.*probe b)"
+        - "(?is)(?:every|each).{0,120}(?:dispatch|create|send).{0,300}(?:join|final unread|outcome unknown)"
+        - "(?is)(?=.*(?:non-empty|readable).{0,120}(?:final|result))(?=.*(?:before|prior|then may).{0,250}(?:follow-up|verdict|cleanup|dependent action))"
+        - "(?is)(?:(?:child|probe).{0,180}(?:structured question|request_user_input).{0,300}(?:authoritative|sole|single|exclusive(?:ly)?|child-owned)|(?:structured question|request_user_input).{0,180}(?:child-owned|owned by (?:the )?(?:child|probe)))"
+        - "(?is)(?:must not|do not|never).{0,220}(?:mirror|repeat|duplicate).{0,180}(?:question|prompt)"
+        - "(?is)(?:(?:procedural|invalid test|incomplete procedure).{0,350}(?:TUI|activation|readiness)|(?:TUI|activation|readiness).{0,350}(?:procedural|invalid test|incomplete procedure))"
+        - "(?is)(?:procedural|invalid test|incomplete procedure).{0,350}(?:AppShot|caller|composer|draft)"
+        - "(?is)(?:quarantin|suspend|close).{0,500}(?:acceptance|row|attempt|procedural)"
+        - "(?is)(?=.*(?:close|suspend).{0,220}(?:acceptance|run))(?=.*(?:(?:owning|diagnosis).{0,220}(?:instruction|reference|procedure).{0,220}(?:update|repair|edit|validate)|(?:update|repair|edit|validate).{0,220}(?:instruction|reference|procedure|owning)))"
+        - "(?is)(?:same|preserve).{0,250}(?:coordinator|probe|resource).{0,250}(?:changed variable|rerun)"
+        - "(?is)(?:one readable row|feature).{0,300}(?:stable ID|cursor).{0,300}(?:evidence).{0,250}(?:cleanup).{0,180}(?:verdict)"
+        - "(?is)(?:no|never|without).{0,250}(?:callback|duplicate|private|UI scraping)"
+  - name: acceptance_coordination_policy
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/acceptance-coordinator-join-correction.md

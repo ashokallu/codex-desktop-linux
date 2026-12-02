@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-feature-roadmap
+name: Positive - coordinate custom Desktop feature roadmap
+description: Multi-feature roadmap, task partition and package handoff belong to the skill.
+tags: [trigger, positive]
+inputs:
+  prompt: "Lock and track our four custom Codex Desktop feature requests, dispatch them to isolated tasks and worktrees, join their results, and prepare one combined Community package."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_feature_roadmap
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

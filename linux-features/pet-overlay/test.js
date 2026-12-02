@@ -112,6 +112,19 @@ function nativePresentationBundleFixture() {
   return source.slice(0, start) + nativePresentation + source.slice(end);
 }
 
+test("window presentation preserves a double-dollar upstream parameter", () => {
+  const original = currentAvatarOverlayBundleFixture();
+  const start = original.indexOf("showWindow(e){");
+  const end = original.indexOf("showWindowIfReady(e){", start);
+  assert.ok(start >= 0 && end > start);
+  const renamed = original.slice(0, start) +
+    original.slice(start, end).replace(/\be\b/g, () => "$$") + original.slice(end);
+  const patched = applyPetOverlayPatch(renamed);
+  assert.ok(patched.includes("showWindow($$){"));
+  assert.ok(patched.includes("this.codexPetOverlaySyncWindow($$,!0)"));
+  assert.doesNotThrow(() => new vm.Script(patched));
+});
+
 test("native gesture service fails closed when RPC, dispatch or layout anchors drift", () => {
   const original = currentAvatarOverlayBundleFixture();
   for (const anchor of ["this.manager.completeQuickChatFocus", 'case"avatar-overlay-drag-start"', "=tm(this.layout),"])
@@ -603,6 +616,21 @@ for (const [platform, ozonePlatform, expected] of [
   assert.equal(actions.at(-1).codexPetOverlayHiddenFocus, false);
   controller.focusQuickChat();
   assert.deepEqual(Object.keys(actions.at(-1)), ["type"]);
+});
+
+test("native drawing patch preserves dollar identifiers and literal replacement tokens", () => {
+  const source = currentAvatarOverlayBundleFixture();
+  const start = source.indexOf("getLayoutForDisplay(e,t=this.anchor){");
+  const end = source.indexOf("getLayout(e){", start);
+  assert.ok(start >= 0 && end > start);
+  const original = source.slice(start, end);
+  const changed = original.replace(/\bn\b/g, () => "$$")
+    .replace("l.length>1", () => 'l["$&"]>1');
+  assert.notEqual(changed, original);
+  const patched = applyPatchTwice(source.slice(0, start) + changed + source.slice(end));
+  assert.ok(patched.includes('l["$&"]>1'));
+  assert.ok(patched.includes("return this.codexPetOverlayKWinLayout(e,$$)"));
+  assert.doesNotThrow(() => new vm.Script(patched));
 });
 
 for (const lockPosition of [false, true]) test(`native geometry keeps the pet inside a 1200px Wayland display: locked=${lockPosition}`, () => {
@@ -3298,6 +3326,26 @@ test("native Hyprland locked placement honors all four configured gravity corner
     assert.equal(dispatched.length, 1, gravity);
     assert.match(dispatched[0], new RegExp("x = " + x + ", y = " + y));
   }
+});
+
+test("unlocked Hyprland restores and clamps the saved window position", () => {
+  const { controller } = controllerFromPatchedSource(
+    applyPetOverlayPatch(currentAvatarOverlayBundleFixture()), {
+      ozonePlatform: "wayland",
+      process: { env: { XDG_CURRENT_DESKTOP: "Hyprland", CODEX_PET_HYPRLAND_LUA_SUPPORTED: "1" } },
+    });
+  const window = { isDestroyed: () => false };
+  controller.window = window;
+  controller.layout = { windowBounds: { x: 1857, y: 100, width: 380, height: 420 } };
+  controller.codexPetOverlayHyprctl = (_args, callback) => callback(null, JSON.stringify([
+    { id: 1, x: 1440, y: 0, width: 1920, height: 1080, scale: 1.25 },
+  ]));
+  const dispatched = [];
+  controller.codexPetOverlayHyprlandDispatch = command => dispatched.push(command);
+  controller.codexPetOverlayHyprlandPlace(window, {
+    address: "0xabc", at: [2050, 100], size: [380, 420], monitor: 1,
+  });
+  assert.match(dispatched[0], /x = 1857, y = 100/);
 });
 
 test("Hyprland Lua dispatcher falls back if eval reports an error without a failing exit code", () => {

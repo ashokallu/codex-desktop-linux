@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Guided, conservative setup helper for native ChatGPT Community builds.
+# Guided, conservative setup helper for native Rosterloom builds.
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 FEATURES_ROOT="${CODEX_LINUX_FEATURES_ROOT:-$REPO_DIR/linux-features}"
-PACKAGE_NAME="${PACKAGE_NAME:-codex-desktop}"
+PACKAGE_NAME="${PACKAGE_NAME:-rosterloom}"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/linux-target-detect.sh"
 SETUP_ERROR_REPORTED=0
@@ -379,10 +379,10 @@ settings_file_path() {
         printf '%s\n' "$CODEX_LINUX_SETTINGS_FILE"
     else
         local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
-        local app_id="${CODEX_LINUX_APP_ID:-${CODEX_APP_ID:-codex-desktop}}"
+        local app_id="${CODEX_LINUX_APP_ID:-${CODEX_APP_ID:-rosterloom}}"
         case "$app_id" in
             */*|*[!A-Za-z0-9._-]*|"."|".."|"")
-                app_id="codex-desktop"
+                app_id="rosterloom"
                 ;;
         esac
         printf '%s\n' "$config_home/$app_id/settings.json"
@@ -416,7 +416,7 @@ read_aloud_python_path() {
         value="$(json_setting_value "codex-linux-read-aloud-kokoro-python")"
     fi
     if [ -z "$value" ]; then
-        value="${XDG_DATA_HOME:-$HOME/.local/share}/codex-desktop/read-aloud/kokoro-venv/bin/python"
+        value="${XDG_DATA_HOME:-$HOME/.local/share}/rosterloom/read-aloud/kokoro-venv/bin/python"
     fi
     printf '%s\n' "$value"
 }
@@ -536,7 +536,7 @@ installed_package_version() {
 }
 
 updater_install_summary() {
-    if [ -x /usr/bin/codex-update-manager ] || [ -d "/opt/$PACKAGE_NAME/update-builder" ]; then
+    if [ -x /usr/bin/rosterloom-update-manager ] || [ -d "/opt/$PACKAGE_NAME/update-builder" ]; then
         printf 'updater artifacts detected'
     else
         printf 'not detected'
@@ -552,7 +552,7 @@ print_system_summary() {
         atomic_host="yes"
     fi
 
-    info "ChatGPT Community guided setup"
+    info "Rosterloom guided setup"
     info "Repository: $REPO_DIR"
     info "Distro: ID=${OS_RELEASE_ID:-unknown} ID_LIKE=${OS_RELEASE_ID_LIKE:-unknown} VERSION_ID=${OS_RELEASE_VERSION_ID:-unknown}"
     info "Package manager: $(detect_package_manager)"
@@ -720,14 +720,13 @@ def discover_features(root):
     return dict(sorted(features.items()))
 
 def read_feature_config(path):
-    if not path.exists():
-        fallback = features_root / "features.example.json"
+    if path.exists():
+        return read_json(path, "Linux features config")
+    for name in ("features.release.json", "features.example.json"):
+        fallback = features_root / name
         if fallback.exists():
-            return read_json(fallback, "Linux features example config") or {}
-        else:
-            return {}
-    else:
-        return read_json(path, "Linux features config") or {}
+            return read_json(fallback, "Linux features config")
+    return {}
 
 def read_enabled_ids(data, path):
     enabled = data.get("enabled", [])
@@ -857,7 +856,7 @@ else:
     print("[setup] Available Linux features: none found")
 
 if apply_changes and (enable or disable):
-    print("[setup] Feature changes apply after rebuilding and reinstalling ChatGPT Community.")
+    print("[setup] Feature changes apply after rebuilding and reinstalling Rosterloom.")
 PY
     then
         SETUP_ERROR_REPORTED=1
@@ -877,6 +876,23 @@ list_includes_id() {
     return 1
 }
 
+remote_control_key_file() {
+    # The runtime shares pairing material across launcher identities.
+    local config_home="${XDG_CONFIG_HOME:-}"
+    local LC_ALL=C
+    if [[ -n "$config_home" && "$config_home" != / && "$config_home" != /*[[:graph:]] ]]; then
+        # Match JavaScript trim() for padded or non-ASCII path boundaries.
+        command -v node >/dev/null || return 1
+        config_home="$(node -p 'process.env.XDG_CONFIG_HOME.trim()')" || return 1
+    fi
+    if [[ -z "$config_home" ]]; then
+        [[ -n "${HOME:-}" ]] || return 1
+        config_home="$HOME/.config"
+    fi
+    [[ "$config_home" == /* ]] || return 1
+    realpath -ms -- "$config_home/codex-desktop/remote-control-device-keys/remote-control-device-keys-v1.json"
+}
+
 print_safe_disable_guidance() {
     local disable_raw="$1"
     [ -n "$disable_raw" ] || return 0
@@ -884,16 +900,19 @@ print_safe_disable_guidance() {
     info "Disabling a build-time feature only edits linux-features/features.json for the next rebuild."
 
     if list_includes_id "$disable_raw" "remote-mobile-control"; then
-        local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
-        local key_file="$config_home/codex-desktop/remote-control-device-keys/remote-control-device-keys-v1.json"
-        info "Remote mobile control opt-out: Not deleting $key_file."
+        local key_file
+        if key_file="$(remote_control_key_file)"; then
+            info "Remote mobile control opt-out: Not deleting $key_file."
+        else
+            warn "Could not resolve the shared device key path. Local keys are retained."
+        fi
         info "Revoke paired devices from Codex Settings/Connections or ChatGPT before deleting local keys manually."
     fi
 
     if list_includes_id "$disable_raw" "read-aloud" ||
         list_includes_id "$disable_raw" "read-aloud-mcp"; then
         local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-        local read_aloud_data="$data_home/codex-desktop/read-aloud"
+        local read_aloud_data="$data_home/rosterloom/read-aloud"
         local read_aloud_model
         local read_aloud_voices
         local read_aloud_cache="$HOME/.codex/plugins/cache/openai-bundled/read-aloud"
@@ -935,7 +954,7 @@ cleanup_path_is_safe() {
             ;;
     esac
     case "$path" in
-        "$config_home"/codex-desktop/*|"$data_home"/codex-desktop/read-aloud|"$data_home"/codex-desktop/read-aloud/*|"$data_home"/kokoro/kokoro-v1.0.onnx|"$data_home"/kokoro/voices-v1.0.bin|"$HOME"/.codex/plugins/cache/openai-bundled/read-aloud|"$HOME"/.codex/plugins/cache/openai-bundled/read-aloud/*)
+        "$data_home"/rosterloom/read-aloud|"$data_home"/rosterloom/read-aloud/*|"$data_home"/kokoro/kokoro-v1.0.onnx|"$data_home"/kokoro/voices-v1.0.bin|"$HOME"/.codex/plugins/cache/openai-bundled/read-aloud|"$HOME"/.codex/plugins/cache/openai-bundled/read-aloud/*)
             return 0
             ;;
     esac
@@ -1007,16 +1026,25 @@ run_feature_cleanup() {
     fi
 
     if list_includes_id "$cleanup_raw" "remote-mobile-control"; then
-        local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
-        local key_file="$config_home/codex-desktop/remote-control-device-keys/remote-control-device-keys-v1.json"
-        info "Remote mobile control cleanup: revoke paired devices in Codex Settings/Connections or ChatGPT before deleting local keys."
-        confirm_and_delete_path "$key_file"
+        local key_file
+        if key_file="$(remote_control_key_file)"; then
+            info "Remote mobile control cleanup: this store is shared across launcher identities. Revoke paired devices in Codex Settings/Connections or ChatGPT before deleting local keys."
+            if command -v python3 >/dev/null; then
+                local mode=confirm
+                if dry_run_enabled; then mode=preview; fi
+                python3 "$SCRIPT_DIR/lib/remote-control-key-cleanup.py" "$mode" "$key_file"
+            else
+                warn "Device key cleanup requires python3. Skipping remote mobile control cleanup."
+            fi
+        else
+            warn "Could not resolve the shared device key path. Skipping remote mobile control cleanup."
+        fi
     fi
 
     if list_includes_id "$cleanup_raw" "read-aloud" ||
         list_includes_id "$cleanup_raw" "read-aloud-mcp"; then
         local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-        local read_aloud_data="$data_home/codex-desktop/read-aloud"
+        local read_aloud_data="$data_home/rosterloom/read-aloud"
         local read_aloud_model
         local read_aloud_voices
         local read_aloud_cache="$HOME/.codex/plugins/cache/openai-bundled/read-aloud"
@@ -1032,14 +1060,14 @@ run_feature_cleanup() {
 
 print_package_mode_guidance() {
     if package_with_updater_enabled; then
-        info "Default native package mode includes codex-update-manager."
+        info "Default native package mode includes rosterloom-update-manager."
         info "Next rebuild/reinstall command: make install-native"
     else
         info "Manual-update native package mode selected (PACKAGE_WITH_UPDATER=0)."
         info "No-updater mode takes effect only after rebuilding and reinstalling the native package."
         info "Next rebuild/reinstall command: PACKAGE_WITH_UPDATER=0 make install-native"
     fi
-    info "AppImage builds never include codex-update-manager. Nix feature choices stay declarative in flake outputs, not linux-features/features.json."
+    info "AppImage builds never include rosterloom-update-manager. Nix feature choices stay declarative in flake outputs, not linux-features/features.json."
 }
 
 run_repo_command() {
@@ -1236,7 +1264,7 @@ prompt_for_feature_changes_gui() {
             rows+=("$id" "${title_of[$id]}")
         done
         selected="$(zenity --list --checklist \
-            --title="ChatGPT Community features" \
+            --title="Rosterloom features" \
             --text="Select the optional Linux features to enable for the next build." \
             --column="Enable" --column="Feature" --column="Description" \
             --print-column=2 --separator=$'\n' \
@@ -1330,7 +1358,7 @@ prompt_for_feature_changes() {
 prompt_package_updater_mode() {
     local answer
     if package_with_updater_enabled; then
-        prompt_read answer "[setup] Keep codex-update-manager in the next native package? [Y/n]: " || true
+        prompt_read answer "[setup] Keep rosterloom-update-manager in the next native package? [Y/n]: " || true
         case "$answer" in
             n|N|no|No|NO)
                 PACKAGE_WITH_UPDATER=0

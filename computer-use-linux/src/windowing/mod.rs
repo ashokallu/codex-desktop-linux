@@ -13,10 +13,10 @@ pub use registry::{
 #[allow(unused_imports)]
 pub use target::{
     focus_window_target, focused_window, focused_window_with_backend, list_windows,
-    resolve_window_target, window_permission_hint,
+    resolve_window_target, restore_focus_if_uninterrupted, verify_window_capture_still_valid,
+    verify_window_target_focused, window_capture_identity_matches, window_permission_hint,
+    FocusRestoreOutcome,
 };
-#[allow(unused_imports)]
-pub(crate) use types::app_id_leaf;
 #[allow(unused_imports)]
 pub use types::{WindowBounds, WindowFocusResult, WindowInfo, WindowTarget};
 
@@ -27,6 +27,10 @@ mod tests {
     use super::backends::i3::{
         choose_socket, i3_focus_command, ipc_program_from, parse_i3_tree, parse_xprop_pid,
         windows_needing_xprop_pid, I3_BACKEND, SWAY_CONTAINER_ID_BASE,
+    };
+    use super::backends::kwin::{
+        kwin_activate_script_source, kwin_window_id_from_uuid, kwin_window_script_source,
+        parse_kwin_logical_desktop_rect, parse_kwin_windows, KWIN_BACKEND,
     };
     use crate::remote_desktop::LogicalMonitor;
 
@@ -151,7 +155,7 @@ mod tests {
                 pid: active_pid - 1,
                 command_name: "zsh".to_string(),
                 command_line: "zsh --login".to_string(),
-                cwd: Some("/home/avifenesh".to_string()),
+                cwd: Some("/home/tester".to_string()),
             },
             active_process: Some(TerminalProcess {
                 pid: active_pid,
@@ -183,6 +187,13 @@ mod tests {
 
     #[test]
     fn title_pid_and_window_id_targets_require_exact_focus() {
+        for target in [WindowTarget { pid: Some(0), ..Default::default() },
+            WindowTarget { pid: Some(0), window_id: Some(123), ..Default::default() }] {
+            assert!(target.has_target());
+            assert!(target.requires_exact_focus());
+            let windows = [window(123, "Editor", "editor", "editor")];
+            assert!(resolve_window_target(&windows, &target).unwrap_err().to_string().contains("nonzero"));
+        }
         assert!(WindowTarget {
             title: Some("Ghostty".to_string()),
             ..Default::default()
@@ -453,7 +464,7 @@ mod tests {
     fn resolves_target_by_title_substring_case_insensitive() {
         let windows = vec![window(
             2,
-            "avifenesh@host: ~/projects/codex",
+            "tester@fixture-host: ~/projects/codex",
             "com.mitchellh.ghostty.desktop",
             "Ghostty",
         )];
@@ -474,7 +485,7 @@ mod tests {
     fn resolves_terminal_target_by_tty() {
         let windows = vec![
             terminal_window(1, "Claude", "/dev/pts/0", 101, "claude", "/tmp"),
-            terminal_window(2, "Codex", "/dev/pts/1", 201, "codex", "/home/avifenesh"),
+            terminal_window(2, "Codex", "/dev/pts/1", 201, "codex", "/home/tester"),
         ];
 
         let matched = resolve_window_target(
@@ -493,7 +504,7 @@ mod tests {
     fn resolves_terminal_target_by_active_command() {
         let windows = vec![
             terminal_window(1, "Claude", "/dev/pts/0", 101, "claude", "/tmp"),
-            terminal_window(2, "Codex", "/dev/pts/1", 201, "codex", "/home/avifenesh"),
+            terminal_window(2, "Codex", "/dev/pts/1", 201, "codex", "/home/tester"),
         ];
 
         let matched = resolve_window_target(
@@ -511,14 +522,14 @@ mod tests {
     #[test]
     fn resolves_terminal_target_by_cwd_suffix() {
         let windows = vec![
-            terminal_window(1, "Home", "/dev/pts/0", 101, "zsh", "/home/avifenesh"),
+            terminal_window(1, "Home", "/dev/pts/0", 101, "zsh", "/home/tester"),
             terminal_window(
                 2,
                 "Project",
                 "/dev/pts/1",
                 201,
                 "codex",
-                "/home/avifenesh/projects/codex-desktop-linux",
+                "/home/tester/projects/codex-desktop-linux",
             ),
         ];
 
@@ -542,7 +553,7 @@ mod tests {
             "/dev/pts/1",
             201,
             "codex",
-            "/home/avifenesh/projects/codex-desktop-linux",
+            "/home/tester/projects/codex-desktop-linux",
         )];
 
         let error = resolve_window_target(
@@ -561,8 +572,8 @@ mod tests {
     #[test]
     fn terminal_target_reports_ambiguous_matches() {
         let windows = vec![
-            terminal_window(1, "One", "/dev/pts/0", 101, "zsh", "/home/avifenesh"),
-            terminal_window(2, "Two", "/dev/pts/1", 201, "zsh", "/home/avifenesh"),
+            terminal_window(1, "One", "/dev/pts/0", 101, "zsh", "/home/tester"),
+            terminal_window(2, "Two", "/dev/pts/1", 201, "zsh", "/home/tester"),
         ];
 
         let error = resolve_window_target(
@@ -1079,6 +1090,112 @@ mod tests {
             Some(19313)
         );
         assert_eq!(parse_xprop_pid("_NET_WM_PID:  not found.\n"), None);
+    }
+
+    #[test]
+    fn parses_kwin_windows_as_window_info() {
+        let uuid = "b4dfacf8-a559-43c9-8b1f-ecd5cfd78359";
+        let windows_json = r#"{
+          "backend": "kwin",
+          "desktopGeometry": {"x": 100, "y": -50, "width": 3840, "height": "2160"},
+          "windows": [
+            {
+              "uuid": "{b4dfacf8-a559-43c9-8b1f-ecd5cfd78359}",
+              "caption": "Codex",
+              "desktopFile": "codex-desktop",
+              "resourceClass": "codex-desktop",
+              "resourceName": "codex",
+              "pid": 68986,
+              "x": 10,
+              "y": 48,
+              "width": 1200,
+              "height": 800,
+              "workspace": 1,
+              "minimized": false,
+              "active": true,
+              "clientType": "wayland",
+              "normalWindow": true,
+              "desktopWindow": false,
+              "dock": false
+            },
+            {
+              "uuid": "{11111111-2222-3333-4444-555555555555}",
+              "caption": "Desktop",
+              "desktopWindow": true
+            }
+          ]
+        }"#;
+
+        let windows = parse_kwin_windows(windows_json).unwrap();
+
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].window_id, kwin_window_id_from_uuid(uuid));
+        assert_eq!(windows[0].title.as_deref(), Some("Codex"));
+        assert_eq!(windows[0].app_id.as_deref(), Some("codex-desktop"));
+        assert_eq!(windows[0].wm_class.as_deref(), Some("codex-desktop"));
+        assert_eq!(windows[0].pid, Some(68986));
+        assert_eq!(windows[0].bounds.as_ref().unwrap().x, Some(10));
+        assert_eq!(windows[0].bounds.as_ref().unwrap().height, 800);
+        assert_eq!(windows[0].workspace, Some(1));
+        assert!(windows[0].focused);
+        assert!(!windows[0].hidden);
+        assert_eq!(windows[0].client_type.as_deref(), Some("wayland"));
+        assert_eq!(windows[0].backend, KWIN_BACKEND);
+        assert_eq!(
+            parse_kwin_logical_desktop_rect(windows_json).unwrap(),
+            (100, -50, 3840, 2160)
+        );
+    }
+
+    #[test]
+    fn kwin_window_ids_are_stable_across_uuid_formats() {
+        let bare = "b4dfacf8-a559-43c9-8b1f-ecd5cfd78359";
+        let braced_upper = "{B4DFACF8-A559-43C9-8B1F-ECD5CFD78359}";
+
+        assert_eq!(
+            kwin_window_id_from_uuid(bare),
+            kwin_window_id_from_uuid(braced_upper)
+        );
+    }
+
+    #[test]
+    fn kwin_window_script_supports_plasma5_and_plasma6_window_apis() {
+        let script = kwin_window_script_source(
+            ":1.234",
+            "/com/openai/Codex/KWinWindowQuery/test",
+            "codex_kwin_window_query_test",
+        )
+        .unwrap();
+
+        assert!(script.contains(r#"typeof workspace.windowList === "function""#));
+        assert!(script.contains("workspace.windowList()"));
+        assert!(script.contains(r#"typeof workspace.clientList === "function""#));
+        assert!(script.contains("workspace.clientList()"));
+        assert!(script
+            .contains(r#"activeWindow = "activeWindow" in workspace ? workspace.activeWindow : workspace.activeClient;"#));
+        assert!(script.contains("workspace.virtualScreenGeometry"));
+        assert!(script.contains("desktopGeometry: workspaceGeometry()"));
+    }
+
+    #[test]
+    fn kwin_activation_script_focuses_window_directly() {
+        let script = kwin_activate_script_source(
+            ":1.234",
+            "/com/openai/Codex/KWinWindowQuery/test",
+            "codex_kwin_window_query_test",
+            "{B4DFACF8-A559-43C9-8B1F-ECD5CFD78359}",
+        )
+        .unwrap();
+
+        assert!(script.contains(r#"var targetUuid = "b4dfacf8-a559-43c9-8b1f-ecd5cfd78359";"#));
+        assert!(script.contains("targetWindow.minimized = false;"));
+        assert!(script.contains("workspace.activeWindow = targetWindow;"));
+        assert!(script.contains(r#"typeof workspace.clientList === "function""#));
+        assert!(script.contains("workspace.clientList()"));
+        assert!(script.contains(r#""activeWindow" in workspace"#));
+        assert!(script.contains("workspace.activeClient = targetWindow;"));
+        assert!(script.contains(r#""ReceiveResult""#));
+        assert!(!script.contains("WindowsRunner"));
     }
 
     #[test]

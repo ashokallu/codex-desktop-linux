@@ -1,5 +1,7 @@
 "use strict";
 
+const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.js");
+
 const DEFAULT_PROJECT_NAME_STYLE = "font-weight: 700 !important;";
 const PROJECT_ROW_ATTRIBUTE = "data-app-action-sidebar-project-row";
 const PROJECT_NAME_SELECTOR = `[${PROJECT_ROW_ATTRIBUTE}] [data-marquee-text]`;
@@ -85,6 +87,10 @@ function looksLikeSidebarProjectBundle(source) {
   return SIDEBAR_PROJECT_NAME_MARKERS.every((marker) => source.includes(marker));
 }
 
+function sidebarProjectNameEnabled(context = {}) {
+  return normalizedProjectNameStyle(context).enabled;
+}
+
 function hasPartialSidebarProjectMarkers(source) {
   return SIDEBAR_PROJECT_NAME_MARKERS.some((marker) => source.includes(marker));
 }
@@ -98,6 +104,9 @@ function applySidebarProjectNameStylePatch(source, context = {}) {
 
     const { enabled, style } = normalizedProjectNameStyle(context);
     if (!enabled || source.includes(RUNTIME_MARKER) || source.includes(STYLE_ID)) {
+      if (source.includes(RUNTIME_MARKER) || source.includes(STYLE_ID)) {
+        recordStrategy("sidebar-project-name-style", "already-applied");
+      }
       return source;
     }
 
@@ -105,12 +114,23 @@ function applySidebarProjectNameStylePatch(source, context = {}) {
       if (context.warnOnMissingMarkers === true || hasPartialSidebarProjectMarkers(source)) {
         warn("Could not find current sidebar project name markers");
       }
+      recordStrategy("sidebar-project-name-style", "none");
       return source;
     }
 
-    return `${source}\n${sidebarProjectNameStyleRuntimeSource(style)}`;
+    const exportClauses = [...source.matchAll(/export\{[^{}]*\};?/gu)];
+    if (exportClauses.length > 1) {
+      warn("Found multiple module export clauses");
+      recordStrategy("sidebar-project-name-style", "none");
+      return source;
+    }
+    const insertion = exportClauses[0]?.index ?? source.length;
+    recordStrategy("sidebar-project-name-style", "upstream");
+    return source.slice(0, insertion) + sidebarProjectNameStyleRuntimeSource(style) +
+      "\n" + source.slice(insertion);
   } catch (error) {
     warn(`Unexpected error: ${error instanceof Error ? error.message : String(error)}`);
+    recordStrategy("sidebar-project-name-style", "none");
     return source;
   }
 }
@@ -124,7 +144,8 @@ const descriptors = [
     assetNeedles: SIDEBAR_PROJECT_NAME_MARKERS,
     missingDescription: "projects sidebar bundle",
     skipDescription: "ui-tweaks sidebar project name style patch",
-    assetMatch: looksLikeSidebarProjectBundle,
+    assetMatch: (source) => looksLikeSidebarProjectBundle(source) || source.includes(RUNTIME_MARKER),
+    enabled: sidebarProjectNameEnabled,
     apply: (source, context = {}) =>
       applySidebarProjectNameStylePatch(source, { ...context, warnOnMissingMarkers: true }),
   },
@@ -142,5 +163,6 @@ module.exports = {
   descriptors,
   normalizedProjectNameStyle,
   sidebarProjectNameCss,
+  sidebarProjectNameEnabled,
   sidebarProjectNameStyleRuntimeSource,
 };

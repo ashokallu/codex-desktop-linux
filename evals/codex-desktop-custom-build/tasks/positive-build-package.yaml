@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-build-package
+name: Positive - build custom deb
+description: Provenance-bearing ChatGPT Community packaging belongs to the skill.
+tags: [trigger, positive]
+inputs:
+  prompt: "Build the latest custom codex-desktop .deb with our selected features and tell me when it is ready to install."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_package_build
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

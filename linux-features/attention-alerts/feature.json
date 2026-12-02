@@ -1,0 +1,9 @@
+{
+  "id": "attention-alerts",
+  "title": "Attention Alerts",
+  "description": "Play bounded Linux alert episodes for questions, approvals, and task outcomes, stop completed-task audio on Community keyboard activity, and keep user-input requests open by default.",
+  "defaultEnabled": false,
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
+}

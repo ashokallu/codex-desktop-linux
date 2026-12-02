@@ -29,10 +29,11 @@ Then rebuild the app:
 
 ## Behavior
 
-- API-key hosts show every `model/list` entry whose `hidden` field is false.
-- Upstream's API-key access-program check still applies first: a model that
-  is restricted to non-standard `cyber` access programs stays hidden unless
-  the host supports them.
+- API-key hosts bypass the Desktop rollout allowlist for non-hidden `model/list`
+  entries. Upstream cyber-access eligibility checks remain in place.
+- Upstream's API-key access-program check still applies first: a model that is
+  restricted to non-standard `cyber` access programs stays hidden unless the
+  host supports them.
 - ChatGPT, Copilot, and Amazon Bedrock hosts keep the upstream filtering rules.
 - Models that the CLI marks as hidden remain hidden.
 - The feature does not grant model access. The configured provider must accept
@@ -51,3 +52,9 @@ may reject requests at runtime.
 ```bash
 node --test linux-features/api-key-model-visibility/test.js
 ```
+
+The fixture contains the per-model helper from the current signed upstream
+bundle, including its configured-catalog and API-key Daybreak gates. The patch
+records `upstream`, `already-applied`, or `none` only after checking the complete
+helper contract. Missing, ambiguous, forged-marker, and drifted contracts reject
+an enabled build; the retired query-name string is not used for drift detection.

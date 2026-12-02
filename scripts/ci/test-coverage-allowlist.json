@@ -1,0 +1,5 @@
+{
+  "description": "Tracked .test.mjs suites that deliberately do not run in regular CI. Every entry names the concrete environment or repair reason; a file that is CI-run or in the legacy audit roster must not appear here.",
+  "optInLive": {},
+  "pendingRepair": {}
+}

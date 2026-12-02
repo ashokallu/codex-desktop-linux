@@ -159,6 +159,14 @@ class FeaturePickerModelTests(unittest.TestCase):
             conflicts=tuple(conflicts),
         )
 
+    def test_untouched_selection_preserves_configured_order(self):
+        model = feature_picker.SelectionModel(
+            {"first-feature": self.feature("first-feature"),
+             "second-feature": self.feature("second-feature")},
+            ["second-feature", "first-feature"],
+        )
+        self.assertEqual(model.ordered_selected(), ["second-feature", "first-feature"])
+
     def test_last_selection_wins_and_blocks_conflict(self):
         features = {
             "isolation": self.feature("isolation", conflicts=("socket",)),
@@ -270,6 +278,75 @@ class FeaturePickerModelTests(unittest.TestCase):
         )
         self.assertFalse(feature_picker.feature_matches_query(feature, "shared socket"))
 
+    def test_release_profile_seeds_picker_first_save(self):
+        root = REPO_ROOT / "linux-features"
+        profile = json.loads((root / "features.release.json").read_text())
+        self.assertEqual(len(profile["enabled"]), 27)
+        self.assertIn("acp-task-ui", profile["enabled"])
+        features = feature_picker.discover_features(root)
+
+        with tempfile.TemporaryDirectory() as work:
+            config = pathlib.Path(work) / "features.json"
+            current = feature_picker.read_current_selection(config, features, features_root=root)
+            model = feature_picker.SelectionModel(features, current)
+            selected = model.ordered_selected()
+            self.assertEqual(selected, profile["enabled"])
+            self.assertFalse(config.exists())
+
+            feature_picker.write_feature_config(config, selected, {"withUpdater": False}, features_root=root)
+            saved = json.loads(config.read_text())
+            self.assertEqual(saved["settings"], profile["settings"])
+            self.assertEqual(saved["installer"], {"withUpdater": False})
+            self.assertEqual(saved["enabled"], profile["enabled"])
+
+            node = """
+const features = require("./scripts/lib/linux-features.js");
+const digest = file => features.linuxFeaturesConfigDigest(features.enabledLinuxFeaturesConfig({featuresConfigPath: file}));
+if (digest(process.argv[1]) !== digest(process.argv[2])) process.exit(1);
+"""
+            subprocess.run(
+                ["node", "-e", node, str(root / "features.release.json"), str(config)],
+                cwd=REPO_ROOT, check=True,
+            )
+
+            config.write_text('{"enabled": []}')
+            self.assertEqual(feature_picker.read_current_selection(config, features, features_root=root), [])
+            feature_picker.write_feature_config(config, [], features_root=root)
+            self.assertEqual(json.loads(config.read_text()), {"enabled": []})
+
+    def test_release_profile_seeds_terminal_wizard_first_save(self):
+        root = REPO_ROOT / "linux-features"
+        profile = json.loads((root / "features.release.json").read_text())
+        with tempfile.TemporaryDirectory() as work:
+            config = pathlib.Path(work) / "features.json"
+            env = dict(
+                os.environ,
+                CODEX_LINUX_FEATURES_ROOT=str(root),
+                CODEX_LINUX_FEATURES_CONFIG=str(config),
+                CODEX_LINUX_FEATURES="",
+                CODEX_LINUX_DISABLE_FEATURES="memory-access",
+                CODEX_BOOTSTRAP_NONINTERACTIVE="1",
+                CODEX_BOOTSTRAP_INSTALL_DEPS="0",
+                CODEX_BOOTSTRAP_INSTALL_NATIVE="0",
+                CODEX_BOOTSTRAP_CLEANUP_FEATURES="",
+            )
+            subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts/bootstrap-wizard.sh")],
+                env=env, cwd=REPO_ROOT, capture_output=True, check=True,
+            )
+            saved = json.loads(config.read_text())
+            expected = set(profile["enabled"]) - {"memory-access"}
+            self.assertCountEqual(saved["enabled"], expected)
+            self.assertIn("acp-task-ui", saved["enabled"])
+            self.assertEqual(saved["settings"], profile["settings"])
+
+            config.write_text('{"enabled": []}')
+            subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts/bootstrap-wizard.sh")],
+                env=env, cwd=REPO_ROOT, capture_output=True, check=True,
+            )
+            self.assertEqual(json.loads(config.read_text()), {"enabled": []})
+
     def test_feature_config_writer_preserves_unrelated_settings(self):
         with tempfile.TemporaryDirectory() as temp:
             config = pathlib.Path(temp) / "features.json"
@@ -327,15 +404,15 @@ class FeaturePickerModelTests(unittest.TestCase):
             stages[-1][1],
             ["make", "pacman", "PACKAGE_WITH_UPDATER=0"],
         )
-        self.assertEqual(feature_picker.PACKAGE_NAME, "codex-desktop")
-        self.assertEqual(feature_picker.INSTALL_ROOT, "/opt/codex-desktop")
+        self.assertEqual(feature_picker.PACKAGE_NAME, "rosterloom")
+        self.assertEqual(feature_picker.INSTALL_ROOT, "/opt/rosterloom")
 
     def test_latest_package_ignores_noncanonical_package_names(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
             dist = root / "dist"
             dist.mkdir()
-            canonical = dist / "codex-desktop_2026.10.02_amd64.deb"
+            canonical = dist / "rosterloom_2026.10.02_amd64.deb"
             custom = dist / "codex-team_2026.10.02_amd64.deb"
             canonical.write_bytes(b"canonical")
             custom.write_bytes(b"custom")

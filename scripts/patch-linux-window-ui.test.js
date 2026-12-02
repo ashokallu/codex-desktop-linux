@@ -48,8 +48,15 @@ test("best-effort feature drift stays non-fatal without hiding changed outputs",
   assert.equal(enabledFeatureFailuresFromReport(report).length, 1);
 });
 
-test("official Linux baseline has no required compatibility descriptors", () => {
-  assert.deepEqual(corePatchDescriptors(), []);
+test("official Linux baseline has required compatibility descriptors", () => {
+  assert.deepEqual(
+    corePatchDescriptors().map(({ id, ciPolicy, phase }) => ({ id, ciPolicy, phase })),
+    [{
+      id: "shell-env-startup",
+      ciPolicy: "required-upstream",
+      phase: "extracted-app:pre-webview",
+    }],
+  );
   assert.equal(featurePatchDescriptors({
     featuresConfigPath: path.join(__dirname, "..", "linux-features", "features.example.json"),
   }).length, 0);
@@ -229,15 +236,21 @@ test("malformed enabled descriptor inputs abort loading, patching, and build CLI
 
 test("valid raw and constructor feature descriptors keep settings, attribution, and idempotence", (t) => {
   const descriptorModule = path.join(__dirname, "patches/descriptor.js");
+  const telemetryModule = path.join(__dirname, "patches/strategy-telemetry.js");
   const fixture = patchFeatureFixture(t, `
     const { mainBundlePatch } = require(${JSON.stringify(descriptorModule)});
+    const { recordStrategy } = require(${JSON.stringify(telemetryModule)});
     module.exports.descriptors = [
       { name: 'raw', apply(source, { feature }) {
         const marker = '// ' + feature.settings.marker;
-        return source.includes(marker) ? source : source + marker + '\\n';
+        const applied = source.includes(marker);
+        recordStrategy('raw', applied ? 'already-applied' : 'upstream');
+        return applied ? source : source + marker + '\\n';
       } },
       mainBundlePatch({ id: 'constructed', apply(source) {
-        return source.includes('// constructor') ? source : source + '// constructor\\n';
+        const applied = source.includes('// constructor');
+        recordStrategy('constructed', applied ? 'already-applied' : 'upstream');
+        return applied ? source : source + '// constructor\\n';
       } }),
     ];
   `);

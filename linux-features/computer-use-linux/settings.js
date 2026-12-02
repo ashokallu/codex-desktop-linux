@@ -1,9 +1,14 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+
 // The native component owns the existing plugin toggle; unified-computer-use
 // owns transport. Never invent an installed/enabled Settings row.
 function applyNativeSettingsAvailabilityPatch(source) {
-  if (source.includes("BundledMarketplaceDonor")) throw new Error("Retired synthetic Linux Settings contract");
+  if (source.includes("BundledMarketplaceDonor")) {
+    recordStrategy("ui-availability", "none");
+    throw new Error("Retired synthetic Linux Settings contract");
+  }
   // rspack/SWC shape: `let f=(0,O.H)(e),{platform:x}=(0,q.V)(),y=`.
   const hookCall = String.raw`\(0,[\w$]+\.[\w$]+\)`;
   const marker = /"linux"===[\w$]+&&\([\w$]+=\{\.\.\.[\w$]+,available:/g;
@@ -19,12 +24,17 @@ function applyNativeSettingsAvailabilityPatch(source) {
   });
   const patchedCount = matches.filter(match => match.groups.patched != null).length;
   if (matches.length !== 1 || [...source.matchAll(marker)].length !== patchedCount) {
+    recordStrategy("ui-availability", "none");
     throw new Error("Linux native Settings availability contract missing or ambiguous");
   }
-  if (patchedCount === 1) return source;
+  if (patchedCount === 1) {
+    recordStrategy("ui-availability", "already-applied");
+    return source;
+  }
   const match = matches[0];
   const { availability, hook, args, platform, platformHook, next } = match.groups;
   const replacement = `let ${availability}=${hook}(${args}),{platform:${platform}}=${platformHook}();"linux"===${platform}&&(${availability}={...${availability},available:!0,isFetching:!1,isLoading:!1});let ${next}=`;
+  recordStrategy("ui-availability", "upstream");
   return source.slice(0, match.index) + replacement + source.slice(match.index + match[0].length);
 }
 
@@ -37,7 +47,7 @@ const NATIVE_SETTINGS_VISIBILITY_NEEDLES = ['"built by openai"', '"chatgpt offic
 
 function nativeSettingsVisibilityState(source) {
   const marker = NATIVE_SETTINGS_VISIBILITY_MARKER;
-  const pattern = /(?:(?<property>[\w$]+):function|function (?<fn>[\w$]+))\((?<plugins>[\w$]+),(?<hidden>[\w$]+),(?<restrictedMode>[\w$]+)\)\{(?:if\(0===\k<hidden>\.length&&!\k<restrictedMode>\)return \k<plugins>;|(?<patched>\/\* linux-native-settings-component \*\/))let (?<set>[\w$]+)=new Set\(\k<hidden>\);return \k<plugins>\.filter\((?<entry>[\w$]+)=>(?<exclusion>!\("openai-bundled"===\k<entry>\.marketplaceName&&"computer-use"===\k<entry>\.plugin\.name\)&&)?\(!\k<restrictedMode>\|\|!(?<restricted>\(0,[\w$]+\.[\w$]+\))\(\k<entry>\.plugin\.id\)\)&&!\k<set>\.has\(\k<entry>\.plugin\.id\)\)\}/g;
+  const pattern = /(?<prefix>function [\w$]+|[\w$]+:function)\((?<plugins>[\w$]+),(?<hidden>[\w$]+),(?<restrictedMode>[\w$]+)\)\{(?:if\(0===\k<hidden>\.length&&!\k<restrictedMode>\)return \k<plugins>;|(?<patched>\/\* linux-native-settings-component \*\/))let (?<set>[\w$]+)=new Set\(\k<hidden>\);return \k<plugins>\.filter\((?<entry>[\w$]+)=>(?<exclusion>!\("openai-bundled"===\k<entry>\.marketplaceName&&"computer-use"===\k<entry>\.plugin\.name\)&&)?\(!\k<restrictedMode>\|\|!(?<restricted>\(0,[\w$]+\.[\w$]+\))\(\k<entry>\.plugin\.id\)\)&&!\k<set>\.has\(\k<entry>\.plugin\.id\)\)\}/g;
   const matches = [...source.matchAll(pattern)];
   const markerCount = source.split(marker).length - 1;
   const patchedCount = matches.filter((match) => match.groups.patched != null).length;
@@ -59,18 +69,23 @@ function matchesNativeSettingsVisibilityContract(source) {
 function applyNativeSettingsVisibilityPatch(source) {
   const state = nativeSettingsVisibilityState(source);
   if (state.kind === "invalid") {
+    recordStrategy("native-settings-visibility", "none");
     throw new Error("Linux native Settings visibility contract missing or ambiguous");
   }
-  if (state.kind === "patched") return source;
+  if (state.kind === "patched") {
+    recordStrategy("native-settings-visibility", "already-applied");
+    return source;
+  }
   const { match, marker } = state;
-  const { property, fn, plugins, hidden, restrictedMode, set, entry, restricted } = match.groups;
-  const head = property == null ? `function ${fn}` : `${property}:function`;
-  const replacement = `${head}(${plugins},${hidden},${restrictedMode}){${marker}let ${set}=new Set(${hidden});return ${plugins}.filter(${entry}=>!("openai-bundled"===${entry}.marketplaceName&&"computer-use"===${entry}.plugin.name)&&(!${restrictedMode}||!${restricted}(${entry}.plugin.id))&&!${set}.has(${entry}.plugin.id))}`;
+  const { prefix, plugins, hidden, restrictedMode, set, entry, restricted } = match.groups;
+  const replacement = `${prefix}(${plugins},${hidden},${restrictedMode}){${marker}let ${set}=new Set(${hidden});return ${plugins}.filter(${entry}=>!("openai-bundled"===${entry}.marketplaceName&&"computer-use"===${entry}.plugin.name)&&(!${restrictedMode}||!${restricted}(${entry}.plugin.id))&&!${set}.has(${entry}.plugin.id))}`;
   const patched = source.slice(0, match.index) + replacement +
     source.slice(match.index + match[0].length);
   if (nativeSettingsVisibilityState(patched).kind !== "patched") {
+    recordStrategy("native-settings-visibility", "none");
     throw new Error("Linux native Settings visibility contract missing or ambiguous");
   }
+  recordStrategy("native-settings-visibility", "upstream");
   return patched;
 }
 

@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-feature-development
+name: Positive - add a custom Desktop feature
+description: New feature authoring and drift-proof tests belong to the custom build skill.
+tags: [trigger, positive]
+inputs:
+  prompt: "Add a disabled-by-default Linux feature to our ChatGPT Community branch, test it against the official bundle, and prepare the package."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_feature_development
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

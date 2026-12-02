@@ -68,7 +68,7 @@ mod tests {
         let mut config = crate::config::RuntimeConfig::default_with_paths(
             &crate::config::RuntimePaths::detect()?,
         );
-        config.app_executable_path = PathBuf::from("/opt/codex-desktop/ChatGPT");
+        config.app_executable_path = PathBuf::from("/opt/rosterloom/ChatGPT");
 
         assert!(!process_matches(
             std::process::id(),
@@ -107,11 +107,11 @@ mod tests {
 
     #[test]
     fn replaced_executable_of_another_path_is_not_mistaken_for_the_app() {
-        let expected = Path::new("/opt/codex-desktop/ChatGPT");
+        let expected = Path::new("/opt/rosterloom/ChatGPT");
 
         assert!(exe_link_matches(expected, expected));
         assert!(exe_link_matches(
-            Path::new("/opt/codex-desktop/ChatGPT (deleted)"),
+            Path::new("/opt/rosterloom/ChatGPT (deleted)"),
             expected
         ));
         assert!(!exe_link_matches(
@@ -119,11 +119,11 @@ mod tests {
             expected
         ));
         assert!(!exe_link_matches(
-            Path::new("/opt/codex-desktop/ChatGPT-helper (deleted)"),
+            Path::new("/opt/rosterloom/ChatGPT-helper (deleted)"),
             expected
         ));
         assert!(!exe_link_matches(
-            Path::new("/opt/codex-desktop/ChatGPT (deleted) (deleted)"),
+            Path::new("/opt/rosterloom/ChatGPT (deleted) (deleted)"),
             expected
         ));
     }

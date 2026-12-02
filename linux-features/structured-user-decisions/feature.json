@@ -1,0 +1,19 @@
+{
+  "id": "structured-user-decisions",
+  "title": "Structured User Decisions",
+  "description": "Build and stage a source-pinned Codex CLI with typed, version-bound blocking decisions, approvals, and non-authorizing feedback.",
+  "defaultEnabled": false,
+  "requires": [
+    "attention-alerts"
+  ],
+  "entrypoints": {
+    "stageHook": "./stage.sh"
+  },
+  "runtimeHooks": {
+    "launcher": {
+      "source": "launcher-hook.sh",
+      "name": "enable.sh",
+      "mode": "0755"
+    }
+  }
+}

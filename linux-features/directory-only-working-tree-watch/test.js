@@ -1593,6 +1593,21 @@ test("Watchbound packages stage from read-only source directories", async (t) =>
     "@gadicc/watchbound-node-linux-x64-gnu",
   ].map((name) => fixture.packages.get(name));
   for (const sourceDir of sourceDirs) fs.chmodSync(sourceDir, 0o555);
+  const copy = fs.cpSync;
+  let readOnlyCopies = 0;
+  function makeReadOnly(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isDirectory()) makeReadOnly(path.join(directory, entry.name));
+    }
+    fs.chmodSync(directory, 0o555);
+  }
+  t.mock.method(fs, "cpSync", (source, destination, options) => {
+    copy(source, destination, options);
+    if (path.basename(destination).includes(".codex-watchbound-")) {
+      makeReadOnly(destination);
+      readOnlyCopies += 1;
+    }
+  });
 
   try {
     const result = await stageWatchboundPackages(packageStageOptions(extractedDir, fixture, {
@@ -1608,10 +1623,83 @@ test("Watchbound packages stage from read-only source directories", async (t) =>
     fs.readFileSync(path.join(packageTarget(extractedDir, "watchbound"), "index.js"), "utf8"),
     "export const fixture = true;\n",
   );
+  assert.ok(readOnlyCopies > 0, "the staged copies were made read-only by the fixture");
+  assert.equal(fs.statSync(packageTarget(extractedDir, "watchbound")).mode & 0o755, 0o755,
+    "the staged package remains accessible and owner-writable");
   assert.deepEqual(
     fs.readdirSync(extractedDir).filter((name) => name.startsWith(".codex-watchbound-")),
     [],
   );
+});
+
+test("Watchbound staging cleans an owned read-only partial copy and preserves the copy error", async (t) => {
+  const extractedDir = tempDirectory(t, "watchbound-extracted-partial-");
+  writeExtractedAppRuntime(extractedDir);
+  const fixture = packageFixtureManifest(t);
+  const copy = fs.cpSync;
+  const expected = Object.assign(new Error("injected Watchbound copy failure"), { code: "EIO" });
+  let injected = false;
+  t.mock.method(fs, "cpSync", (source, destination, options) => {
+    if (!path.basename(destination).includes(".codex-watchbound-")) return copy(source, destination, options);
+    injected = true;
+    fs.mkdirSync(path.join(destination, "partial"), { recursive: true });
+    fs.writeFileSync(path.join(destination, "partial", "file"), "partial");
+    fs.chmodSync(path.join(destination, "partial"), 0o555);
+    fs.chmodSync(destination, 0o555);
+    throw expected;
+  });
+  await assert.rejects(stageWatchboundPackages(packageStageOptions(extractedDir, fixture, {
+    arch: "x64", materializePackage: fixtureMaterializer(fixture),
+  })), error => error === expected && error.code === "EIO");
+  assert.equal(injected, true);
+  assert.deepEqual(fs.readdirSync(extractedDir).filter(name => name.startsWith(".codex-watchbound-")), []);
+});
+
+test("Watchbound reports cleanup failure without losing the original copy error", async (t) => {
+  const extractedDir = tempDirectory(t, "watchbound-extracted-cleanup-");
+  writeExtractedAppRuntime(extractedDir);
+  const fixture = packageFixtureManifest(t);
+  const copy = fs.cpSync, remove = fs.rmSync;
+  const expected = Object.assign(new Error("injected copy failure"), { code: "EIO" });
+  let failedCleanup = false;
+  t.mock.method(fs, "cpSync", (source, destination, options) => {
+    if (!path.basename(destination).includes(".codex-watchbound-")) return copy(source, destination, options);
+    throw expected;
+  });
+  t.mock.method(fs, "rmSync", (target, options) => {
+    if (!failedCleanup && path.basename(target).includes(".codex-watchbound-")) {
+      failedCleanup = true;
+      throw Object.assign(new Error("injected cleanup failure"), { code: "EACCES" });
+    }
+    return remove(target, options);
+  });
+  await assert.rejects(stageWatchboundPackages(packageStageOptions(extractedDir, fixture, {
+    arch: "x64", materializePackage: fixtureMaterializer(fixture),
+  })), error => error.code === "EIO" && error.cause === expected && /cleanup failure/.test(error.message));
+  assert.equal(failedCleanup, true);
+});
+
+test("Watchbound temporary copy preserves source directory access under a restrictive umask", async (t) => {
+  const extractedDir = tempDirectory(t, "watchbound-extracted-umask-");
+  writeExtractedAppRuntime(extractedDir);
+  const fixture = packageFixtureManifest(t);
+  for (const sourceDir of fixture.packages.values()) fs.chmodSync(sourceDir, 0o755);
+  const copy = fs.cpSync, stagingModes = [];
+  t.mock.method(fs, "cpSync", (source, destination, options) => {
+    if (path.basename(destination).includes(".codex-watchbound-"))
+      stagingModes.push(fs.statSync(destination).mode & 0o777);
+    return copy(source, destination, options);
+  });
+  const previous = process.umask(0o077);
+  try {
+    await stageWatchboundPackages(packageStageOptions(extractedDir, fixture, {
+      arch: "x64", materializePackage: fixtureMaterializer(fixture),
+    }));
+    assert.ok(stagingModes.length > 0);
+    assert.ok(stagingModes.every(mode => mode === 0o755));
+  } finally {
+    process.umask(previous);
+  }
 });
 
 test("verified Watchbound packages stage idempotently into app node_modules", async (t) => {
@@ -2141,6 +2229,7 @@ test("the default package commit copies nested and hidden entries into its reser
   const nativeBytes = Buffer.from([0, 255, 127, 10]);
   writeFile(path.join(sourceDir, ".metadata"), "metadata\n");
   writeFile(path.join(sourceDir, "lib", "nested", "owned"), "owned\n", 0o755);
+  fs.chmodSync(path.join(sourceDir, "lib", "nested", "owned"), 0o755);
   writeFile(path.join(sourceDir, "native.node"), nativeBytes);
   fs.mkdirSync(path.join(sourceDir, "empty"));
   let reservation;

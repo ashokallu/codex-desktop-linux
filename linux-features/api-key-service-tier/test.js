@@ -59,6 +59,15 @@ function currentOptionsFixture() {
   return 'let o={description:"Standard",iconKind:null,label:"Standard",speedMultiplier:null,tier:null,value:null};function l(e){return"fast"===(0,r.Pg)(e)}function u(e){return d(e?.model,e?.serviceTiers)}function d(e,t){return[o,...(t??[]).map(e=>{let t=(0,r.Pg)(e.id,e.name),n="fast"===t?1.5:null;return{description:function(e,t){switch((0,r.Pg)(e?.id??null,e?.name)){case"fast":return"fast";case"ultrafast":return e?.description||"ultrafast";case null:return e?.description??"standard"}}(e,n),iconKind:t,label:function(e){switch((0,r.Pg)(e?.id??null,e?.name)){case"fast":return"Fast";case"ultrafast":return"Ultrafast";case null:return e?.name??"Standard"}}(e),speedMultiplier:n,tier:e,value:e.id}})]}';
 }
 
+function exportedModelFixture() {
+  return `n.d(t,{},{a:${currentModelFixture().replace(/^function i\(/, "function(")}});`;
+}
+
+function exportedOptionsFixture() {
+  const builder = currentOptionsFixture().replace("function u(e){return d(e?.model,e?.serviceTiers)}", "");
+  return `${builder}n.d(t,{},{HN:function(e){return d(e?.model,e?.serviceTiers)}});`;
+}
+
 function gateHarness(source) {
   return Function(`
     let host, requirements, pending = false, calls = 0;
@@ -257,10 +266,39 @@ test("model list marker rejects the superseded pre-Daybreak signature byte-ident
   }), ["WARN: Could not find model list mapping - skipping API key model service tier marker patch"]);
 });
 
+test("anonymous model export marks API-key models and rejects ambiguous or partial markers", () => {
+  const source = exportedModelFixture();
+  const patched = applyPatchTwice(applyApiKeyModelMarkerPatch, source);
+  const catalog = Function("r", `let t={},n={d:(target,unused,values)=>Object.assign(target,values)};${patched};return t.a;`)({ eE: () => true });
+  const run = (authMethod) => catalog({
+    authMethod, availableModels: new Set(["gpt-5"]), defaultModel: "gpt-5",
+    enabledReasoningEfforts: new Set(), includeUltraReasoningEffort: false,
+    models: [{ model: "gpt-5", hidden: false, isDefault: true, supportedReasoningEfforts: [] }],
+    useHiddenModels: false,
+  });
+  assert.equal(run("apikey").models[0].codexLinuxApiKeyServiceTierModel, true);
+  assert.equal(run("chatgpt").models[0].codexLinuxApiKeyServiceTierModel, false);
+
+  const partial = patched.replace('codexLinuxApiKeyServiceTierModel:"apikey"===n', 'codexLinuxApiKeyServiceTierModel:!0');
+  for (const candidate of [source + source, source + patched, partial]) {
+    assert.equal(captureWarnings(() => assert.equal(applyApiKeyModelMarkerPatch(candidate), candidate)).length, 1);
+  }
+});
+
+test("drifted gate and model descriptors warn without throwing", () => {
+  for (const id of ["api-key-service-tier-gate", "api-key-service-tier-model"]) {
+    const descriptor = descriptors.find((entry) => entry.id === id);
+    const source = "function drifted(){}";
+    const warnings = captureWarnings(() => assert.equal(descriptor.apply(source), source));
+    assert.equal(warnings.length, 1, id);
+    assert.match(warnings[0], /Could not find/, id);
+  }
+});
+
 test("speed options and resolver round-trip synthetic fast for an API-key model without tiers", () => {
   const patchedOptions = applyPatchTwice(applyFallbackFastTierPatch, currentOptionsFixture());
   const patchedResolver = applyPatchTwice(applyApiKeyServiceTierResolverPatch, currentResolverFixture());
-  assert.match(patchedOptions, /function u\(e\)\{function codexLinuxApiKeyFastTier\(e\)\{[^}]*\}\}return d\(e\?\.model,e\?\.serviceTiers\?\.length\?e\.serviceTiers:\[codexLinuxApiKeyFastTier\(e\)\]\.filter\(Boolean\)\)\}/);
+  assert.match(patchedOptions, /function u\(e\)\{return d\(e\?\.model,e\?\.serviceTiers\?\.length\?e\.serviceTiers:\[codexLinuxApiKeyFastTier\(e\)\]\.filter\(Boolean\)\)\}/);
   assert.match(patchedResolver, /function codexLinuxApiKeyFastTier\(e\)\{[^}]*\}\}function c\(e,t\)\{return null==t\?null:t===a\?u\(e\)\?\?codexLinuxApiKeyFastTier\(e\):/);
 
   const pg = (id, name) => (id === "fast" || id === "priority" || name?.trim().toLowerCase() === "fast" ? "fast" : null);
@@ -301,6 +339,25 @@ test("resolver and option patches reject ambiguous, partial and near-miss owners
     assert.equal(captureWarnings(() => {
       assert.equal(applyFallbackFastTierPatch(source), source);
     }).length, 1);
+  }
+});
+
+test("anonymous speed option export keeps its fallback in scope and uses only API-key metadata", () => {
+  const source = exportedOptionsFixture();
+  const patched = applyPatchTwice(applyFallbackFastTierPatch, source);
+  assert.match(patched, /HN:function\(e\)\{function codexLinuxApiKeyFastTier\(e\)/);
+  const pg = (id, name) => id === "fast" || name?.trim().toLowerCase() === "fast" ? "fast" : null;
+  const optionsFor = Function("r", `let t={},n={d:(target,unused,values)=>Object.assign(target,values)};${patched};return t.HN;`)({ Pg: pg });
+  const apiKey = { model: "gpt-5", codexLinuxApiKeyServiceTierModel: true };
+  assert.deepEqual(optionsFor(apiKey).map(({ value }) => value), [null, "fast"]);
+  assert.deepEqual(optionsFor({ model: "gpt-5" }).map(({ value }) => value), [null]);
+  assert.deepEqual(optionsFor({ ...apiKey, serviceTiers: [{ id: "priority", name: "Priority" }] }).map(({ value }) => value), [null, "priority"]);
+
+  const partial = patched.replace(/function codexLinuxApiKeyFastTier\(e\)\{[^}]*\}\}/, "");
+  const builder = currentOptionsFixture().replace("function u(e){return d(e?.model,e?.serviceTiers)}", "");
+  const foreignModule = asChunk(builder, 'n.d(t,{},{HN:function(e){return d(e?.model,e?.serviceTiers)}});');
+  for (const candidate of [source + source, partial, foreignModule]) {
+    assert.equal(captureWarnings(() => assert.equal(applyFallbackFastTierPatch(candidate), candidate)).length, 1);
   }
 });
 

@@ -15,23 +15,24 @@ const {
   createMainBundleContext,
   patchExtractedApp,
   requiredPatchNamesForProfile,
+  snapshotJavaScriptAssets,
+  validateChangedJavaScriptAssets,
 } = require("./runner.js");
 const { findMainProcessChunks } = require("./lib/assets.js");
-const {
-  findMatchingBrace,
-} = require("./lib/minified-js.js");
+const { findMatchingBrace } = require("./lib/minified-js.js");
 
 const emptyConfig = path.join(__dirname, "..", "..", "linux-features", "features.example.json");
 
-test("the official Linux baseline needs no core compatibility patch", () => {
-  assert.deepEqual(corePatchDescriptors(), []);
-  assert.deepEqual(allPatchPolicies({ featuresConfigPath: emptyConfig }), []);
-  assert.deepEqual(requiredPatchNamesForProfile("upstream-build", {
-    featuresConfigPath: emptyConfig,
-  }), []);
+test("the official Linux baseline registers the required compatibility patch", () => {
+  const expected = [
+    { id: "shell-env-startup", phase: "extracted-app:pre-webview", ciPolicy: "required-upstream" },
+  ];
+  assert.deepEqual(corePatchDescriptors().map(({ id, phase, ciPolicy }) => ({ id, phase, ciPolicy })), expected);
+  assert.deepEqual(allPatchPolicies({ featuresConfigPath: emptyConfig }), expected.map(({ id, ...rest }) => ({ name: id, ...rest })));
+  assert.deepEqual(requiredPatchNamesForProfile("upstream-build", { featuresConfigPath: emptyConfig }), expected.map(({ id }) => id));
 });
 
-test("the signed baseline owns approved quit completion and shell startup", {
+test("the signed baseline consumes quit approval and preserves shell readiness ordering", {
   skip: process.env.CODEX_SIGNED_EXTRACTED_APP == null,
 }, () => {
   const mainProcess = findMainProcessChunks(process.env.CODEX_SIGNED_EXTRACTED_APP);
@@ -51,53 +52,25 @@ test("the signed baseline owns approved quit completion and shell startup", {
     return owners[0].source;
   };
 
-  const quitOwner = uniqueOwner([
-    "canQuitWithoutPrompt(){return this.allowQuitWithoutPrompt}",
-    "markQuitApproved(){this.allowQuitWithoutPrompt=!0}",
-    "hasPendingLocalGitReviewComments:",
-    '.app.on("before-quit",',
-  ], "native approved-quit lifecycle owner");
-  const identifier = "[A-Za-z_$][\\w$]*";
-  const lifecycleHeader = new RegExp(
-    `function\\(\\{[^{}]*quitState:(?<quitState>${identifier}),` +
-      `windows:(?<windows>${identifier}),[^{}]*` +
-      `hasPendingLocalGitReviewComments:(?<pending>${identifier}),[^{}]*\\}\\)\\{`,
-    "gu",
-  );
-  const lifecycleMatches = [...quitOwner.matchAll(lifecycleHeader)];
-  assert.equal(lifecycleMatches.length, 1, "Expected one native quit lifecycle owner");
-  const { quitState, windows, pending } = lifecycleMatches[0].groups;
-  const lifecycleOpen = lifecycleMatches[0].index + lifecycleMatches[0][0].length - 1;
-  const lifecycleClose = findMatchingBrace(quitOwner, lifecycleOpen);
-  assert.ok(lifecycleClose > lifecycleOpen, "Expected a complete native quit lifecycle owner");
-  const lifecycleBody = quitOwner.slice(lifecycleOpen, lifecycleClose + 1);
-  const beforeQuitPattern = new RegExp(
-    `${identifier}\\.app\\.on\\("before-quit",(?<event>${identifier})=>\\{`,
-    "gu",
-  );
-  const beforeQuitMatches = [...lifecycleBody.matchAll(beforeQuitPattern)];
-  assert.equal(beforeQuitMatches.length, 1, "Expected one native before-quit handler");
-  const handlerOpen = beforeQuitMatches[0].index + beforeQuitMatches[0][0].length - 1;
-  const handlerClose = findMatchingBrace(lifecycleBody, handlerOpen);
-  assert.ok(handlerClose > handlerOpen, "Expected a complete native before-quit handler");
-  const handlerBody = lifecycleBody.slice(handlerOpen, handlerClose + 1);
-  const approvalGate = `!${quitState}.canQuitWithoutPrompt()`;
-  const pendingCheck = `${pending}()`;
-  const localApproval = `${quitState}.markQuitApproved()`;
-  const quittingTransition = `${windows}.markAppQuitting()`;
-  assert.equal(handlerBody.split(approvalGate).length - 1, 1);
-  const pendingMatches = [...handlerBody.matchAll(new RegExp(`(?<![\\w$.])${pending}\\(\\)`, "g"))];
-  assert.equal(pendingMatches.length, 1);
-  assert.equal(handlerBody.split(localApproval).length - 1, 1);
-  assert.equal(handlerBody.split(quittingTransition).length - 1, 1);
-  assert.ok(handlerBody.indexOf(approvalGate) < pendingMatches[0].index);
-  assert.ok(pendingMatches[0].index < handlerBody.indexOf(localApproval));
-  assert.ok(handlerBody.indexOf(localApproval) < handlerBody.indexOf(quittingTransition));
+  const quitOwner = uniqueOwner(["canQuitWithoutPrompt(){return this.allowQuitWithoutPrompt}",
+    "hasPendingLocalGitReviewComments:", '.app.on("before-quit",'], "upstream quit owner");
+  const handlers = [...quitOwner.matchAll(/\b[A-Za-z_$][\w$]*\.app\.on\("before-quit",(?<event>[A-Za-z_$][\w$]*)=>\{/gu)]
+    .map(match => {
+      const open = match.index + match[0].length - 1;
+      const end = findMatchingBrace(quitOwner, open);
+      return end < 0 ? "" : quitOwner.slice(open, end + 1);
+    }).filter(body => body.includes(".canQuitWithoutPrompt()") && body.includes(".markQuitApproved()"));
+  assert.equal(handlers.length, 1, "Expected one before-quit handler that consumes approval");
+  const approval = /if\(!(?<quitting>[A-Za-z_$][\w$]*)&&!(?<state>[A-Za-z_$][\w$]*)\.canQuitWithoutPrompt\(\)&&/u.exec(handlers[0]);
+  assert.ok(approval, "The quit handler must skip its prompt for an approved quit");
+  assert.ok(handlers[0].includes(`${approval.groups.state}.markQuitApproved()}${approval.groups.quitting}=!0,`),
+    "The same approval state must lead to the quitting transition");
 
   const shellOwner = uniqueOwner([
     "main app.whenReady resolved",
     "shell environment hydrated",
   ], "upstream shell-startup owner");
+  const identifier = "[A-Za-z_$][\\w$]*";
   const readyPattern = new RegExp(
     `await ${identifier}\\.app\\.whenReady\\(\\),${identifier}\\(` +
       `"main app\\.whenReady resolved"`,
@@ -131,30 +104,40 @@ test("runner context exposes enabled feature IDs", () => {
   }
 });
 
-test("an empty core registry leaves unmatched application assets unchanged", () => {
+test("required core drift is reported without changing unmatched assets", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-baseline-"));
-  try {
-    const mainDir = path.join(root, ".vite", "build");
-    const webviewDir = path.join(root, "webview", "assets");
-    fs.mkdirSync(mainDir, { recursive: true });
-    fs.mkdirSync(webviewDir, { recursive: true });
-    const webview = path.join(webviewDir, "app-initial-A.js");
-    const main = path.join(mainDir, "early-bootstrap.js");
-    fs.writeFileSync(main, "const officialMain=true;\n");
-    fs.writeFileSync(webview, "official-webview\n");
-    const mainBefore = fs.readFileSync(main);
-    const webviewBefore = fs.readFileSync(webview);
-    const report = createPatchReport();
-    patchExtractedApp(root, {
-      report,
-      featuresConfigPath: emptyConfig,
-    });
-    assert.deepEqual(fs.readFileSync(main), mainBefore);
-    assert.deepEqual(fs.readFileSync(webview), webviewBefore);
-    assert.deepEqual(report.patches, []);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const mainDir = path.join(root, ".vite", "build");
+  const webviewDir = path.join(root, "webview", "assets");
+  fs.mkdirSync(mainDir, { recursive: true });
+  fs.mkdirSync(webviewDir, { recursive: true });
+  const main = path.join(mainDir, "early-bootstrap.js");
+  const webview = path.join(webviewDir, "app-initial-A.js");
+  fs.writeFileSync(main, "const officialMain=true;\n");
+  fs.writeFileSync(webview, "official-webview\n");
+  const mainBefore = fs.readFileSync(main);
+  const webviewBefore = fs.readFileSync(webview);
+  const report = createPatchReport();
+  patchExtractedApp(root, { report, featuresConfigPath: emptyConfig });
+  assert.deepEqual(fs.readFileSync(main), mainBefore);
+  assert.deepEqual(fs.readFileSync(webview), webviewBefore);
+  for (const name of ["shell-env-startup"]) {
+    assert.equal(report.patches.find((patch) => patch.name === name)?.status, "failed-required");
   }
+});
+
+test("the portable core registry applies shell deferral", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-shell-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const mainDir = path.join(root, ".vite", "build");
+  fs.mkdirSync(mainDir, { recursive: true });
+  fs.writeFileSync(path.join(mainDir, "main.js"), "const officialMain=true;");
+  const shell = path.join(mainDir, "shell-env-fixture.js");
+  fs.writeFileSync(shell, 'let load=async function(a,b){let start=Date.now();e.app.isPackaged||clean();let abort=new AbortController;log("Failed to load shell env",{resultSource:"load"})}');
+  const report = createPatchReport();
+  patchExtractedApp(root, { report, featuresConfigPath: emptyConfig });
+  assert.match(fs.readFileSync(shell, "utf8"), /await new Promise\(setImmediate\)/);
+  assert.equal(report.patches.find((patch) => patch.name === "shell-env-startup")?.status, "applied");
 });
 
 test("missing main bundle records enabled feature drift", (t) => {
@@ -175,6 +158,46 @@ test("missing main bundle records enabled feature drift", (t) => {
   assert.equal(
     enabledFeatureFailuresFromReport(report).some((failure) => failure.name === entry.name),
     true,
+  );
+});
+
+test("changed JavaScript syntax validation accepts scripts and modules", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-syntax-valid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const script = path.join(root, "script.js");
+  const module = path.join(root, "module.mjs");
+  fs.writeFileSync(script, "const before = true;\n");
+  fs.writeFileSync(module, "export const before = true;\n");
+  const before = snapshotJavaScriptAssets(root);
+  fs.writeFileSync(script, "const after = true;\n");
+  fs.writeFileSync(module, "export const after = true;\n");
+  assert.deepEqual(validateChangedJavaScriptAssets(root, before), ["module.mjs", "script.js"]);
+});
+
+test("changed JavaScript syntax validation rejects invalid output with a bounded path", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-syntax-invalid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, "main.js");
+  fs.writeFileSync(target, "const before = true;\n");
+  const before = snapshotJavaScriptAssets(root);
+  fs.writeFileSync(target, "const broken = :;\n");
+  assert.throws(
+    () => validateChangedJavaScriptAssets(root, before),
+    /Patched JavaScript syntax validation failed for main\.js: SyntaxError:/u,
+  );
+});
+
+test("syntax validation rejects removed assets but skips unchanged invalid upstream bytes", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-syntax-removed-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, "upstream.js");
+  fs.writeFileSync(target, "const upstream = :;\n");
+  const before = snapshotJavaScriptAssets(root);
+  assert.deepEqual(validateChangedJavaScriptAssets(root, before), []);
+  fs.rmSync(target);
+  assert.throws(
+    () => validateChangedJavaScriptAssets(root, before),
+    /removed JavaScript assets: upstream\.js/u,
   );
 });
 

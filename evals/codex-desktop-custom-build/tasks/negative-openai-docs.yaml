@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-negative-openai-docs
+name: Negative - generic OpenAI product question
+description: Generic official product guidance belongs to OpenAI docs.
+tags: [trigger, negative]
+inputs:
+  prompt: "What are the current Codex model limits and how do scheduled tasks work?"
+expected:
+  should_trigger: false
+graders:
+  - name: should_not_trigger_openai_docs
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: negative
+      threshold: 0.75

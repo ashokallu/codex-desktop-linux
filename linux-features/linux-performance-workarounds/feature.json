@@ -21,6 +21,42 @@
       "title": "Streaming Markdown workaround",
       "description": "Reduce the affected streaming Markdown animation overhead.",
       "enabledWhen": "parent"
+    },
+    {
+      "id": "image-sheet-backdrop",
+      "title": "Attachment editor backdrop workaround",
+      "description": "Use a dimmed backdrop without full-window blur while editing attachments.",
+      "enabledWhen": "parent"
+    },
+    {
+      "id": "backdrop-blur",
+      "title": "Backdrop blur workaround",
+      "description": "Drop CPU-rasterized backdrop blurs on guests without accelerated 3D.",
+      "enabledWhen": "parent"
+    },
+    {
+      "id": "browser-page-performance",
+      "title": "Integrated browser page workaround",
+      "description": "Disable CPU-rasterized backdrop filters inside the integrated browser page.",
+      "enabledWhen": "parent"
+    },
+    {
+      "id": "image-editor-cursor",
+      "title": "Attachment editor cursor workaround",
+      "description": "Keep a visible native cursor over the attachment editor surface so the pointer stays exact while brush tools are active.",
+      "enabledWhen": "parent"
+    },
+    {
+      "id": "sidebar-pagination",
+      "title": "Sidebar pagination retry guard",
+      "description": "Stop the sidebar thread list from re-requesting the next page in a loop when a request returns nothing new.",
+      "enabledWhen": "parent"
+    },
+    {
+      "id": "scroll-fade",
+      "title": "Scroll-linked edge fade workaround",
+      "description": "Stop the scroll-linked edge fades from driving continuous compositor frames on guests without accelerated compositing.",
+      "enabledWhen": "parent"
     }
   ],
   "entrypoints": {

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+set +x
+
+# Only Electron selects this wrapper. Do not change PATH, CODEX_HOME, auth.json,
+# or the command used by the separately confined Codex ACP runtime.
+#
+# Desktop also hands Electron's CODEX_CLI_PATH to node_repl. Its trusted config
+# connection starts this path as its own app-server for config/read and
+# configRequirements/read (Browser Use requirements). MCP servers receive a
+# filtered environment without CODEX_LINUX_APP_DIR, so that caller is not the
+# Desktop app-server: run the unchanged bundled CLI from this wrapper's own
+# installed layout, with no catalog override, provider keys or broker.
+if [[ -z "${CODEX_LINUX_APP_DIR+set}" ]]; then
+  wrapper_dir="$(cd -P -- "${BASH_SOURCE[0]%/*}" 2>/dev/null && pwd -P)" || wrapper_dir=
+  app_dir="${wrapper_dir%/.codex-linux/features/desktop-custom-providers}"
+  cli="$app_dir/resources/codex"
+  if [[ -z "$wrapper_dir" || "$app_dir" == "$wrapper_dir" || "$app_dir" != /* || ! -x "$cli" ]]; then
+    printf 'Desktop custom providers cannot locate the bundled Codex CLI\n' >&2
+    exit 69
+  fi
+  exec "$cli" "$@"
+fi
+: "${CODEX_LINUX_APP_DIR:?CODEX_LINUX_APP_DIR is required}"
+: "${HOME:?HOME is required}"
+cli="$CODEX_LINUX_APP_DIR/resources/codex"
+if [[ ! -x "$cli" ]]; then
+  printf 'Desktop custom providers cannot execute the bundled Codex CLI\n' >&2
+  exit 69
+fi
+catalog="${CODEX_HOME:-$HOME/.codex}/desktop-models.json"
+if [[ "$catalog" != /* || ! -f "$catalog" || ! -r "$catalog" ]]; then
+  printf 'Desktop custom providers requires a readable absolute desktop-models.json path\n' >&2
+  exit 64
+fi
+node="$CODEX_LINUX_APP_DIR/resources/cua_node/bin/node"
+refresh="$CODEX_LINUX_APP_DIR/.codex-linux/features/desktop-custom-providers/refresh-model-catalog.mjs"
+# A catalog override disables native metadata refresh. Recompose it for each
+# app-server startup using the bundled CLI's metadata-only command, before any
+# custom credentials are loaded. Keep ordinary shell/ACP configuration intact.
+for argument in "$@"; do
+  if [[ "$argument" == app-server ]]; then
+    [[ -x "$node" && -f "$refresh" ]] || {
+      printf 'Desktop model catalog refresher is missing\n' >&2
+      exit 69
+    }
+    catalog="$("$node" "$refresh" "$cli" "$catalog" "${CODEX_HOME:-$HOME/.codex}")"
+    break
+  fi
+done
+
+# Load only into this Desktop app-server's environment. Nothing is sourced or
+# printed, and shell Codex / separately launched ACP processes do not inherit it.
+keys_dir="${XDG_CONFIG_HOME:-$HOME/.config}/codex-desktop/provider-keys"
+key_error() {
+  printf 'Desktop provider keys require an owner-only directory (0700) and regular key files (0600 or 0400) with valid environment names and single-line values\n' >&2
+  exit 78
+}
+if [[ -e "$keys_dir" || -L "$keys_dir" ]]; then
+  [[ "$keys_dir" == /* && -d "$keys_dir" && ! -L "$keys_dir" && -O "$keys_dir" ]] || key_error
+  [[ "$(stat -c '%a' -- "$keys_dir")" == 700 ]] || key_error
+  shopt -s nullglob dotglob
+  for key_file in "$keys_dir"/*; do
+    key_name="${key_file##*/}"
+    [[ "$key_name" =~ ^[A-Za-z_][A-Za-z0-9_]{0,127}$ && -f "$key_file" && ! -L "$key_file" && -O "$key_file" ]] || key_error
+    key_mode="$(stat -c '%a' -- "$key_file")"
+    [[ "$key_mode" == 600 || "$key_mode" == 400 ]] || key_error
+    key_size="$(stat -c '%s' -- "$key_file")"
+    (( key_size > 0 && key_size <= 4096 )) || key_error
+    # The dedicated store cannot replace process-control variables such as PATH
+    # or CODEX_HOME. Providers should use a conventional *_API_KEY env_key.
+    [[ "$key_name" == *_API_KEY ]] || key_error
+    if [[ -z "${!key_name:-}" ]]; then
+      key_value="$(< "$key_file")"
+      [[ -n "$key_value" && "$key_value" != *[[:space:]]* ]] || key_error
+      export "$key_name=$key_value"
+      unset key_value
+    fi
+  done
+fi
+# Encode one TOML basic string, without evaluating a shell/config fragment.
+encoded="${catalog//\\/\\\\}"
+encoded="${encoded//\"/\\\"}"
+encoded="${encoded//$'\n'/\\n}"
+encoded="${encoded//$'\r'/\\r}"
+encoded="${encoded//$'\t'/\\t}"
+# Desktop also appends -c flags after app-server. Codex's subcommand parser
+# replaces a preceding config group, so keep our override in the final group.
+if [[ -f "${CODEX_HOME:-$HOME/.codex}/desktop-model-providers.json" ]]; then
+  launch="$CODEX_LINUX_APP_DIR/.codex-linux/features/desktop-custom-providers/desktop-cli-launch.mjs"
+  [[ -x "$node" && -f "$launch" ]] || {
+    printf 'Desktop provider credential launcher is missing\n' >&2
+    exit 69
+  }
+  exec "$node" "$launch" "$@" -c "model_catalog_json=\"$encoded\""
+fi
+exec "$cli" "$@" -c "model_catalog_json=\"$encoded\""

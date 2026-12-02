@@ -1,0 +1,337 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const vm = require("node:vm");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { applyAcpHostMainBridgePatch, readAcpTurnHistory, ROUTES } = require("./host-main-bridge.js");
+const { applyAgentWorkspaceMainBridgePatch } = require("../agent-workspace/patch.js");
+
+const source = [
+  'exports.ids=[45],exports.modules={35575(e,t,r){"use strict";r.d(t,{V:()=>ViewMessageHandler});',
+  "class ViewMessageHandler{hostId;windowManager;chunkedMessageSender;fetchWrapper;globalState;",
+  "constructor(e,t,r){this.fetchWrapper=e,this.globalState=t,this.chunkedMessageSender=r}",
+  'async handleMessage(e,t){switch(t.type){case"fetch":await this.fetchWrapper.handleRequest(e,t);break;',
+  'case"cancel-fetch":this.fetchWrapper.cancelRequest(e,t);break}}}',
+  "}};\n//# sourceMappingURL=early-bootstrap-45.js.map",
+].join("");
+
+test("current host fetch route dispatches ACP requests and forwards other requests", async () => {
+  const patched = applyAcpHostMainBridgePatch(source);
+  assert.notEqual(patched, source);
+  assert.equal(applyAcpHostMainBridgePatch(patched), patched);
+  assert.doesNotThrow(() => new vm.Script(patched));
+  const sandbox = {
+    exports: {}, process: { env: {} }, Buffer,
+    require(name) {
+      if (name === "electron") return { app: { on() {}, quit() {} } };
+      if (name === "node:module") return {};
+      return require(name);
+    },
+  };
+  vm.runInNewContext(patched + ';this.Handler=(()=>{let t={};exports.modules[35575]({},t,{d:(e,g)=>Object.entries(g).forEach(([k,f])=>Object.defineProperty(e,k,{get:f}))});return t.V})();', sandbox);
+  const calls = [], replies = [], forwarded = [];
+  sandbox.__codexLinuxAcpHostRouteV1 = async (action, params) => { calls.push([action, params]); return { ok: true, json: { received: params } }; };
+  const host = new sandbox.Handler({ handleRequest: async (_view, message) => forwarded.push(message.url) }, {},
+    { sendInlineMessageForView: (_view, message) => replies.push(message) });
+  const connection = { hostId: 'local', connection: {}, isLocalAppServerConnection: () => true,
+    async listThreadTurns() { return { data: [{ id: 'turn', status: 'completed', items: [] }], nextCursor: null }; } };
+  host.appServerConnectionRegistry = { getMaybeConnection: () => connection };
+  const view = { id: 7 };
+  await host.handleMessage(view, { type: "fetch", requestId: "1", url: `vscode://codex/${ROUTES.list}`, body: '{"taskId":"task"}' });
+  await host.handleMessage(view, { type: "fetch", requestId: "2", url: `vscode://codex/${ROUTES.list}`, body: "{" });
+  await host.handleMessage(view, { type: "fetch", requestId: "3", url: "vscode://codex/other", body: "{}" });
+  await host.handleMessage(view, { type: "fetch", requestId: "4", url: `vscode://codex/${ROUTES.turnHistory}`, body: '{"conversationId":"task"}' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "list");
+  assert.equal(calls[0][1].taskId, "task");
+  assert.deepEqual(JSON.parse(replies[0].bodyJsonString), { ok: true, json: { received: { taskId: "task" } } });
+  assert.equal(replies[1].responseType, "error");
+  assert.deepEqual(JSON.parse(replies[2].bodyJsonString), { ok: true, json: { turns: [{ turnId: 'turn', status: 'completed' }], nextCursor: null } });
+  assert.deepEqual(forwarded, ["vscode://codex/other"]);
+});
+
+test("current host fetch route refuses ambiguous ownership", () => {
+  const ambiguous = source + source;
+  assert.equal(applyAcpHostMainBridgePatch(ambiguous), ambiguous);
+});
+
+test("the ACP-off host loads only the stored activity reader", async t => {
+  const feature = await fs.mkdtemp(path.join(os.tmpdir(), "acp-off-host-"));
+  t.after(() => fs.rm(feature, { recursive: true, force: true }));
+  await fs.writeFile(path.join(feature, "host-runtime.mjs"),
+    'export async function createStoredAcpActivityReader(){return {list:async p=>({ok:true,json:{children:[{parentTaskId:p.conversationId}],storedOnly:true}}),read:async p=>({ok:true,json:{child:{childId:p.childId},storedOnly:true}})}};' +
+    'export async function createAcpChildTaskRouter(){throw Error("router must not start")};');
+  const sandbox = { exports: {}, process: { env: { CODEX_LINUX_ACP_TASK_UI_FEATURE_DIR: feature } }, Buffer,
+    require(name) {
+      if (name === "electron") return { app: { on() {}, quit() {} } };
+      if (name === "node:module") return {};
+      return require(name);
+    } };
+  sandbox.require.cache = {};
+  const script = new vm.Script(applyAcpHostMainBridgePatch(source),
+    { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER });
+  script.runInNewContext(sandbox);
+  const route = sandbox.__codexLinuxAcpHostRouteV1;
+  const result = await route("list", { conversationId: "task" });
+  assert.equal(result.ok, true);
+  assert.equal(result.json.storedOnly, true);
+  assert.equal(result.json.children[0].parentTaskId, "task");
+  assert.equal((await route("read", { conversationId: "task", childId: "child" })).json.storedOnly, true);
+  assert.equal((await route("list", { conversationId: "task", grantOnly: true })).ok, false);
+  assert.equal((await route("send", { conversationId: "task" })).ok, false);
+});
+
+test("both ACP bridges preserve exact-turn interruption while ACP is off", async t => {
+  const { rendererBridgeSource } = require("./host-renderer-bridge.js");
+  const feature = await fs.mkdtemp(path.join(os.tmpdir(), "acp-off-control-"));
+  t.after(() => fs.rm(feature, { recursive: true, force: true }));
+  await fs.writeFile(path.join(feature, "host-runtime.mjs"), `
+    export function createStoredAcpActivityReader() {
+      return { read: ({ childId, conversationId }) => ({ ok: true, json: {
+        storedOnly: true, child: { childId, parentTaskId: conversationId, messages: [] },
+      } }) };
+    }
+    let turn = "running-turn";
+    export function createAcpChildTaskRouter() {
+      return { async route(action, params) {
+        if (action === "eligibleAgents") return { ok: true, json: { agents: [] } };
+        if (params.conversationId !== "parent" || params.childId !== "child")
+          return { ok: false, error: "unavailable" };
+        if (action === "read" && params.interruptControlOnly === true && turn) {
+          return { ok: true, json: { childId: params.childId, conversationId: params.conversationId,
+            messageId: turn, interrupt: true, interrupting: false, steer: true } };
+        }
+        if (action === "interruptTurn" && turn && params.messageId === turn) {
+          turn = null;
+          return { ok: true, json: { childId: params.childId, interrupted: true, sessionRetained: true } };
+        }
+        return { ok: false, error: "unavailable" };
+      } };
+    }
+  `);
+  const main = { exports: {}, process: { env: {
+    CODEX_LINUX_ACP_TASK_UI_FEATURE_DIR: feature, CODEX_LINUX_ACP_CHILD_TASK_ROOT: feature,
+  } }, Buffer, require(name) {
+    if (name === "electron") return { app: { on() {}, quit() {} } };
+    if (name === "node:module") return {};
+    return require(name);
+  } };
+  main.require.cache = {};
+  new vm.Script(applyAcpHostMainBridgePatch(source),
+    { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER }).runInNewContext(main);
+  const route = main.__codexLinuxAcpHostRouteV1;
+  const scope = { conversationId: "parent", childId: "child" };
+  const cold = await route("read", scope);
+  assert.equal(cold.json.storedOnly, true);
+  assert.equal(cold.json.liveInterruptControl, undefined);
+  assert.match((await route("interruptTurn", { ...scope, messageId: "running-turn" })).error, /ACP is off/);
+
+  await route("setAcpStartupEnabled", { enabled: true });
+  assert.equal((await route("eligibleAgents", {})).ok, true);
+  const renderer = {
+    document: { addEventListener() {}, dispatchEvent() {} },
+    setTimeout: () => 0, clearTimeout() {},
+    setInterval: () => ({ unref() {} }), clearInterval() {},
+    Event: class { constructor(type) { this.type = type; } },
+    __fixtureRequire: () => ({ createHostRequest: (endpoint, { params }) =>
+      route(Object.keys(ROUTES).find(key => ROUTES[key] === endpoint), params) }),
+  };
+  renderer.__fixtureRequire.e = () => Promise.resolve();
+  vm.runInNewContext(rendererBridgeSource({
+    requestAsset: "request.js", requestExportName: "createHostRequest", requestModuleId: "fixture",
+    requestChunkId: 0, requireName: "__fixtureRequire", initialEnabledForTests: true,
+  }), renderer);
+  const bridge = renderer.__codexLinuxAcpTaskUiBridge;
+  await bridge.setAcpEnabled({ enabled: false, conversationId: scope.conversationId });
+  const chatOff = await bridge.read(scope);
+  assert.equal(chatOff.storedOnly, true);
+  assert.equal(chatOff.liveInterruptControl.messageId, "running-turn");
+  assert.equal(chatOff.liveInterruptControl.steer, undefined);
+  assert.equal((await bridge.read({ ...scope, conversationId: "other" })).liveInterruptControl, undefined);
+  assert.match((await route("send", scope)).error, /ACP is off/);
+
+  await bridge.setAcpEnabled({ enabled: false });
+  assert.equal(bridge.acpEnabled, false);
+  const globalOff = await bridge.read(scope);
+  assert.equal(globalOff.liveInterruptControl.interrupt, true);
+  assert.equal(typeof (await bridge.interruptTurn({ ...scope, messageId: "stale-turn" })).error, "string");
+  const result = await bridge.interruptTurn({ ...scope, messageId: globalOff.liveInterruptControl.messageId });
+  assert.equal(result.interrupted, true);
+  assert.equal(result.sessionRetained, true);
+  assert.equal((await bridge.read(scope)).liveInterruptControl, undefined);
+  assert.match((await route("send", scope)).error, /ACP is off/);
+});
+
+test("turning ACP off refuses Autopilot native control and re-enabling while off", async t => {
+  const feature = await fs.mkdtemp(path.join(os.tmpdir(), "acp-autopilot-host-"));
+  t.after(() => fs.rm(feature, { recursive: true, force: true }));
+  await fs.writeFile(path.join(feature, "host-runtime.mjs"),
+    'export async function createAcpChildTaskRouter(){return {route:async(action)=>({ok:true,json:{action}}),dispatchNative:async(origin)=>({ok:true,json:{tool:origin.tool}}),shutdown:async()=>({confirmedEmpty:true})}}');
+  const sandbox = { exports: {}, process: { env: { CODEX_LINUX_ACP_TASK_UI_FEATURE_DIR: feature } }, Buffer,
+    require(name) { if (name === "electron") return { app: { on() {}, quit() {} } }; if (name === "node:module") return {}; return require(name); } };
+  sandbox.require.cache = {};
+  new vm.Script(applyAcpHostMainBridgePatch(source),
+    { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER }).runInNewContext(sandbox);
+  const route = sandbox.__codexLinuxAcpHostRouteV1;
+  await route('setAcpStartupEnabled', { enabled: true });
+  await route('eligibleAgents', {});
+  await route('setAcpStartupEnabled', { enabled: false });
+  assert.equal((await route('setAutopilotMode', { enabled: false })).json.action, 'setAutopilotMode');
+  assert.equal((await route('setAutopilotMode', { enabled: true })).ok, false);
+  const origin = { tool: 'acp_autopilot', assertCurrent() {} };
+  await assert.rejects(sandbox.__codexLinuxAcpCoreDispatchV1(origin, {}, {}), /ACP is off/);
+  await assert.rejects(sandbox.__codexLinuxAcpCoreDispatchV1({ ...origin, tool: 'acp_send_child_task' }, {}, {}), /ACP is off/);
+  await route('setAcpStartupEnabled', { enabled: true });
+  assert.equal((await sandbox.__codexLinuxAcpCoreDispatchV1(origin, {}, {})).json.tool, 'acp_autopilot');
+});
+
+test("Desktop quit accepts a durable host hold but still rejects an unfinished drain", async t => {
+  for (const [shutdownResult, expectedQuits] of [
+    [{ confirmedEmpty: false, confirmedDrainedWithHostHolds: true }, 1],
+    [{ confirmedEmpty: false, confirmedDrainedWithHostHolds: false }, 0],
+  ]) {
+    const feature = await fs.mkdtemp(path.join(os.tmpdir(), "acp-quit-host-"));
+    t.after(() => fs.rm(feature, { recursive: true, force: true }));
+    await fs.writeFile(path.join(feature, "host-runtime.mjs"),
+      `export async function createAcpChildTaskRouter(){return {route:async()=>({ok:true}), shutdown:async()=>(${JSON.stringify(shutdownResult)})}}`);
+    let beforeQuit, quits = 0, prevented = 0;
+    const app = { on(name, handler) { if (name === "before-quit") beforeQuit = handler; }, quit() { quits++; } };
+    const sandbox = { exports: {}, process: { env: { CODEX_LINUX_ACP_TASK_UI_FEATURE_DIR: feature } }, Buffer,
+      console: { error() {}, warn() {} },
+      require(name) { if (name === "electron") return { app }; if (name === "node:module") return {}; return require(name); } };
+    sandbox.require.cache = {};
+    const script = new vm.Script(applyAcpHostMainBridgePatch(source),
+      { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER });
+    script.runInNewContext(sandbox);
+    await sandbox.__codexLinuxAcpHostRouteV1("setAcpStartupEnabled", { enabled: true });
+    await sandbox.__codexLinuxAcpHostRouteV1("eligibleAgents", {});
+    beforeQuit({ preventDefault() { prevented++; } });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(prevented, 1);
+    assert.equal(quits, expectedQuits);
+  }
+});
+
+test('turn history reads only bounded metadata from the current local app-server', async () => {
+  const transport = {}, calls = [];
+  const connection = { hostId: 'local', connection: transport, disposed: false,
+    isLocalAppServerConnection: () => true,
+    async listThreadTurns(threadId, options) {
+      calls.push({ threadId, options });
+      return { data: [{ id: 'newer', status: 'inProgress', items: [{ text: 'must not leave the host' }] },
+        { id: 'older', status: 'completed', items: [] }], nextCursor: 'next-page' };
+    } };
+  const owner = { appServerConnectionRegistry: { getMaybeConnection: () => connection } };
+  const result = await readAcpTurnHistory(owner, { conversationId: 'chat', cursor: null });
+  assert.deepEqual(calls, [{ threadId: 'chat', options: { cursor: null, itemsView: 'notLoaded', limit: 50 } }]);
+  assert.deepEqual(result, { ok: true, json: { turns: [{ turnId: 'newer', status: 'inProgress' },
+    { turnId: 'older', status: 'completed' }], nextCursor: 'next-page' } });
+  assert.equal(JSON.stringify(result).includes('must not leave the host'), false);
+  assert.equal((await readAcpTurnHistory(owner, { conversationId: 'chat', cursor: 'next-page' })).ok, false,
+    'an unchanged cursor cannot cause an endless history loop');
+  assert.equal((await readAcpTurnHistory(owner, { conversationId: '../invalid' })).ok, false);
+  connection.hostId = 'remote';
+  assert.equal((await readAcpTurnHistory(owner, { conversationId: 'chat' })).ok, false);
+});
+
+test('turn history refuses a page from a retired app-server connection', async () => {
+  const connection = { hostId: 'local', connection: {}, disposed: false,
+    isLocalAppServerConnection: () => true,
+    async listThreadTurns() { this.connection = {}; return { data: [], nextCursor: null }; } };
+  const owner = { appServerConnectionRegistry: { getMaybeConnection: () => connection } };
+  assert.equal((await readAcpTurnHistory(owner, { conversationId: 'chat' })).ok, false);
+});
+
+// The Desktop registry hands out the public app-server client facade, which
+// does not carry the raw connection's identity surface. The turn-history route
+// must still read through it instead of refusing the host.
+test('turn history reads through the public app-server client facade', async () => {
+  const { adaptConnection } = require('./connection-shape.js');
+  const calls = [];
+  const facade = { hostId: 'local', hostConfig: { id: 'local', display_name: 'Local', kind: 'local' },
+    isLocal: true, getConnectionState: () => 'connected',
+    captureRequestLifetime: () => () => {},
+    registerInternalNotificationHandler: () => () => {},
+    async listThreadTurns(threadId, options) {
+      calls.push({ threadId, options });
+      return { data: [{ id: 'turn', status: 'completed' }], nextCursor: null };
+    } };
+  const owner = { appServerConnectionRegistry: { getMaybeConnection: () => facade } };
+  const prior = globalThis.__codexLinuxAcpConnectionShapeV1;
+  globalThis.__codexLinuxAcpConnectionShapeV1 = { adaptConnection };
+  try {
+    const result = await readAcpTurnHistory(owner, { conversationId: 'chat', cursor: null });
+    assert.deepEqual(calls, [{ threadId: 'chat', options: { cursor: null, itemsView: 'notLoaded', limit: 50 } }]);
+    assert.deepEqual(result, { ok: true, json: { turns: [{ turnId: 'turn', status: 'completed' }], nextCursor: null } });
+    // A host that is not the local one is still refused.
+    const foreign = { ...facade, hostId: 'ssh-1', isLocal: false,
+      hostConfig: { id: 'ssh-1', display_name: 'SSH', kind: 'ssh' } };
+    const foreignOwner = { appServerConnectionRegistry: { getMaybeConnection: () => foreign } };
+    assert.equal((await readAcpTurnHistory(foreignOwner, { conversationId: 'chat' })).ok, false);
+  } finally {
+    if (prior === undefined) delete globalThis.__codexLinuxAcpConnectionShapeV1;
+    else globalThis.__codexLinuxAcpConnectionShapeV1 = prior;
+  }
+});
+
+test("ACP and Agent Workspaces fetch routes compose in either order", () => {
+  for (const [first, second] of [
+    [applyAcpHostMainBridgePatch, applyAgentWorkspaceMainBridgePatch],
+    [applyAgentWorkspaceMainBridgePatch, applyAcpHostMainBridgePatch],
+  ]) {
+    const patched = second(first(source));
+    assert.match(patched, /codex-linux-acp-fetch-route/);
+    assert.match(patched, /codex-linux-agent-workspace-route/);
+    assert.equal(second(first(patched)), patched);
+    assert.doesNotThrow(() => new vm.Script(patched));
+  }
+});
+
+test("host main bridge defaults council layout to classic and persists durable writes with ACP off", async (t) => {
+  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), "acp-layout-state-"));
+  const missingFeature = await fs.mkdtemp(path.join(os.tmpdir(), "acp-layout-missing-"));
+  t.after(() => Promise.all([
+    fs.rm(stateRoot, { recursive: true, force: true }),
+    fs.rm(missingFeature, { recursive: true, force: true }),
+  ]));
+  const bootSandbox = () => {
+    const sandbox = {
+      exports: {},
+      process: { env: { CODEX_LINUX_ACP_CHILD_TASK_ROOT: stateRoot, CODEX_LINUX_ACP_TASK_UI_FEATURE_DIR: missingFeature } },
+      Buffer,
+      require(name) {
+        if (name === "electron") return { app: { on() {}, quit() {} } };
+        if (name === "node:module") return {};
+        return require(name);
+      },
+    };
+    sandbox.require.cache = {};
+    new vm.Script(applyAcpHostMainBridgePatch(source),
+      { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER }).runInNewContext(sandbox);
+    return sandbox.__codexLinuxAcpHostRouteV1;
+  };
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const route1 = bootSandbox();
+  assert.deepEqual(plain(await route1("readAcpCouncilLayout", {})), { ok: true, json: { layout: "classic", source: "default" } });
+  const bad = await route1("writeAcpCouncilLayout", { layout: "bogus" });
+  assert.equal(bad.ok, false);
+  const layoutPath = path.join(stateRoot, "acp-council-layout.json");
+  await fs.mkdir(layoutPath);
+  const memoryOnly = await route1("writeAcpCouncilLayout", { layout: "ledger" });
+  assert.deepEqual(plain(memoryOnly), { ok: true, json: { layout: "ledger", source: "memory", persisted: false } });
+  assert.deepEqual(plain(await route1("readAcpCouncilLayout", {})), { ok: true, json: { layout: "ledger", source: "memory" } });
+  await fs.rmdir(layoutPath);
+  const wrote = await route1("writeAcpCouncilLayout", { layout: "ledger" });
+  assert.deepEqual(plain(wrote), { ok: true, json: { layout: "ledger", source: "file", persisted: true } });
+  const savedOnDisk = JSON.parse(await fs.readFile(path.join(stateRoot, "acp-council-layout.json"), "utf8"));
+  assert.deepEqual(savedOnDisk, { version: 1, layout: "ledger" });
+  const route2 = bootSandbox();
+  assert.deepEqual(plain(await route2("readAcpCouncilLayout", {})), { ok: true, json: { layout: "ledger", source: "file" } });
+  const backToClassic = await route2("writeAcpCouncilLayout", { layout: "classic" });
+  assert.deepEqual(plain(backToClassic), { ok: true, json: { layout: "classic", source: "file", persisted: true } });
+  const route3 = bootSandbox();
+  assert.deepEqual(plain(await route3("readAcpCouncilLayout", {})), { ok: true, json: { layout: "classic", source: "file" } });
+});

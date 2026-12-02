@@ -1,0 +1,16 @@
+{
+  "id": "project-codex-skills-only",
+  "title": "Codex Project Skills Only",
+  "description": "Discover project skills only from .codex/skills while preserving personal, system and plugin skills.",
+  "defaultEnabled": false,
+  "entrypoints": {
+    "stageHook": "./stage.sh"
+  },
+  "runtimeHooks": {
+    "launcher": {
+      "source": "launcher-hook.sh",
+      "name": "enable.sh",
+      "mode": "0755"
+    }
+  }
+}

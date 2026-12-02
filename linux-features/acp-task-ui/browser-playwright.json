@@ -1,0 +1,19 @@
+{
+  "enabled": false,
+  "package": "playwright-core",
+  "version": "1.49.1",
+  "derivation": "npm:playwright-core@1.49.1",
+  "integrity": "sha512-BzmpVcs4kE2CH15rWfzpjzVGhWERJfmnXmniSyKeRZUs9Ws65m+RGIi7mjJK/euCegfn3i7jvqWeWyHe9y3Vgg==",
+  "tarballUrl": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.49.1.tgz",
+  "tarballSha256": "fc7544a2dbc24341dfc63c4a67c62ce593bc2e7e3257690f2d12d2f7d2b2d636",
+  "tarball": {
+    "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.49.1.tgz",
+    "sha256": "fc7544a2dbc24341dfc63c4a67c62ce593bc2e7e3257690f2d12d2f7d2b2d636",
+    "integrity": "sha512-BzmpVcs4kE2CH15rWfzpjzVGhWERJfmnXmniSyKeRZUs9Ws65m+RGIi7mjJK/euCegfn3i7jvqWeWyHe9y3Vgg=="
+  },
+  "sha256": "21092658c9c34bad6bcda162e229027feab30bac6f630be7c29f05f0619a141e",
+  "moduleRoots": [
+    "/opt/playwright-core",
+    "/usr/lib/node_modules/playwright-core"
+  ]
+}

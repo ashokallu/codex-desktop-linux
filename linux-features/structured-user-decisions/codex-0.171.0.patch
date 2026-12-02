@@ -1,0 +1,4204 @@
+diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
+index 8b8bad583ab12cb0f6d7985dbfc92d3e660f29bc..ef07e88bfe4d849db9116faee2b72be288df8c22 100644
+--- a/codex-rs/Cargo.lock
++++ b/codex-rs/Cargo.lock
+@@ -287,7 +287,7 @@ checksum = "2a4385e2e34eb35d6b3efe798b9eb88096925d87726c0798709bf56d9ed84af3"
+ 
+ [[package]]
+ name = "app_test_support"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -1900,7 +1900,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-agent-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-core",
+@@ -1912,7 +1912,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-agent-graph-store"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-protocol",
+  "codex-state",
+@@ -1927,7 +1927,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-agent-identity"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -1947,7 +1947,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-agent-message-board-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "chrono",
+@@ -1970,7 +1970,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-agent-message-board-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-agent-message-board-client",
+  "codex-config",
+@@ -1989,7 +1989,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-agent-message-board-host"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "chrono",
+  "codex-agent-message-board-client",
+@@ -2006,7 +2006,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-agent-roles"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-config",
+  "codex-file-system",
+@@ -2019,7 +2019,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-analytics"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-app-server-protocol",
+  "codex-features",
+@@ -2047,7 +2047,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-ansi-escape"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "ansi-to-tui",
+  "pretty_assertions",
+@@ -2058,7 +2058,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-api"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "assert_matches",
+@@ -2097,7 +2097,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-app-server"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "app_test_support",
+@@ -2219,7 +2219,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-app-server-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-api",
+  "codex-app-server",
+@@ -2256,7 +2256,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-app-server-daemon"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "blake3",
+@@ -2286,7 +2286,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-app-server-protocol"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-app-server-protocol-noop-macros",
+@@ -2321,11 +2321,11 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-app-server-protocol-noop-macros"
+-version = "0.0.0"
++version = "0.171.0"
+ 
+ [[package]]
+ name = "codex-app-server-test-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "clap",
+@@ -2348,7 +2348,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-app-server-transport"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "axum",
+@@ -2396,7 +2396,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-apply-patch"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "assert_cmd",
+@@ -2416,7 +2416,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-arg0"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-apply-patch",
+@@ -2439,7 +2439,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-async-utils"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+  "rand 0.9.3",
+@@ -2449,7 +2449,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-attachment-store"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+  "serde",
+@@ -2459,7 +2459,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-aws-auth"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "aws-config",
+  "aws-credential-types",
+@@ -2485,7 +2485,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-backend-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -2512,7 +2512,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-backend-openapi-models"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "serde",
+  "serde_json",
+@@ -2521,7 +2521,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-build-info"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-install-context",
+  "pretty_assertions",
+@@ -2534,7 +2534,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-bwrap"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "cc",
+  "libc",
+@@ -2543,7 +2543,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-chatgpt"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -2571,7 +2571,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-cli"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "app_test_support",
+@@ -2675,7 +2675,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-http-client",
+  "eventsource-stream",
+@@ -2689,7 +2689,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-cloud-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "async-stream",
+@@ -2715,7 +2715,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-cloud-config"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "chrono",
+@@ -2743,7 +2743,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-cloud-tasks"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -2785,7 +2785,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-cloud-tasks-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "chrono",
+@@ -2800,7 +2800,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-cloud-tasks-mock-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "chrono",
+  "codex-cloud-tasks-client",
+@@ -2809,7 +2809,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-code-mode"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-code-mode-protocol",
+  "codex-http-client",
+@@ -2833,7 +2833,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-code-mode-host"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "axum",
+@@ -2864,7 +2864,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-code-mode-protocol"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-protocol",
+  "glob",
+@@ -2882,7 +2882,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-code-mode-runtime"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "codex-code-mode-protocol",
+@@ -2904,11 +2904,11 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-collaboration-mode-templates"
+-version = "0.0.0"
++version = "0.171.0"
+ 
+ [[package]]
+ name = "codex-config"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -2962,7 +2962,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-config-schema"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "clap",
+@@ -2971,7 +2971,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-connectors"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "arc-swap",
+@@ -2993,7 +2993,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-connectors-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-connectors",
+  "codex-core-plugins",
+@@ -3007,7 +3007,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-context-fragments"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-protocol",
+  "codex-protocol-test-support",
+@@ -3018,7 +3018,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-core"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "arc-swap",
+@@ -3143,6 +3143,7 @@ dependencies = [
+  "serde_json",
+  "serial_test",
+  "sha1 0.10.6",
++ "sha2 0.10.9",
+  "shlex",
+  "similar",
+  "tempfile",
+@@ -3173,7 +3174,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-core-api"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-analytics",
+  "codex-app-server-protocol",
+@@ -3197,7 +3198,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-core-plugin-common"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-utils-absolute-path",
+  "semver",
+@@ -3208,7 +3209,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-core-plugins"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -3269,7 +3270,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-diagnostics"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "libc",
+  "pretty_assertions",
+@@ -3277,7 +3278,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-direct-tool-timing"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-utils-critical-path",
+  "pretty_assertions",
+@@ -3288,7 +3289,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-exec"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "assert_cmd",
+@@ -3342,7 +3343,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-exec-server"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "arc-swap",
+@@ -3414,7 +3415,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-exec-server-cli"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "assert_matches",
+@@ -3458,7 +3459,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-exec-server-protocol"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "codex-file-system",
+@@ -3476,7 +3477,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-exec-server-test-support"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-exec-server",
+@@ -3491,7 +3492,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-execpolicy"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "caseless",
+@@ -3511,7 +3512,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-experimental-api-macros"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -3520,7 +3521,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-extension-api"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-api",
+  "codex-config",
+@@ -3543,7 +3544,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-extension-items"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-utils-absolute-path",
+  "pretty_assertions",
+@@ -3555,7 +3556,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-external-agent-migration"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "chrono",
+  "codex-analytics",
+@@ -3586,7 +3587,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-features"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-network-proxy",
+  "codex-protocol",
+@@ -3600,7 +3601,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-feedback"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "bytes",
+@@ -3628,7 +3629,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-file-search"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "clap",
+@@ -3644,7 +3645,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-file-system"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "bytes",
+  "codex-protocol",
+@@ -3658,7 +3659,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-file-watcher"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "notify",
+  "pretty_assertions",
+@@ -3669,7 +3670,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-git-attribution"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-backend-client",
+  "codex-extension-api",
+@@ -3685,7 +3686,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-git-utils"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "chrono",
+@@ -3713,7 +3714,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-goal-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "chrono",
+@@ -3738,7 +3739,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-guardian-context"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-context-fragments",
+  "codex-history",
+@@ -3752,7 +3753,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-guardian-reviewer"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-analytics",
+@@ -3789,7 +3790,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-guardian-v2"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -3832,7 +3833,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-guardian-v3"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "chrono",
+@@ -3873,7 +3874,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-history"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-protocol",
+@@ -3888,7 +3889,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-history-notes-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-analytics",
+  "codex-client",
+@@ -3916,7 +3917,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-home"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-extension-api",
+  "codex-utils-absolute-path",
+@@ -3928,7 +3929,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-hooks"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "async-channel",
+@@ -3958,7 +3959,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-http-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "bytes",
+  "codex-utils-cargo-bin",
+@@ -3998,7 +3999,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-http-headers-helper"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-utils-process",
+@@ -4011,7 +4012,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-image-generation-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "codex-api",
+@@ -4043,7 +4044,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-install-context"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-utils-absolute-path",
+  "codex-utils-home-dir",
+@@ -4056,7 +4057,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-keyring-store"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "keyring",
+  "pretty_assertions",
+@@ -4067,7 +4068,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-linux-sandbox"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "async-lock",
+  "clap",
+@@ -4103,7 +4104,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-lmstudio"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-core",
+  "codex-http-client",
+@@ -4117,7 +4118,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-login"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -4166,7 +4167,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-mcp"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "arc-swap",
+@@ -4217,7 +4218,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-mcp-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "axum",
+@@ -4250,7 +4251,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-memories-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-core",
+  "codex-extension-api",
+@@ -4272,7 +4273,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-memories-read"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-protocol",
+  "codex-shell-command",
+@@ -4282,7 +4283,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-memories-write"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -4321,7 +4322,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-mermaid"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "insta",
+  "pretty_assertions",
+@@ -4330,7 +4331,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-message-board"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "caseless",
+@@ -4355,7 +4356,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-message-board-mcp"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "axum",
+@@ -4383,7 +4384,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-message-history"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-config",
+  "memchr",
+@@ -4397,7 +4398,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-model-provider"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -4437,7 +4438,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-model-provider-info"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-client",
+  "codex-http-client",
+@@ -4455,7 +4456,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-models-manager"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "chrono",
+  "codex-http-client",
+@@ -4474,7 +4475,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-multi-env-copy-file"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-config",
+@@ -4500,7 +4501,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-mxc-sandbox"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-network-proxy",
+@@ -4521,7 +4522,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-network-proxy"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "aws-credential-types",
+@@ -4572,7 +4573,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-ollama"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "assert_matches",
+  "async-stream",
+@@ -4592,7 +4593,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-otel"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "bytes",
+  "chrono",
+@@ -4632,7 +4633,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-otel-trace-websocket"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "axum",
+@@ -4643,7 +4644,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-plugin"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-config",
+  "codex-core-plugin-common",
+@@ -4658,7 +4659,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-plugin-host"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-utils-cargo-bin",
+  "codex-utils-process",
+@@ -4675,7 +4676,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-process-hardening"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "libc",
+  "pretty_assertions",
+@@ -4683,7 +4684,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-prompts"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-collaboration-mode-templates",
+@@ -4702,7 +4703,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-protocol"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "chardetng",
+@@ -4749,7 +4750,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-protocol-test-support"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-protocol",
+  "uuid",
+@@ -4757,7 +4758,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-queue-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-core",
+@@ -4779,7 +4780,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-realtime-webrtc"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-build-info",
+@@ -4798,7 +4799,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-response-debug-context"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "codex-api",
+@@ -4809,7 +4810,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-responses-api-proxy"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "bytes",
+@@ -4833,7 +4834,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-rmcp-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "axum",
+@@ -4886,7 +4887,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-rollout"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "chrono",
+@@ -4920,7 +4921,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-rollout-trace"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-code-mode",
+@@ -4938,7 +4939,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-runtime-agent-instance"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "bytes",
+@@ -4967,7 +4968,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-sandboxing"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-mxc-sandbox",
+@@ -4995,7 +4996,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-secrets"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "age",
+  "anyhow",
+@@ -5016,7 +5017,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-shell-command"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -5039,7 +5040,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-skills"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-protocol",
+  "codex-shell-command",
+@@ -5056,7 +5057,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-skills-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "assert_matches",
+  "blake3",
+@@ -5096,7 +5097,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-state"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "chrono",
+@@ -5127,7 +5128,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-tcp-tunnel"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "bytes",
+@@ -5151,7 +5152,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-terminal-detection"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+  "tracing",
+@@ -5159,7 +5160,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-test-binary-support"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-arg0",
+  "tempfile",
+@@ -5167,7 +5168,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-thread-manager-sample"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "clap",
+@@ -5178,7 +5179,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-thread-store"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "caseless",
+  "chrono",
+@@ -5211,7 +5212,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-tools"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "bitflags 2.13.1",
+  "codex-attachment-store",
+@@ -5237,7 +5238,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-tui"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "app_test_support",
+@@ -5375,7 +5376,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-uds"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "async-io",
+  "libc",
+@@ -5389,7 +5390,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-user-input"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-protocol",
+@@ -5403,7 +5404,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-user-verification"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "block2",
+@@ -5424,7 +5425,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-absolute-path"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "dirs",
+  "dunce",
+@@ -5438,14 +5439,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-approval-presets"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-protocol",
+ ]
+ 
+ [[package]]
+ name = "codex-utils-audio"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "codex-protocol",
+@@ -5459,7 +5460,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-cache"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "lru",
+  "sha1 0.10.6",
+@@ -5468,7 +5469,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-cargo-bin"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "assert_cmd",
+  "runfiles",
+@@ -5477,7 +5478,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-cli"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "clap",
+  "codex-protocol",
+@@ -5489,22 +5490,22 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-critical-path"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+ ]
+ 
+ [[package]]
+ name = "codex-utils-elapsed"
+-version = "0.0.0"
++version = "0.171.0"
+ 
+ [[package]]
+ name = "codex-utils-fuzzy-match"
+-version = "0.0.0"
++version = "0.171.0"
+ 
+ [[package]]
+ name = "codex-utils-git-discovery"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-git-utils",
+  "codex-utils-absolute-path",
+@@ -5517,14 +5518,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-head-tail-buffer"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+ ]
+ 
+ [[package]]
+ name = "codex-utils-home-dir"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-utils-absolute-path",
+  "dirs",
+@@ -5534,7 +5535,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-image"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "codex-utils-cache",
+@@ -5549,7 +5550,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-json-to-toml"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+  "serde_json",
+@@ -5558,7 +5559,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-model-facing-id"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "blake3",
+  "pretty_assertions",
+@@ -5571,7 +5572,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-oss"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-core",
+  "codex-lmstudio",
+@@ -5581,7 +5582,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-output-truncation"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-protocol",
+  "codex-utils-string",
+@@ -5591,7 +5592,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-path"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-utils-absolute-path",
+  "dunce",
+@@ -5602,7 +5603,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-path-uri"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "codex-utils-absolute-path",
+@@ -5618,7 +5619,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-plugins"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-exec-server",
+  "codex-exec-server-protocol",
+@@ -5632,7 +5633,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-process"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+  "tokio",
+@@ -5640,7 +5641,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-pty"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-utils-cargo-bin",
+@@ -5660,7 +5661,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-readiness"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "assert_matches",
+  "thiserror 2.0.18",
+@@ -5670,7 +5671,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-redacted-string"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "schemars 0.8.22",
+  "serde",
+@@ -5678,14 +5679,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-rustls-provider"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "rustls",
+ ]
+ 
+ [[package]]
+ name = "codex-utils-sandbox-summary"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-protocol",
+  "codex-utils-absolute-path",
+@@ -5695,7 +5696,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-sleep-inhibitor"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "core-foundation 0.9.4",
+  "libc",
+@@ -5705,14 +5706,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-stream-parser"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+ ]
+ 
+ [[package]]
+ name = "codex-utils-string"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+  "regex-lite",
+@@ -5722,14 +5723,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-template"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+ ]
+ 
+ [[package]]
+ name = "codex-v8-poc"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "pretty_assertions",
+  "v8",
+@@ -5737,7 +5738,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-voice-host"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-install-context",
+@@ -5764,7 +5765,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-web-search-extension"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-api",
+  "codex-core",
+@@ -5788,7 +5789,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-websocket-auth"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -5807,7 +5808,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-websocket-client"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "codex-http-client",
+  "codex-utils-rustls-provider",
+@@ -5823,7 +5824,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-windows-sandbox"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+@@ -5854,7 +5855,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-windows-sandbox-service"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-cloud-config",
+@@ -5872,14 +5873,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-windows-sandbox-test-support"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "dirs",
+ ]
+ 
+ [[package]]
+ name = "codex-workload-identity"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "base64 0.22.1",
+  "codex-http-client",
+@@ -5901,7 +5902,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-worktree"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "codex-git-utils",
+@@ -6176,7 +6177,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "core_test_support"
+-version = "0.0.0"
++version = "0.171.0"
+ dependencies = [
+  "anyhow",
+  "assert_cmd",
+diff --git a/codex-rs/core/Cargo.toml b/codex-rs/core/Cargo.toml
+index 7e78f7fb3d166c287be959763f83e9b0a7cbfd6e..13a15852d040ca6084d834321179d575c29dfbb8 100644
+--- a/codex-rs/core/Cargo.toml
++++ b/codex-rs/core/Cargo.toml
+@@ -112,6 +112,7 @@ rmcp = { workspace = true, default-features = false, features = [
+ serde = { workspace = true, features = ["derive"] }
+ serde_json = { workspace = true }
+ sha1 = { workspace = true }
++sha2 = { workspace = true }
+ shlex = { workspace = true }
+ similar = { workspace = true }
+ tempfile = { workspace = true }
+diff --git a/codex-rs/core/src/agent/control/user_authorization.rs b/codex-rs/core/src/agent/control/user_authorization.rs
+index 13d2c3d2444c66dc569c9aab093f09d96ae78dd2..4245d4a3626447f6f3886a0edda341d083d4fd44 100644
+--- a/codex-rs/core/src/agent/control/user_authorization.rs
++++ b/codex-rs/core/src/agent/control/user_authorization.rs
+@@ -44,6 +44,7 @@ use codex_protocol::protocol::MultiAgentVersion;
+ struct CapturedRootConversation {
+     history: ContextManager,
+     handoff_boundaries: Vec<RetainedContextOrder>,
++    auth_bound_user_inputs: Vec<String>,
+ }
+ 
+ impl RootConversationSource for CapturedRootConversation {
+@@ -113,7 +114,7 @@ impl RootConversationSource for CapturedRootConversation {
+                 }),
+         );
+         let mut missing_root_instructions = reconciled.missing_user_messages;
+-        let user_candidates = reconciled
++        let mut user_candidates = reconciled
+             .ordered_entries()
+             .filter_map(|(order, entry)| match entry {
+                 RetainedContextEntry::UserMessage(message) => {
+@@ -162,6 +163,12 @@ impl RootConversationSource for CapturedRootConversation {
+                 RetainedContextEntry::AssistantMessage(_) => None,
+             })
+             .collect::<Vec<_>>();
++        user_candidates.extend(self.auth_bound_user_inputs.iter().cloned().map(|text| {
++            RootMessageCandidate {
++                order: None,
++                message: GuardianRootMessage::UserInput(text),
++            }
++        }));
+         let original_missing_root_instructions = missing_root_instructions;
+         let retained_user_sources = reconciled
+             .ordered_entries()
+@@ -298,20 +305,25 @@ impl LocalAgentControl {
+         };
+         let history = root_history.conversation_history_snapshot();
+         let history_reset_version = root_history.reset_version;
+-        let request_candidates = RootConversationInput::new(CapturedRootConversation {
+-            history: root_history,
+-            handoff_boundaries,
+-        });
+-        let prepared = request_candidates.prepare(codex_guardian_context::ContextBudgeting::Fixed);
++        let auth_revision = root_thread.session.services.auth_manager.auth_revision();
+         let root_evidence = root_thread
+             .session
+             .services
+             .thread_extension_data
+             .get_or_init(GuardianReviewEvidence::default);
++        let auth_bound_user_inputs =
++            root_evidence.auth_bound_user_input_fragments(history.as_ref(), auth_revision);
++        let request_candidates = RootConversationInput::new(CapturedRootConversation {
++            history: root_history,
++            handoff_boundaries,
++            auth_bound_user_inputs,
++        });
++        let prepared = request_candidates.prepare(codex_guardian_context::ContextBudgeting::Fixed);
+         Some(root_evidence.root_snapshot(
+             root_thread_id,
+             history_reset_version,
+             history.as_ref(),
++            auth_revision,
+             prepared,
+             request_candidates,
+         ))
+diff --git a/codex-rs/core/src/codex_thread.rs b/codex-rs/core/src/codex_thread.rs
+index 1d443d3a4d7ed64a144683b1c24429907eca7402..87bbaa9c1b379012b78d7cc5a6afd74e83ffc5dc 100644
+--- a/codex-rs/core/src/codex_thread.rs
++++ b/codex-rs/core/src/codex_thread.rs
+@@ -1440,9 +1440,10 @@ impl CodexThread {
+     /// Returns the current user-authorization revision for Guardian.
+     pub async fn guardian_authorization_version(&self) -> GuardianAuthorizationVersion {
+         let history = self.conversation_history_snapshot().await;
++        let auth_revision = self.session.services.auth_manager.auth_revision();
+         self.thread_extension_data()
+             .get_or_init(GuardianReviewEvidence::default)
+-            .authorization_version(history.as_ref())
++            .authorization_version(history.as_ref(), auth_revision)
+     }
+ 
+     /// Captures root originals and authorization before request-size preparation.
+diff --git a/codex-rs/core/src/guardian/prompt.rs b/codex-rs/core/src/guardian/prompt.rs
+index ef82a5126f5125a1e925321f258e3a44465c35f6..38541d5f6ab6925120582129d9cd951babccfc97 100644
+--- a/codex-rs/core/src/guardian/prompt.rs
++++ b/codex-rs/core/src/guardian/prompt.rs
+@@ -14,6 +14,7 @@ use codex_guardian_context::default_registry;
+ use codex_guardian_reviewer::GuardianPromptItems;
+ use codex_protocol::models::ResponseItem;
+ 
++use crate::context::GuardianReviewEvidence;
+ use crate::context::NodeReplReviewEvidence;
+ use crate::context::NodeReplReviewEvidenceMode;
+ use crate::context::is_guardian_context_message;
+@@ -111,10 +112,20 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
+         .get_guardian_package(session.thread_id)
+         .await
+         .and_then(|snapshot| snapshot.request_candidates);
+-    let trusted_user_inputs = history
++    let mut trusted_user_inputs = history
+         .retained_context()
+         .map(codex_guardian_context::collect_verified_answer_candidates)
+         .unwrap_or_default();
++    let auth_revision = session.services.auth_manager.auth_revision();
++    trusted_user_inputs.extend(
++        session
++            .services
++            .thread_extension_data
++            .get_or_init(GuardianReviewEvidence::default)
++            .auth_bound_user_input_fragments(history, auth_revision)
++            .into_iter()
++            .map(Into::into),
++    );
+     let planned_action = codex_guardian_reviewer::build_guardian_planned_action(
+         &request,
+         reasons.retry.or(reasons.approval),
+diff --git a/codex-rs/core/src/guardian/review_request.rs b/codex-rs/core/src/guardian/review_request.rs
+index 3e03eb042f51a33a0e637b6e3d94312d54e0d10f..cae305cf748c50c91de58e5845f22b78f81ba052 100644
+--- a/codex-rs/core/src/guardian/review_request.rs
++++ b/codex-rs/core/src/guardian/review_request.rs
+@@ -258,7 +258,10 @@ impl ReviewHost for super::super::runtime::ReviewRuntime {
+             .thread_extension_data
+             .get::<GuardianReviewEvidence>()
+             .map(|store| ApprovalEvidence {
+-                authorization_version: store.authorization_version(history.as_ref()),
++                authorization_version: store.authorization_version(
++                    history.as_ref(),
++                    session.services.auth_manager.auth_revision(),
++                ),
+                 review_context_revision,
+                 store,
+                 root_versions,
+diff --git a/codex-rs/core/src/guardian/score_authorization.rs b/codex-rs/core/src/guardian/score_authorization.rs
+index a28409e3cfabaaa4b33eec45f97de0358d4493cf..55fad3a3e84c78d4c594a84a0277050bddf49c52 100644
+--- a/codex-rs/core/src/guardian/score_authorization.rs
++++ b/codex-rs/core/src/guardian/score_authorization.rs
+@@ -46,7 +46,10 @@ impl ScoreAuthorization {
+             .services
+             .thread_extension_data
+             .get_or_init(GuardianReviewEvidence::default)
+-            .authorization_version(history.as_ref());
++            .authorization_version(
++                history.as_ref(),
++                session.services.auth_manager.auth_revision(),
++            );
+         Self {
+             permissions: permissions.clone(),
+             settings: session.thread_settings_snapshot().await,
+diff --git a/codex-rs/core/src/tools/handlers/mod.rs b/codex-rs/core/src/tools/handlers/mod.rs
+index da4da19939255755fd31634cd8aa72036ba069ab..2c4cc4d8c9ea54f2497bc27c7606e6fdb4fe672b 100644
+--- a/codex-rs/core/src/tools/handlers/mod.rs
++++ b/codex-rs/core/src/tools/handlers/mod.rs
+@@ -21,12 +21,15 @@ pub(crate) mod plan_spec;
+ mod request_permissions;
+ mod request_plugin_install;
+ pub(crate) mod request_plugin_install_spec;
++mod request_user_decision;
++pub(crate) mod request_user_decision_spec;
+ mod request_user_input;
+ mod request_user_input_async;
+ pub(crate) mod request_user_input_spec;
+ mod send_message_to_user_async;
+ pub(crate) mod shell_spec;
+ mod sleep;
++mod structured_decision_journal;
+ mod test_sync;
+ pub(crate) mod test_sync_spec;
+ mod tool_search;
+@@ -74,6 +77,7 @@ pub use plan::PlanHandler;
+ pub(crate) use request_permissions::PreparedPermissionRequest;
+ pub use request_permissions::RequestPermissionsHandler;
+ pub use request_plugin_install::RequestPluginInstallHandler;
++pub use request_user_decision::RequestUserDecisionHandler;
+ pub use request_user_input::RequestUserInputHandler;
+ pub use request_user_input_async::RequestUserInputAsyncHandler;
+ pub use send_message_to_user_async::SendMessageToUserAsyncHandler;
+diff --git a/codex-rs/core/src/tools/handlers/request_user_decision.rs b/codex-rs/core/src/tools/handlers/request_user_decision.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1cdc79a934a8a2a44340187bf873ce6b098fa33
+--- /dev/null
++++ b/codex-rs/core/src/tools/handlers/request_user_decision.rs
+@@ -0,0 +1,795 @@
++use super::request_user_decision_spec::REQUEST_USER_DECISION_TOOL_NAME;
++use super::request_user_decision_spec::RequestUserDecisionArgs;
++use super::request_user_decision_spec::RequestUserDecisionMode;
++use super::request_user_decision_spec::create_request_user_decision_tool;
++use super::structured_decision_journal::ClaimResult;
++use super::structured_decision_journal::DecisionBinding;
++use super::structured_decision_journal::DecisionDisposition;
++use super::structured_decision_journal::DecisionJournal;
++use super::structured_decision_journal::DecisionResolution;
++use super::structured_decision_journal::profile_id;
++use super::structured_decision_journal::request_digest;
++use crate::codex_thread::GuardianRootMessage;
++use crate::context::GuardianReviewEvidence;
++use crate::function_tool::FunctionCallError;
++use crate::tools::context::FunctionToolOutput;
++use crate::tools::context::ToolInvocation;
++use crate::tools::context::ToolPayload;
++use crate::tools::context::boxed_tool_output;
++use crate::tools::handlers::parse_arguments;
++use crate::tools::registry::CoreToolRuntime;
++use crate::tools::registry::ToolExecutor;
++use codex_features::Feature;
++use codex_protocol::request_user_input::RequestUserInputAnswer;
++use codex_protocol::request_user_input::RequestUserInputArgs;
++use codex_protocol::request_user_input::RequestUserInputQuestion;
++use codex_protocol::request_user_input::RequestUserInputQuestionOption;
++use codex_protocol::request_user_input::RequestUserInputResponse;
++use codex_tools::ToolName;
++use codex_tools::ToolSpec;
++use regex_lite::Regex;
++use serde_json::json;
++#[cfg(test)]
++use std::collections::HashMap;
++use std::sync::LazyLock;
++use std::time::Duration;
++
++const QUESTION_ID: &str = "decision";
++const FEEDBACK_QUESTION_ID: &str = "feedback";
++const GIVE_FEEDBACK_LABEL: &str = "Give feedback";
++const FREE_TEXT_WARNING: &str = "Do not enter credentials, tokens, personal data, or other secrets. Your response is retained in task history and a private replay journal.";
++static DECISION_ID: LazyLock<Regex> =
++    LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9._/-]{0,79}$").expect("valid regex"));
++static VERSION: LazyLock<Regex> =
++    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$").expect("valid regex"));
++static DIGEST: LazyLock<Regex> =
++    LazyLock::new(|| Regex::new(r"^sha256:[0-9a-f]{64}$").expect("valid regex"));
++
++pub struct RequestUserDecisionHandler;
++
++enum InitialResponse {
++    Resolve(DecisionResolution),
++    RequestFeedback,
++}
++
++struct AuthBinding {
++    account_id: String,
++    auth_mode: String,
++    auth_revision: u64,
++    profile_id: String,
++}
++
++struct PendingClaim<'a> {
++    journal: &'a DecisionJournal,
++    binding: &'a DecisionBinding,
++    armed: bool,
++}
++
++impl<'a> PendingClaim<'a> {
++    fn new(journal: &'a DecisionJournal, binding: &'a DecisionBinding) -> Self {
++        Self {
++            journal,
++            binding,
++            armed: true,
++        }
++    }
++
++    fn disarm(&mut self) {
++        self.armed = false;
++    }
++}
++
++impl Drop for PendingClaim<'_> {
++    fn drop(&mut self) {
++        if self.armed {
++            let _ = self.journal.block(self.binding);
++        }
++    }
++}
++
++impl ToolExecutor<ToolInvocation> for RequestUserDecisionHandler {
++    fn tool_name(&self) -> ToolName {
++        ToolName::plain(REQUEST_USER_DECISION_TOOL_NAME)
++    }
++
++    fn spec(&self) -> ToolSpec {
++        create_request_user_decision_tool()
++    }
++
++    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
++    where
++        ToolInvocation: 'a,
++    {
++        Box::pin(self.handle_call(invocation))
++    }
++}
++
++impl RequestUserDecisionHandler {
++    async fn handle_call(
++        &self,
++        invocation: ToolInvocation,
++    ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
++        let ToolInvocation {
++            session,
++            turn,
++            call_id,
++            payload,
++            ..
++        } = invocation;
++        if turn.session_source.is_non_root_agent() {
++            return Err(FunctionCallError::RespondToModel(
++                "request_user_decision can only be used by the root thread".to_string(),
++            ));
++        }
++        let arguments = match payload {
++            ToolPayload::Function { arguments } => arguments,
++            _ => {
++                return Err(FunctionCallError::RespondToModel(
++                    "request_user_decision received unsupported payload".to_string(),
++                ));
++            }
++        };
++        let args: RequestUserDecisionArgs = parse_arguments(&arguments)?;
++        validate_args(&args).map_err(FunctionCallError::RespondToModel)?;
++
++        let active_auth = current_auth_binding(&session).await?;
++        let binding = DecisionBinding {
++            schema_version: 1,
++            namespace: "codex_app".to_string(),
++            tool: REQUEST_USER_DECISION_TOOL_NAME.to_string(),
++            mode: args.mode.as_str().to_string(),
++            profile_id: active_auth.profile_id.clone(),
++            auth_mode: active_auth.auth_mode,
++            auth_revision: active_auth.auth_revision,
++            host_id: session.installation_id.clone(),
++            thread_id: session.thread_id().to_string(),
++            turn_id: turn.sub_id.clone(),
++            call_id: call_id.clone(),
++            decision_id: args.decision_id.clone(),
++            version: args.version.clone(),
++            artifact_digest: args.artifact_digest.clone(),
++            request_digest: request_digest(&args),
++        };
++        let journal = DecisionJournal::new(turn.config.codex_home.as_path(), &binding.profile_id)
++            .map_err(FunctionCallError::RespondToModel)?;
++        let resolution = loop {
++            match journal
++                .claim(&binding)
++                .map_err(FunctionCallError::RespondToModel)?
++            {
++                ClaimResult::Replay(resolution) => break resolution,
++                ClaimResult::Blocked => {
++                    return Err(FunctionCallError::RespondToModel(
++                        "request_user_decision is blocked after an unresolved presentation"
++                            .to_string(),
++                    ));
++                }
++                ClaimResult::Wait => tokio::time::sleep(Duration::from_millis(250)).await,
++                ClaimResult::Present => {
++                    // Cancellation may drop this future while native UI is open. The guard
++                    // durably blocks the binding so no retry, restart, or second window can
++                    // present the same decision version through another channel.
++                    let mut pending_claim = PendingClaim::new(&journal, &binding);
++                    ensure_auth_binding_matches(&session, &binding).await?;
++                    let response = session
++                        .request_user_input(
++                            turn.as_ref(),
++                            call_id.clone(),
++                            RequestUserInputArgs {
++                                questions: vec![request_question(&args, &binding)],
++                                is_blocking: true,
++                                auto_resolution_ms: None,
++                            },
++                        )
++                        .await;
++                    let Some(response) = response else {
++                        return Err(FunctionCallError::RespondToModel(
++                            "request_user_decision remains unresolved after cancellation"
++                                .to_string(),
++                        ));
++                    };
++                    let response = response.response;
++                    let selected = match validate_initial_response(&args, &response) {
++                        Ok(selected) => selected,
++                        Err(error) => return Err(FunctionCallError::RespondToModel(error)),
++                    };
++                    let selected = match selected {
++                        InitialResponse::Resolve(resolution) => resolution,
++                        InitialResponse::RequestFeedback => {
++                            ensure_auth_binding_matches(&session, &binding).await?;
++                            let response = session
++                                .request_user_input(
++                                    turn.as_ref(),
++                                    call_id.clone(),
++                                    RequestUserInputArgs {
++                                        questions: vec![feedback_question(&binding)],
++                                        is_blocking: true,
++                                        auto_resolution_ms: None,
++                                    },
++                                )
++                                .await;
++                            let Some(response) = response else {
++                                return Err(FunctionCallError::RespondToModel(
++                                    "request_user_decision feedback remains unresolved after cancellation"
++                                        .to_string(),
++                                ));
++                            };
++                            let response = response.response;
++                            validate_feedback_response(&response)
++                                .map_err(FunctionCallError::RespondToModel)?
++                        }
++                    };
++                    ensure_auth_binding_matches(&session, &binding).await?;
++                    let resolution = journal
++                        .resolve(&binding, &selected)
++                        .map_err(FunctionCallError::RespondToModel)?;
++                    pending_claim.disarm();
++                    break resolution;
++                }
++            }
++        };
++
++        ensure_auth_binding_matches(&session, &binding).await?;
++        if should_record_guardian_evidence(&resolution) {
++            record_guardian_evidence(
++                &session,
++                &turn,
++                &call_id,
++                &args,
++                &binding,
++                &resolution.answers,
++            );
++        }
++        let content = json!({
++            "schema_version": 1,
++            "status": resolution.disposition.as_str(),
++            "answers": resolution.answers,
++            "binding": binding,
++        });
++        Ok(boxed_tool_output(FunctionToolOutput::from_text(
++            content.to_string(),
++            Some(true),
++        )))
++    }
++}
++
++async fn current_auth_binding(
++    session: &crate::session::session::Session,
++) -> Result<AuthBinding, FunctionCallError> {
++    for _ in 0..3 {
++        let revision_before = session.services.auth_manager.auth_revision();
++        let auth = session.services.auth_manager.auth().await;
++        let revision_after = session.services.auth_manager.auth_revision();
++        if revision_before != revision_after {
++            continue;
++        }
++        let auth = auth.ok_or_else(|| {
++            FunctionCallError::RespondToModel(
++                "request_user_decision requires an authenticated account".to_string(),
++            )
++        })?;
++        let account_id = auth.get_account_id().ok_or_else(|| {
++            FunctionCallError::RespondToModel(
++                "request_user_decision requires a stable authenticated account identity"
++                    .to_string(),
++            )
++        })?;
++        let auth_mode = auth.api_auth_mode().to_string();
++        return Ok(AuthBinding {
++            profile_id: profile_id(&account_id, &auth_mode, &session.installation_id),
++            account_id,
++            auth_mode,
++            auth_revision: revision_after,
++        });
++    }
++    Err(FunctionCallError::RespondToModel(
++        "request_user_decision authentication changed while binding the request".to_string(),
++    ))
++}
++
++async fn ensure_auth_binding_matches(
++    session: &crate::session::session::Session,
++    binding: &DecisionBinding,
++) -> Result<(), FunctionCallError> {
++    let current = current_auth_binding(session).await?;
++    if current.profile_id != binding.profile_id
++        || current.auth_mode != binding.auth_mode
++        || current.auth_revision != binding.auth_revision
++        || profile_id(
++            &current.account_id,
++            &current.auth_mode,
++            &session.installation_id,
++        ) != binding.profile_id
++    {
++        return Err(FunctionCallError::RespondToModel(
++            "request_user_decision authentication changed before resolution".to_string(),
++        ));
++    }
++    Ok(())
++}
++
++fn validate_args(args: &RequestUserDecisionArgs) -> Result<(), String> {
++    if !DECISION_ID.is_match(&args.decision_id) {
++        return Err("request_user_decision decision_id has an invalid format".to_string());
++    }
++    if !VERSION.is_match(&args.version) {
++        return Err("request_user_decision version has an invalid format".to_string());
++    }
++    if !DIGEST.is_match(&args.artifact_digest) {
++        return Err(
++            "request_user_decision artifact_digest must be full lowercase SHA-256".to_string(),
++        );
++    }
++    if args.prompt.trim().is_empty()
++        || args.prompt.len() > 4000
++        || has_unsafe_controls(&args.prompt)
++    {
++        return Err(
++            "request_user_decision prompt is empty, too long, or contains unsafe controls"
++                .to_string(),
++        );
++    }
++    if args.mode == RequestUserDecisionMode::Approval && !args.options.is_empty() {
++        return Err(
++            "request_user_decision approval mode does not accept custom options".to_string(),
++        );
++    }
++    if args.options.len() > 3 {
++        return Err("request_user_decision accepts at most three options".to_string());
++    }
++    let mut labels = std::collections::BTreeSet::new();
++    for option in &args.options {
++        if option.label.trim() != option.label
++            || option.label.is_empty()
++            || option.label.len() > 40
++            || option.description.trim() != option.description
++            || option.description.is_empty()
++            || option.description.len() > 240
++            || has_unsafe_controls(&option.label)
++            || has_unsafe_controls(&option.description)
++            || option.label.eq_ignore_ascii_case(GIVE_FEEDBACK_LABEL)
++            || !labels.insert(option.label.clone())
++        {
++            return Err(
++                "request_user_decision contains an invalid or duplicate option".to_string(),
++            );
++        }
++    }
++    Ok(())
++}
++
++fn has_unsafe_controls(value: &str) -> bool {
++    value.chars().any(|character| {
++        (character.is_control() && character != '\n' && character != '\t')
++            || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
++    })
++}
++
++fn request_question(
++    args: &RequestUserDecisionArgs,
++    _binding: &DecisionBinding,
++) -> RequestUserInputQuestion {
++    let question = decision_question_text(args);
++    let options = match args.mode {
++        RequestUserDecisionMode::Approval => Some(vec![
++            RequestUserInputQuestionOption {
++                label: "Approve".to_string(),
++                description: "Approve the action described immediately above.".to_string(),
++            },
++            RequestUserInputQuestionOption {
++                label: "Decline".to_string(),
++                description: "Do not approve the action described above.".to_string(),
++            },
++            feedback_option(),
++        ]),
++        RequestUserDecisionMode::BlockingInput if args.options.is_empty() => None,
++        RequestUserDecisionMode::BlockingInput => Some(
++            args.options
++                .iter()
++                .map(|option| RequestUserInputQuestionOption {
++                    label: option.label.clone(),
++                    description: option.description.clone(),
++                })
++                .chain(std::iter::once(feedback_option()))
++                .collect(),
++        ),
++    };
++    RequestUserInputQuestion {
++        id: QUESTION_ID.to_string(),
++        header: match args.mode {
++            RequestUserDecisionMode::Approval => "Approval",
++            RequestUserDecisionMode::BlockingInput => "Input",
++        }
++        .to_string(),
++        question,
++        is_other: false,
++        is_secret: false,
++        options,
++    }
++}
++
++fn feedback_option() -> RequestUserInputQuestionOption {
++    RequestUserInputQuestionOption {
++        label: GIVE_FEEDBACK_LABEL.to_string(),
++        description: "Send steering feedback without approving, declining, or selecting an option."
++            .to_string(),
++    }
++}
++
++fn feedback_question(_binding: &DecisionBinding) -> RequestUserInputQuestion {
++    RequestUserInputQuestion {
++        id: FEEDBACK_QUESTION_ID.to_string(),
++        header: "Feedback".to_string(),
++        question: format!(
++            "What would you like changed about the action described above?\n\n{}",
++            FREE_TEXT_WARNING,
++        ),
++        is_other: false,
++        is_secret: false,
++        options: None,
++    }
++}
++
++fn decision_question_text(args: &RequestUserDecisionArgs) -> String {
++    let mut question = args.prompt.clone();
++    if args.mode == RequestUserDecisionMode::BlockingInput && args.options.is_empty() {
++        question.push_str("\n\n");
++        question.push_str(FREE_TEXT_WARNING);
++    }
++    question
++}
++
++fn validate_initial_response(
++    args: &RequestUserDecisionArgs,
++    response: &RequestUserInputResponse,
++) -> Result<InitialResponse, String> {
++    if response.answers.len() != 1 {
++        return Err("request_user_decision received an ambiguous response".to_string());
++    }
++    let Some(RequestUserInputAnswer { answers }) = response.answers.get(QUESTION_ID) else {
++        return Err("request_user_decision response did not match its question".to_string());
++    };
++    if answers.len() != 1
++        || answers[0].trim().is_empty()
++        || answers[0].len() > 4000
++        || has_unsafe_controls(&answers[0])
++    {
++        return Err("request_user_decision requires exactly one bounded answer".to_string());
++    }
++    match (args.mode, answers[0].as_str()) {
++        (_, GIVE_FEEDBACK_LABEL)
++            if args.mode == RequestUserDecisionMode::Approval || !args.options.is_empty() =>
++        {
++            Ok(InitialResponse::RequestFeedback)
++        }
++        (RequestUserDecisionMode::Approval, "Approve") => {
++            Ok(InitialResponse::Resolve(DecisionResolution {
++                disposition: DecisionDisposition::Approved,
++                answers: answers.clone(),
++            }))
++        }
++        (RequestUserDecisionMode::Approval, "Decline") => {
++            Ok(InitialResponse::Resolve(DecisionResolution {
++                disposition: DecisionDisposition::Declined,
++                answers: answers.clone(),
++            }))
++        }
++        (RequestUserDecisionMode::Approval, _) => {
++            Err("request_user_decision approval response was invalid".to_string())
++        }
++        (RequestUserDecisionMode::BlockingInput, answer) if !args.options.is_empty() => args
++            .options
++            .iter()
++            .any(|option| option.label == answer)
++            .then(|| {
++                InitialResponse::Resolve(DecisionResolution {
++                    disposition: DecisionDisposition::Answered,
++                    answers: answers.clone(),
++                })
++            })
++            .ok_or_else(|| "request_user_decision response was not an offered option".to_string()),
++        (RequestUserDecisionMode::BlockingInput, _) => {
++            Ok(InitialResponse::Resolve(DecisionResolution {
++                disposition: DecisionDisposition::Answered,
++                answers: answers.clone(),
++            }))
++        }
++    }
++}
++
++fn validate_feedback_response(
++    response: &RequestUserInputResponse,
++) -> Result<DecisionResolution, String> {
++    if response.answers.len() != 1 {
++        return Err("request_user_decision received an ambiguous feedback response".to_string());
++    }
++    let Some(RequestUserInputAnswer { answers }) = response.answers.get(FEEDBACK_QUESTION_ID)
++    else {
++        return Err("request_user_decision feedback did not match its question".to_string());
++    };
++    if answers.len() != 1
++        || answers[0].trim().is_empty()
++        || answers[0].len() > 4000
++        || has_unsafe_controls(&answers[0])
++    {
++        return Err(
++            "request_user_decision requires exactly one bounded feedback answer".to_string(),
++        );
++    }
++    Ok(DecisionResolution {
++        disposition: DecisionDisposition::Feedback,
++        answers: answers.clone(),
++    })
++}
++
++fn record_guardian_evidence(
++    session: &crate::session::session::Session,
++    turn: &crate::TurnContext,
++    call_id: &str,
++    args: &RequestUserDecisionArgs,
++    binding: &DecisionBinding,
++    answers: &[String],
++) {
++    debug_assert!(turn.config.features.enabled(Feature::GuardianApproval));
++    let fragment = guardian_decision_fragment(args, binding, answers);
++    session
++        .services
++        .thread_extension_data
++        .get_or_init(GuardianReviewEvidence::default)
++        .record_auth_bound_user_input(call_id, fragment, binding.auth_revision);
++}
++
++fn should_record_guardian_evidence(resolution: &DecisionResolution) -> bool {
++    resolution.disposition != DecisionDisposition::Feedback
++}
++
++fn guardian_decision_fragment(
++    args: &RequestUserDecisionArgs,
++    _binding: &DecisionBinding,
++    answers: &[String],
++) -> String {
++    let fragment = format!(
++        "{}{}",
++        GuardianRootMessage::Assistant(decision_question_text(args)).render(),
++        GuardianRootMessage::User(answers.join("\n")).render()
++    );
++    fragment
++}
++
++impl CoreToolRuntime for RequestUserDecisionHandler {
++    fn is_builtin_control_tool(&self) -> bool {
++        true
++    }
++
++    fn redact_sensitive_io_for_logging(&self) -> bool {
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use tempfile::TempDir;
++
++    fn approval() -> RequestUserDecisionArgs {
++        RequestUserDecisionArgs {
++            mode: RequestUserDecisionMode::Approval,
++            decision_id: "release/ship".to_string(),
++            version: "v1".to_string(),
++            artifact_digest: format!("sha256:{}", "a".repeat(64)),
++            prompt: "Ship the exact artifact.".to_string(),
++            options: vec![],
++        }
++    }
++
++    fn binding(args: &RequestUserDecisionArgs) -> DecisionBinding {
++        DecisionBinding {
++            schema_version: 1,
++            namespace: "codex_app".to_string(),
++            tool: REQUEST_USER_DECISION_TOOL_NAME.to_string(),
++            mode: args.mode.as_str().to_string(),
++            profile_id: "profile".to_string(),
++            auth_mode: "chatgpt".to_string(),
++            auth_revision: 7,
++            host_id: "host".to_string(),
++            thread_id: "thread".to_string(),
++            turn_id: "turn".to_string(),
++            call_id: "call".to_string(),
++            decision_id: args.decision_id.clone(),
++            version: args.version.clone(),
++            artifact_digest: args.artifact_digest.clone(),
++            request_digest: request_digest(args),
++        }
++    }
++
++    #[test]
++    fn approval_has_no_default_or_other_path() {
++        let args = approval();
++        validate_args(&args).expect("valid approval");
++        let question = request_question(&args, &binding(&args));
++        assert!(!question.is_other);
++        assert_eq!(question.question, args.prompt);
++        assert!(!question.question.contains(&args.decision_id));
++        assert!(!question.question.contains(&args.version));
++        assert!(!question.question.contains(&args.artifact_digest));
++        assert_eq!(
++            question
++                .options
++                .expect("approval options")
++                .into_iter()
++                .map(|option| option.label)
++                .collect::<Vec<_>>(),
++            vec!["Approve", "Decline", GIVE_FEEDBACK_LABEL]
++        );
++    }
++
++    #[test]
++    fn rejects_custom_approval_options_and_bidi_controls() {
++        let mut args = approval();
++        args.options.push(
++            super::super::request_user_decision_spec::RequestUserDecisionOption {
++                label: "Yes".to_string(),
++                description: "Yes".to_string(),
++            },
++        );
++        assert!(validate_args(&args).is_err());
++        args.options.clear();
++        args.prompt.push('\u{202e}');
++        assert!(validate_args(&args).is_err());
++
++        let mut choice = approval();
++        choice.mode = RequestUserDecisionMode::BlockingInput;
++        choice.options.push(
++            super::super::request_user_decision_spec::RequestUserDecisionOption {
++                label: "give FEEDBACK".to_string(),
++                description: "Reserved label".to_string(),
++            },
++        );
++        assert!(validate_args(&choice).is_err());
++    }
++
++    #[test]
++    fn approval_response_is_exact() {
++        let args = approval();
++        let valid = RequestUserInputResponse {
++            answers: HashMap::from([(
++                QUESTION_ID.to_string(),
++                RequestUserInputAnswer {
++                    answers: vec!["Approve".to_string()],
++                },
++            )]),
++        };
++        assert!(matches!(
++            validate_initial_response(&args, &valid),
++            Ok(InitialResponse::Resolve(DecisionResolution {
++                disposition: DecisionDisposition::Approved,
++                ..
++            }))
++        ));
++        let invalid = RequestUserInputResponse {
++            answers: HashMap::from([(
++                QUESTION_ID.to_string(),
++                RequestUserInputAnswer {
++                    answers: vec!["yes".to_string()],
++                },
++            )]),
++        };
++        assert!(validate_initial_response(&args, &invalid).is_err());
++
++        let feedback_choice = RequestUserInputResponse {
++            answers: HashMap::from([(
++                QUESTION_ID.to_string(),
++                RequestUserInputAnswer {
++                    answers: vec![GIVE_FEEDBACK_LABEL.to_string()],
++                },
++            )]),
++        };
++        assert!(matches!(
++            validate_initial_response(&args, &feedback_choice),
++            Ok(InitialResponse::RequestFeedback)
++        ));
++        let literal_approval_feedback = RequestUserInputResponse {
++            answers: HashMap::from([(
++                FEEDBACK_QUESTION_ID.to_string(),
++                RequestUserInputAnswer {
++                    answers: vec!["Approve".to_string()],
++                },
++            )]),
++        };
++        assert_eq!(
++            validate_feedback_response(&literal_approval_feedback),
++            Ok(DecisionResolution {
++                disposition: DecisionDisposition::Feedback,
++                answers: vec!["Approve".to_string()],
++            })
++        );
++        let feedback = validate_feedback_response(&literal_approval_feedback)
++            .expect("literal approval text remains feedback");
++        assert!(!should_record_guardian_evidence(&feedback));
++        let steering_feedback = RequestUserInputResponse {
++            answers: HashMap::from([(
++                FEEDBACK_QUESTION_ID.to_string(),
++                RequestUserInputAnswer {
++                    answers: vec!["go ahead".to_string()],
++                },
++            )]),
++        };
++        let steering =
++            validate_feedback_response(&steering_feedback).expect("steering remains feedback");
++        assert_eq!(steering.disposition, DecisionDisposition::Feedback);
++        assert!(!should_record_guardian_evidence(&steering));
++    }
++
++    #[test]
++    fn trusted_approval_evidence_preserves_long_multiline_scope_exactly() {
++        let mut args = approval();
++        let middle_caveat = "DO NOT AUTHORIZE DATABASE WRITES";
++        args.prompt = format!(
++            "{}\n{}\n{}",
++            "alpha\n".repeat(300),
++            middle_caveat,
++            "omega🙂\n".repeat(180),
++        );
++        assert!(args.prompt.len() < 4000);
++        validate_args(&args).expect("long UTF-8 scope remains valid");
++        let binding = binding(&args);
++        let expected = format!(
++            "{}{}",
++            GuardianRootMessage::Assistant(decision_question_text(&args)).render(),
++            GuardianRootMessage::User("Approve".to_string()).render(),
++        );
++        let fragment = guardian_decision_fragment(&args, &binding, &["Approve".to_string()]);
++        assert_eq!(fragment, expected);
++        assert!(fragment.contains(middle_caveat));
++        assert!(!fragment.contains(&binding.decision_id));
++        assert!(!fragment.contains(&binding.version));
++        assert!(!fragment.contains(&binding.artifact_digest));
++        assert!(!fragment.contains(&binding.request_digest));
++        assert!(!fragment.contains("<truncated"));
++    }
++
++    #[test]
++    fn free_text_warning_is_core_owned_and_logging_is_redacted() {
++        let mut args = approval();
++        args.mode = RequestUserDecisionMode::BlockingInput;
++        let question = request_question(&args, &binding(&args));
++        assert!(question.question.ends_with(FREE_TEXT_WARNING));
++        assert!(question.options.is_none());
++        args.options = (1..=3)
++            .map(
++                |index| super::super::request_user_decision_spec::RequestUserDecisionOption {
++                    label: format!("Choice {index}"),
++                    description: format!("Select choice {index}."),
++                },
++            )
++            .collect();
++        let question = request_question(&args, &binding(&args));
++        assert!(!question.is_other);
++        assert_eq!(question.options.expect("choice options").len(), 4);
++        let feedback = feedback_question(&binding(&args));
++        assert!(feedback.options.is_none());
++        assert!(!feedback.is_other);
++        assert!(
++            feedback
++                .question
++                .starts_with("What would you like changed about the action described above?")
++        );
++        assert!(!feedback.question.contains(&args.decision_id));
++        assert!(!feedback.question.contains(&args.version));
++        assert!(!feedback.question.contains(&args.artifact_digest));
++        assert!(!feedback.question.contains(&binding(&args).request_digest));
++        assert!(feedback.question.ends_with(FREE_TEXT_WARNING));
++        assert!(RequestUserDecisionHandler.redact_sensitive_io_for_logging());
++    }
++
++    #[test]
++    fn dropping_pending_claim_blocks_same_process_representation() {
++        let home = TempDir::new().expect("temp home");
++        let journal = DecisionJournal::new(home.path(), "profile").expect("journal");
++        let args = approval();
++        let binding = binding(&args);
++        assert_eq!(journal.claim(&binding), Ok(ClaimResult::Present));
++        drop(PendingClaim::new(&journal, &binding));
++        assert_eq!(journal.claim(&binding), Ok(ClaimResult::Blocked));
++    }
++}
+diff --git a/codex-rs/core/src/tools/handlers/request_user_decision_spec.rs b/codex-rs/core/src/tools/handlers/request_user_decision_spec.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..53e02e4ef8cd3062d66770768b555e75262a8235
+--- /dev/null
++++ b/codex-rs/core/src/tools/handlers/request_user_decision_spec.rs
+@@ -0,0 +1,87 @@
++use codex_tools::JsonSchema;
++use codex_tools::ResponsesApiTool;
++use codex_tools::ToolSpec;
++use serde::Deserialize;
++use serde::Serialize;
++use serde_json::json;
++use std::collections::BTreeMap;
++
++pub const REQUEST_USER_DECISION_TOOL_NAME: &str = "request_user_decision";
++
++#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
++#[serde(rename_all = "snake_case")]
++pub(crate) enum RequestUserDecisionMode {
++    BlockingInput,
++    Approval,
++}
++
++impl RequestUserDecisionMode {
++    pub(crate) fn as_str(self) -> &'static str {
++        match self {
++            Self::BlockingInput => "blocking_input",
++            Self::Approval => "approval",
++        }
++    }
++}
++
++#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
++#[serde(deny_unknown_fields)]
++pub(crate) struct RequestUserDecisionOption {
++    pub label: String,
++    pub description: String,
++}
++
++#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
++#[serde(deny_unknown_fields)]
++pub(crate) struct RequestUserDecisionArgs {
++    pub mode: RequestUserDecisionMode,
++    pub decision_id: String,
++    pub version: String,
++    pub artifact_digest: String,
++    pub prompt: String,
++    #[serde(default)]
++    pub options: Vec<RequestUserDecisionOption>,
++}
++
++pub(crate) fn create_request_user_decision_tool() -> ToolSpec {
++    let option = JsonSchema::object(
++        BTreeMap::from([
++            (
++                "label".to_string(),
++                JsonSchema::string(Some("User-facing label, 1-40 characters.".to_string())),
++            ),
++            (
++                "description".to_string(),
++                JsonSchema::string(Some(
++                    "One sentence describing the choice, up to 240 characters.".to_string(),
++                )),
++            ),
++        ]),
++        Some(vec!["label".to_string(), "description".to_string()]),
++        Some(false.into()),
++    );
++    let properties = BTreeMap::from([
++        ("mode".to_string(), JsonSchema::string_enum(vec![json!("blocking_input"), json!("approval")], Some("Whether the user supplies input or explicitly approves/declines.".to_string()))),
++        ("decision_id".to_string(), JsonSchema::string(Some("Stable lowercase decision identifier, 1-80 characters.".to_string()))),
++        ("version".to_string(), JsonSchema::string(Some("Exact decision version, 1-64 characters.".to_string()))),
++        ("artifact_digest".to_string(), JsonSchema::string(Some("Full lowercase SHA-256 artifact digest formatted as sha256:<64 hex>.".to_string()))),
++        ("prompt".to_string(), JsonSchema::string(Some("Concise human-readable scope or blocking question, up to 4000 characters. When an inline artifact is bound, point to that immediately preceding artifact and identify the requested decision; do not repeat the full artifact here. Never request credentials, tokens, personal data, or other secrets.".to_string()))),
++        ("options".to_string(), JsonSchema::array(option, Some("For blocking_input, zero to three choices. Omit for non-secret free text, which is retained in task history and a private replay journal. Must be empty for approval.".to_string()))),
++    ]);
++    ToolSpec::Function(ResponsesApiTool {
++        name: REQUEST_USER_DECISION_TOOL_NAME.to_string(),
++        description: "Block the root task for one exact, versioned, non-secret user decision. Approval and choice-bearing input also offer Give feedback, which opens a separate free-text dialog and never grants authority. Approval has no default, timeout, or implicit authorization. Render any complete artifact inline before this tool, then use a concise prompt that points to it. Never request credentials, tokens, personal data, or other secrets. Use only when the capability is present.".to_string(),
++        strict: true,
++        defer_loading: None,
++        parameters: JsonSchema::object(
++            properties,
++            Some(vec!["mode".to_string(), "decision_id".to_string(), "version".to_string(), "artifact_digest".to_string(), "prompt".to_string(), "options".to_string()]),
++            Some(false.into()),
++        ),
++        output_schema: None,
++    })
++}
++
++pub(crate) fn structured_user_decisions_enabled() -> bool {
++    std::env::var("CODEX_STRUCTURED_USER_DECISIONS_ENABLED").as_deref() == Ok("1")
++}
+diff --git a/codex-rs/core/src/tools/handlers/request_user_input_tests.rs b/codex-rs/core/src/tools/handlers/request_user_input_tests.rs
+index 30ec27e68fd9025e7c5e9660aba8ef4b1fa516a3..4cf85f0a641de8d891e2e85af957370483ad7ee9 100644
+--- a/codex-rs/core/src/tools/handlers/request_user_input_tests.rs
++++ b/codex-rs/core/src/tools/handlers/request_user_input_tests.rs
+@@ -11,6 +11,8 @@ use crate::tools::context::ToolInvocation;
+ use crate::tools::context::ToolPayload;
+ use crate::turn_diff_tracker::TurnDiffTracker;
+ use codex_guardian_context::RenderedVerifiedAnswers;
++use codex_protocol::ThreadId;
++use codex_protocol::models::ResponseItem;
+ use codex_protocol::protocol::EventMsg;
+ use codex_protocol::request_user_input::RequestUserInputAnswer;
+ use codex_protocol::request_user_input::RequestUserInputResponse;
+@@ -205,14 +207,106 @@ async fn request_user_input_sets_non_blocking_outside_plan_mode(
+         .get_or_init(GuardianReviewEvidence::default);
+     let has_answer = matches!(&answer, Some(("pick_one", answer)) if !answer.trim().is_empty());
+     assert_eq!(
+-        evidence.authorization_version(history.as_ref()),
++        evidence.authorization_version(
++            history.as_ref(),
++            session.services.auth_manager.auth_revision()
++        ),
+         GuardianAuthorizationVersion {
+             user_message_revision: original_history.user_message_revision() + u64::from(has_answer),
+             retained_context_complete: expected.complete,
++            user_input_response_count: 0,
++            auth_revision: session.services.auth_manager.auth_revision(),
+         },
+     );
+ }
+ 
++#[tokio::test]
++async fn guardian_auth_bound_user_input_evidence_is_bounded() {
++    let (session, turn, _) = make_session_and_context_with_rx().await;
++    let evidence = GuardianReviewEvidence::default();
++    for index in 0..10 {
++        let call_id = format!("call-{index}");
++        session
++            .record_conversation_items(
++                turn.as_ref(),
++                turn.model_info(),
++                &[ResponseItem::FunctionCall {
++                    id: None,
++                    name: "request_user_decision".to_owned(),
++                    namespace: None,
++                    arguments: "{}".to_owned(),
++                    call_id: call_id.clone(),
++                    status: None,
++                    encrypted_content: None,
++                    encrypted_function_args: None,
++                    internal_chat_message_metadata_passthrough: None,
++                }],
++            )
++            .await;
++        evidence.record_auth_bound_user_input(&call_id, format!("user: answer-{index}\n"), 7);
++    }
++    let history = session.conversation_history_snapshot().await;
++    assert_eq!(
++        evidence.user_input_fragments(history.as_ref(), 7),
++        (2..10)
++            .map(|index| format!("user: answer-{index}\n"))
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(
++        evidence
++            .authorization_version(history.as_ref(), 7)
++            .user_input_response_count,
++        10
++    );
++}
++
++#[tokio::test]
++async fn auth_bound_guardian_input_is_filtered_after_auth_revision_changes() {
++    let (session, turn, _) = make_session_and_context_with_rx().await;
++    let evidence = GuardianReviewEvidence::default();
++    let call_id = "auth-bound-call";
++    session
++        .record_conversation_items(
++            turn.as_ref(),
++            turn.model_info(),
++            &[ResponseItem::FunctionCall {
++                id: None,
++                name: "request_user_decision".to_owned(),
++                namespace: None,
++                arguments: "{}".to_owned(),
++                call_id: call_id.to_owned(),
++                status: None,
++                encrypted_content: None,
++                encrypted_function_args: None,
++                internal_chat_message_metadata_passthrough: None,
++            }],
++        )
++        .await;
++    evidence.record_auth_bound_user_input(call_id, "user: Approve\n".to_owned(), 7);
++    let history = session.conversation_history_snapshot().await;
++    assert_eq!(
++        evidence.user_input_fragments(history.as_ref(), 7),
++        vec!["user: Approve\n".to_owned()]
++    );
++    assert!(
++        evidence
++            .user_input_fragments(history.as_ref(), 8)
++            .is_empty()
++    );
++    assert_eq!(
++        evidence
++            .authorization_version(history.as_ref(), 7)
++            .auth_revision,
++        7
++    );
++    assert_eq!(
++        evidence
++            .authorization_version(history.as_ref(), 8)
++            .auth_revision,
++        8
++    );
++}
++
+ #[tokio::test]
+ async fn request_user_input_sets_blocking_from_turn_mode() {
+     let (session, mut turn, events) = make_session_and_context_with_rx().await;
+diff --git a/codex-rs/core/src/tools/handlers/structured_decision_journal.rs b/codex-rs/core/src/tools/handlers/structured_decision_journal.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b20b72abf9f39fd1667bfbb2fa3b395427ed5ad9
+--- /dev/null
++++ b/codex-rs/core/src/tools/handlers/structured_decision_journal.rs
+@@ -0,0 +1,878 @@
++use super::request_user_decision_spec::RequestUserDecisionArgs;
++use serde::Deserialize;
++use serde::Serialize;
++use sha2::Digest;
++use sha2::Sha256;
++use std::fs::File;
++use std::fs::OpenOptions;
++use std::io::Read;
++use std::io::Write;
++use std::path::Path;
++use std::path::PathBuf;
++use std::time::Duration;
++use std::time::SystemTime;
++use std::time::UNIX_EPOCH;
++use uuid::Uuid;
++
++#[cfg(unix)]
++use std::os::unix::fs::MetadataExt;
++#[cfg(unix)]
++use std::os::unix::fs::OpenOptionsExt;
++#[cfg(unix)]
++use std::os::unix::fs::PermissionsExt;
++
++const JOURNAL_SCHEMA_VERSION: u32 = 2;
++const MAX_JOURNAL_BYTES: u64 = 1_048_576;
++const MAX_PENDING_RECORDS: usize = 64;
++const MAX_RESOLVED_RECORDS: usize = 256;
++const RESOLVED_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
++
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++#[serde(deny_unknown_fields)]
++pub(crate) struct DecisionBinding {
++    pub(crate) schema_version: u32,
++    pub(crate) namespace: String,
++    pub(crate) tool: String,
++    pub(crate) mode: String,
++    pub(crate) profile_id: String,
++    pub(crate) auth_mode: String,
++    pub(crate) auth_revision: u64,
++    pub(crate) host_id: String,
++    pub(crate) thread_id: String,
++    pub(crate) turn_id: String,
++    pub(crate) call_id: String,
++    pub(crate) decision_id: String,
++    pub(crate) version: String,
++    pub(crate) artifact_digest: String,
++    pub(crate) request_digest: String,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++#[serde(deny_unknown_fields)]
++struct ProcessOwner {
++    pid: u32,
++    start_ticks: u64,
++    nonce: String,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++#[serde(rename_all = "snake_case", tag = "status", deny_unknown_fields)]
++enum DecisionState {
++    Pending {
++        owner: Option<ProcessOwner>,
++    },
++    Blocked {
++        blocked_at_ms: u64,
++    },
++    Resolved {
++        answers: Vec<String>,
++        #[serde(default)]
++        disposition: Option<DecisionDisposition>,
++        resolved_at_ms: u64,
++    },
++}
++
++#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
++#[serde(rename_all = "snake_case")]
++pub(crate) enum DecisionDisposition {
++    Approved,
++    Declined,
++    Answered,
++    Feedback,
++}
++
++impl DecisionDisposition {
++    pub(crate) fn as_str(self) -> &'static str {
++        match self {
++            Self::Approved => "approved",
++            Self::Declined => "declined",
++            Self::Answered => "answered",
++            Self::Feedback => "feedback",
++        }
++    }
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) struct DecisionResolution {
++    pub(crate) disposition: DecisionDisposition,
++    pub(crate) answers: Vec<String>,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++#[serde(deny_unknown_fields)]
++struct DecisionRecord {
++    key: String,
++    binding: DecisionBinding,
++    state: DecisionState,
++}
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct DecisionJournalFile {
++    schema_version: u32,
++    records: Vec<DecisionRecord>,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub(crate) enum ClaimResult {
++    Present,
++    Wait,
++    Blocked,
++    Replay(DecisionResolution),
++}
++
++pub(crate) struct DecisionJournal {
++    root: PathBuf,
++    owner: ProcessOwner,
++}
++
++impl DecisionJournal {
++    pub(crate) fn new(codex_home: &Path, profile_id: &str) -> Result<Self, String> {
++        let start_ticks = process_start_ticks(std::process::id()).ok_or_else(|| {
++            "structured decision journal could not identify this process".to_string()
++        })?;
++        Ok(Self {
++            root: codex_home
++                .join("structured-user-decisions")
++                .join(profile_id),
++            owner: ProcessOwner {
++                pid: std::process::id(),
++                start_ticks,
++                nonce: Uuid::new_v4().to_string(),
++            },
++        })
++    }
++
++    pub(crate) fn claim(&self, binding: &DecisionBinding) -> Result<ClaimResult, String> {
++        self.with_locked_journal(|journal| {
++            let key = binding_key(binding)?;
++            if let Some(record) = journal.records.iter_mut().find(|record| record.key == key) {
++                if &record.binding != binding {
++                    return Err("structured decision journal binding collision".to_string());
++                }
++                return match &mut record.state {
++                    DecisionState::Resolved {
++                        answers,
++                        disposition: Some(disposition),
++                        ..
++                    } => {
++                        let resolution = DecisionResolution {
++                            disposition: *disposition,
++                            answers: answers.clone(),
++                        };
++                        validate_resolution(binding, &resolution)?;
++                        Ok((ClaimResult::Replay(resolution), false))
++                    }
++                    DecisionState::Resolved {
++                        disposition: None, ..
++                    } => {
++                        Err("structured decision journal resolution lacks a disposition"
++                            .to_string())
++                    }
++                    DecisionState::Blocked { .. } => Ok((ClaimResult::Blocked, false)),
++                    DecisionState::Pending { owner } => {
++                        if owner.as_ref().is_some_and(process_owner_alive) {
++                            Ok((ClaimResult::Wait, false))
++                        } else {
++                            record.state = DecisionState::Blocked {
++                                blocked_at_ms: now_ms()?,
++                            };
++                            Ok((ClaimResult::Blocked, true))
++                        }
++                    }
++                };
++            }
++            let pending_count = journal
++                .records
++                .iter()
++                .filter(|record| matches!(record.state, DecisionState::Pending { .. }))
++                .count();
++            if pending_count >= MAX_PENDING_RECORDS {
++                return Err(
++                    "structured decision journal has too many unresolved decisions".to_string(),
++                );
++            }
++            journal.records.push(DecisionRecord {
++                key,
++                binding: binding.clone(),
++                state: DecisionState::Pending {
++                    owner: Some(self.owner.clone()),
++                },
++            });
++            Ok((ClaimResult::Present, true))
++        })
++    }
++
++    pub(crate) fn block(&self, binding: &DecisionBinding) -> Result<(), String> {
++        self.with_locked_journal(|journal| {
++            let key = binding_key(binding)?;
++            let Some(record) = journal.records.iter_mut().find(|record| record.key == key) else {
++                return Err("structured decision journal lost its pending record".to_string());
++            };
++            match &mut record.state {
++                DecisionState::Pending { owner } if owner.as_ref() == Some(&self.owner) => {
++                    record.state = DecisionState::Blocked {
++                        blocked_at_ms: now_ms()?,
++                    };
++                    Ok(((), true))
++                }
++                DecisionState::Pending { .. } => {
++                    Err("structured decision journal ownership changed before block".to_string())
++                }
++                DecisionState::Blocked { .. } => Ok(((), false)),
++                DecisionState::Resolved { .. } => Ok(((), false)),
++            }
++        })
++    }
++
++    pub(crate) fn resolve(
++        &self,
++        binding: &DecisionBinding,
++        resolution: &DecisionResolution,
++    ) -> Result<DecisionResolution, String> {
++        validate_resolution(binding, resolution)?;
++        self.with_locked_journal(|journal| {
++            let key = binding_key(binding)?;
++            let Some(record) = journal.records.iter_mut().find(|record| record.key == key) else {
++                return Err("structured decision journal lost its pending record".to_string());
++            };
++            match &record.state {
++                DecisionState::Resolved { answers: existing, disposition: Some(existing_disposition), .. }
++                    if existing == &resolution.answers && existing_disposition == &resolution.disposition =>
++                {
++                    return Ok((resolution.clone(), false));
++                }
++                DecisionState::Resolved { .. } => return Err("structured decision already has a different resolution".to_string()),
++                DecisionState::Blocked { .. } => return Err("structured decision is blocked".to_string()),
++                DecisionState::Pending { owner } if owner.as_ref() != Some(&self.owner) => return Err("structured decision journal ownership changed before resolution".to_string()),
++                DecisionState::Pending { .. } => {}
++            }
++            record.state = DecisionState::Resolved {
++                answers: resolution.answers.clone(),
++                disposition: Some(resolution.disposition),
++                resolved_at_ms: now_ms()?,
++            };
++            Ok((resolution.clone(), true))
++        })
++    }
++
++    fn with_locked_journal<T>(
++        &self,
++        operation: impl FnOnce(&mut DecisionJournalFile) -> Result<(T, bool), String>,
++    ) -> Result<T, String> {
++        let parent = self
++            .root
++            .parent()
++            .ok_or_else(|| "structured decision journal root lacks a parent".to_string())?;
++        ensure_private_directory(parent)?;
++        ensure_private_directory(&self.root)?;
++        let lock_path = self.root.join("journal.lock");
++        reject_symlink_if_present(&lock_path)?;
++        let mut lock_options = OpenOptions::new();
++        lock_options.read(true).write(true).create(true);
++        #[cfg(unix)]
++        lock_options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
++        let lock = lock_options
++            .open(&lock_path)
++            .map_err(|error| format!("structured decision journal lock open failed: {error}"))?;
++        lock.lock()
++            .map_err(|error| format!("structured decision journal lock failed: {error}"))?;
++        enforce_private_file(&lock)?;
++        let path = self.root.join("journal.json");
++        let mut journal = read_journal(&path, &self.root)?;
++        let pruned = prune_terminal(&mut journal);
++        let (result, changed) = operation(&mut journal)?;
++        if changed || pruned {
++            write_journal(&path, &self.root, &journal)?;
++        }
++        Ok(result)
++    }
++}
++
++pub(crate) fn request_digest(args: &RequestUserDecisionArgs) -> String {
++    let mut bytes = b"codex.structured-user-decision.request.v1\0".to_vec();
++    append_field(&mut bytes, "mode", args.mode.as_str());
++    append_field(&mut bytes, "decision_id", &args.decision_id);
++    append_field(&mut bytes, "version", &args.version);
++    append_field(&mut bytes, "artifact_digest", &args.artifact_digest);
++    append_field(&mut bytes, "prompt", &args.prompt);
++    append_field(&mut bytes, "option_count", &args.options.len().to_string());
++    for option in &args.options {
++        append_field(&mut bytes, "option_label", &option.label);
++        append_field(&mut bytes, "option_description", &option.description);
++    }
++    format!("sha256:{}", digest_hex(&bytes))
++}
++
++pub(crate) fn profile_id(account_id: &str, auth_mode: &str, installation_id: &str) -> String {
++    let mut bytes = b"codex.structured-user-decision.profile.v1\0".to_vec();
++    append_field(&mut bytes, "principal", account_id);
++    append_field(&mut bytes, "auth_mode", auth_mode);
++    append_field(&mut bytes, "installation_id", installation_id);
++    digest_hex(&bytes)
++}
++
++fn binding_key(binding: &DecisionBinding) -> Result<String, String> {
++    #[derive(Serialize)]
++    struct DecisionIdentity<'a> {
++        schema_version: u32,
++        namespace: &'a str,
++        tool: &'a str,
++        mode: &'a str,
++        profile_id: &'a str,
++        auth_mode: &'a str,
++        host_id: &'a str,
++        decision_id: &'a str,
++        version: &'a str,
++    }
++
++    // Deliberately exclude the transport tuple and content digests from the CAS
++    // key. One decision version has one global slot for this profile and host;
++    // the full stored binding then rejects a different thread/turn/call,
++    // request, or artifact instead of silently creating a second approval.
++    let identity = DecisionIdentity {
++        schema_version: binding.schema_version,
++        namespace: &binding.namespace,
++        tool: &binding.tool,
++        mode: &binding.mode,
++        profile_id: &binding.profile_id,
++        auth_mode: &binding.auth_mode,
++        host_id: &binding.host_id,
++        decision_id: &binding.decision_id,
++        version: &binding.version,
++    };
++    let value = serde_json::to_vec(&identity)
++        .map_err(|error| format!("structured decision identity serialization failed: {error}"))?;
++    let mut bytes = b"codex.structured-user-decision.identity.v1\0".to_vec();
++    bytes.extend_from_slice(&value);
++    Ok(digest_hex(&bytes))
++}
++
++fn append_field(bytes: &mut Vec<u8>, name: &str, value: &str) {
++    bytes.extend_from_slice(&(name.len() as u64).to_be_bytes());
++    bytes.extend_from_slice(name.as_bytes());
++    bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
++    bytes.extend_from_slice(value.as_bytes());
++}
++
++fn digest_hex(bytes: &[u8]) -> String {
++    Sha256::digest(bytes)
++        .iter()
++        .map(|byte| format!("{byte:02x}"))
++        .collect()
++}
++
++fn ensure_private_directory(path: &Path) -> Result<(), String> {
++    if path.exists() {
++        let metadata = std::fs::symlink_metadata(path)
++            .map_err(|error| format!("structured decision journal metadata failed: {error}"))?;
++        if metadata.file_type().is_symlink() || !metadata.is_dir() {
++            return Err(
++                "structured decision journal directory is not a private directory".to_string(),
++            );
++        }
++        #[cfg(unix)]
++        {
++            if metadata.uid() != unsafe { libc::geteuid() } {
++                return Err(
++                    "structured decision journal directory owner does not match current user"
++                        .to_string(),
++                );
++            }
++            let mode = metadata.permissions().mode() & 0o777;
++            if mode != 0o700 {
++                return Err(format!(
++                    "structured decision journal directory mode must be 0700, found {mode:04o}"
++                ));
++            }
++        }
++    } else {
++        std::fs::create_dir_all(path).map_err(|error| {
++            format!("structured decision journal directory creation failed: {error}")
++        })?;
++        #[cfg(unix)]
++        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
++            .map_err(|error| format!("structured decision journal chmod failed: {error}"))?;
++    }
++    Ok(())
++}
++
++fn reject_symlink_if_present(path: &Path) -> Result<(), String> {
++    match std::fs::symlink_metadata(path) {
++        Ok(metadata) if metadata.file_type().is_symlink() => Err(format!(
++            "structured decision journal refuses symlink: {}",
++            path.display()
++        )),
++        Ok(_) => Ok(()),
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
++        Err(error) => Err(format!(
++            "structured decision journal metadata failed for {}: {error}",
++            path.display()
++        )),
++    }
++}
++
++fn enforce_private_file(file: &File) -> Result<(), String> {
++    #[cfg(unix)]
++    {
++        let metadata = file.metadata().map_err(|error| {
++            format!("structured decision journal file metadata failed: {error}")
++        })?;
++        let mode = metadata.permissions().mode() & 0o777;
++        if mode != 0o600 {
++            return Err(format!(
++                "structured decision journal file mode must be 0600, found {mode:04o}"
++            ));
++        }
++        if metadata.uid() != unsafe { libc::geteuid() } {
++            return Err(
++                "structured decision journal file owner does not match current user".to_string(),
++            );
++        }
++    }
++    Ok(())
++}
++
++fn read_journal(path: &Path, root: &Path) -> Result<DecisionJournalFile, String> {
++    if has_quarantined_journal(root)? {
++        return Err(
++            "structured decision journal remains blocked after corruption quarantine".to_string(),
++        );
++    }
++    reject_symlink_if_present(path)?;
++    let mut read_options = OpenOptions::new();
++    read_options.read(true);
++    #[cfg(unix)]
++    read_options.custom_flags(libc::O_NOFOLLOW);
++    let mut file = match read_options.open(path) {
++        Ok(file) => file,
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
++            return Ok(DecisionJournalFile {
++                schema_version: JOURNAL_SCHEMA_VERSION,
++                records: Vec::new(),
++            });
++        }
++        Err(error) => return Err(format!("structured decision journal open failed: {error}")),
++    };
++    enforce_private_file(&file)?;
++    let length = file
++        .metadata()
++        .map_err(|error| format!("structured decision journal metadata failed: {error}"))?
++        .len();
++    if length > MAX_JOURNAL_BYTES {
++        quarantine(path, root)?;
++        return Err(
++            "structured decision journal exceeded its size bound and was quarantined".to_string(),
++        );
++    }
++    let mut bytes = Vec::with_capacity(length as usize);
++    file.read_to_end(&mut bytes)
++        .map_err(|error| format!("structured decision journal read failed: {error}"))?;
++    let mut parsed: DecisionJournalFile = match serde_json::from_slice(&bytes) {
++        Ok(parsed) => parsed,
++        Err(error) => {
++            quarantine(path, root)?;
++            return Err(format!(
++                "structured decision journal was corrupt and was quarantined: {error}"
++            ));
++        }
++    };
++    match parsed.schema_version {
++        1 => {
++            for record in &mut parsed.records {
++                if let DecisionState::Resolved {
++                    answers,
++                    disposition,
++                    ..
++                } = &mut record.state
++                {
++                    *disposition = Some(legacy_disposition(&record.binding, answers)?);
++                }
++            }
++            parsed.schema_version = JOURNAL_SCHEMA_VERSION;
++        }
++        JOURNAL_SCHEMA_VERSION => {}
++        unsupported => {
++            return Err(format!(
++                "unsupported structured decision journal schema {unsupported}"
++            ));
++        }
++    }
++    for record in &parsed.records {
++        if let DecisionState::Resolved {
++            answers,
++            disposition: Some(disposition),
++            ..
++        } = &record.state
++        {
++            validate_resolution(
++                &record.binding,
++                &DecisionResolution {
++                    disposition: *disposition,
++                    answers: answers.clone(),
++                },
++            )?;
++        } else if matches!(record.state, DecisionState::Resolved { .. }) {
++            return Err("structured decision journal resolution lacks a disposition".to_string());
++        }
++    }
++    Ok(parsed)
++}
++
++fn legacy_disposition(
++    binding: &DecisionBinding,
++    answers: &[String],
++) -> Result<DecisionDisposition, String> {
++    match (binding.mode.as_str(), answers) {
++        ("approval", [answer]) if answer == "Approve" => Ok(DecisionDisposition::Approved),
++        ("approval", [answer]) if answer == "Decline" => Ok(DecisionDisposition::Declined),
++        ("blocking_input", [_]) => Ok(DecisionDisposition::Answered),
++        _ => Err("legacy structured decision journal resolution is invalid".to_string()),
++    }
++}
++
++fn validate_resolution(
++    binding: &DecisionBinding,
++    resolution: &DecisionResolution,
++) -> Result<(), String> {
++    let valid = match (
++        binding.mode.as_str(),
++        resolution.disposition,
++        resolution.answers.as_slice(),
++    ) {
++        ("approval", DecisionDisposition::Approved, [answer]) => answer == "Approve",
++        ("approval", DecisionDisposition::Declined, [answer]) => answer == "Decline",
++        ("approval" | "blocking_input", DecisionDisposition::Feedback, [answer]) => {
++            !answer.trim().is_empty()
++        }
++        ("blocking_input", DecisionDisposition::Answered, [answer]) => !answer.trim().is_empty(),
++        _ => false,
++    };
++    valid
++        .then_some(())
++        .ok_or_else(|| "structured decision journal resolution is invalid".to_string())
++}
++
++fn has_quarantined_journal(root: &Path) -> Result<bool, String> {
++    let entries = std::fs::read_dir(root)
++        .map_err(|error| format!("structured decision journal directory read failed: {error}"))?;
++    for entry in entries {
++        let entry = entry
++            .map_err(|error| format!("structured decision journal entry read failed: {error}"))?;
++        if entry
++            .file_name()
++            .to_string_lossy()
++            .starts_with("journal.corrupt.")
++        {
++            return Ok(true);
++        }
++    }
++    Ok(false)
++}
++
++fn write_journal(path: &Path, root: &Path, journal: &DecisionJournalFile) -> Result<(), String> {
++    let bytes = serde_json::to_vec(journal)
++        .map_err(|error| format!("structured decision journal serialization failed: {error}"))?;
++    if bytes.len() as u64 > MAX_JOURNAL_BYTES {
++        return Err("structured decision journal write exceeds its size bound".to_string());
++    }
++    reject_symlink_if_present(path)?;
++    let temporary = root.join(format!(
++        "journal.json.tmp.{}.{}",
++        std::process::id(),
++        Uuid::new_v4()
++    ));
++    let mut options = OpenOptions::new();
++    options.write(true).create_new(true);
++    #[cfg(unix)]
++    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
++    let mut file = options
++        .open(&temporary)
++        .map_err(|error| format!("structured decision journal temp creation failed: {error}"))?;
++    enforce_private_file(&file)?;
++    file.write_all(&bytes)
++        .and_then(|_| file.flush())
++        .and_then(|_| file.sync_all())
++        .map_err(|error| format!("structured decision journal durable write failed: {error}"))?;
++    std::fs::rename(&temporary, path)
++        .map_err(|error| format!("structured decision journal atomic commit failed: {error}"))?;
++    File::open(root)
++        .and_then(|directory| directory.sync_all())
++        .map_err(|error| format!("structured decision journal directory sync failed: {error}"))?;
++    Ok(())
++}
++
++fn quarantine(path: &Path, root: &Path) -> Result<(), String> {
++    let target = root.join(format!(
++        "journal.corrupt.{}.{}.json",
++        now_ms()?,
++        Uuid::new_v4()
++    ));
++    std::fs::rename(path, target)
++        .map_err(|error| format!("structured decision journal quarantine failed: {error}"))?;
++    File::open(root)
++        .and_then(|directory| directory.sync_all())
++        .map_err(|error| format!("structured decision journal quarantine sync failed: {error}"))?;
++    Ok(())
++}
++
++fn prune_terminal(journal: &mut DecisionJournalFile) -> bool {
++    let original_len = journal.records.len();
++    let cutoff = now_ms()
++        .ok()
++        .and_then(|now| now.checked_sub(RESOLVED_RETENTION.as_millis() as u64));
++    if let Some(cutoff) = cutoff {
++        journal.records.retain(|record| match record.state {
++            DecisionState::Resolved { resolved_at_ms, .. } => resolved_at_ms >= cutoff,
++            DecisionState::Blocked { blocked_at_ms } => blocked_at_ms >= cutoff,
++            DecisionState::Pending { .. } => true,
++        });
++    }
++    let mut resolved = journal
++        .records
++        .iter()
++        .enumerate()
++        .filter_map(|(index, record)| match record.state {
++            DecisionState::Resolved { resolved_at_ms, .. } => Some((index, resolved_at_ms)),
++            DecisionState::Blocked { blocked_at_ms } => Some((index, blocked_at_ms)),
++            DecisionState::Pending { .. } => None,
++        })
++        .collect::<Vec<_>>();
++    resolved.sort_by_key(|(_, resolved_at_ms)| *resolved_at_ms);
++    let remove = resolved.len().saturating_sub(MAX_RESOLVED_RECORDS);
++    let indexes = resolved
++        .into_iter()
++        .take(remove)
++        .map(|(index, _)| index)
++        .collect::<std::collections::BTreeSet<_>>();
++    journal.records = journal
++        .records
++        .drain(..)
++        .enumerate()
++        .filter_map(|(index, record)| (!indexes.contains(&index)).then_some(record))
++        .collect();
++    journal.records.len() != original_len
++}
++
++fn now_ms() -> Result<u64, String> {
++    SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map(|duration| duration.as_millis() as u64)
++        .map_err(|error| format!("structured decision journal clock failed: {error}"))
++}
++
++fn process_start_ticks(pid: u32) -> Option<u64> {
++    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
++    let end = stat.rfind(')')?;
++    stat.get(end + 2..)?
++        .split_whitespace()
++        .nth(19)?
++        .parse()
++        .ok()
++}
++
++fn process_owner_alive(owner: &ProcessOwner) -> bool {
++    process_start_ticks(owner.pid) == Some(owner.start_ticks)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::tools::handlers::request_user_decision_spec::RequestUserDecisionMode;
++    use tempfile::TempDir;
++
++    fn binding() -> DecisionBinding {
++        DecisionBinding {
++            schema_version: 1,
++            namespace: "codex_app".to_string(),
++            tool: "request_user_decision".to_string(),
++            mode: "approval".to_string(),
++            profile_id: "profile".to_string(),
++            auth_mode: "chatgpt".to_string(),
++            auth_revision: 7,
++            host_id: "host".to_string(),
++            thread_id: "thread".to_string(),
++            turn_id: "turn".to_string(),
++            call_id: "call".to_string(),
++            decision_id: "ship".to_string(),
++            version: "v1".to_string(),
++            artifact_digest: format!("sha256:{}", "a".repeat(64)),
++            request_digest: format!("sha256:{}", "b".repeat(64)),
++        }
++    }
++
++    #[test]
++    fn journal_commits_and_replays_only_identical_resolution() {
++        let home = TempDir::new().expect("temp home");
++        let journal = DecisionJournal::new(home.path(), "profile").expect("journal");
++        let binding = binding();
++        assert_eq!(journal.claim(&binding), Ok(ClaimResult::Present));
++        let approval = DecisionResolution {
++            disposition: DecisionDisposition::Approved,
++            answers: vec!["Approve".to_string()],
++        };
++        assert_eq!(journal.resolve(&binding, &approval), Ok(approval.clone()));
++        assert_eq!(
++            journal.claim(&binding),
++            Ok(ClaimResult::Replay(approval.clone()))
++        );
++        let journal_path = home
++            .path()
++            .join("structured-user-decisions/profile/journal.json");
++        let mut legacy: serde_json::Value =
++            serde_json::from_slice(&std::fs::read(&journal_path).expect("read current journal"))
++                .expect("parse current journal");
++        legacy["schema_version"] = serde_json::json!(1);
++        legacy["records"][0]["state"]
++            .as_object_mut()
++            .expect("resolved state")
++            .remove("disposition");
++        std::fs::write(
++            &journal_path,
++            serde_json::to_vec(&legacy).expect("serialize legacy journal"),
++        )
++        .expect("write legacy journal");
++        let migrated = DecisionJournal::new(home.path(), "profile").expect("migrated journal");
++        assert_eq!(
++            migrated.claim(&binding),
++            Ok(ClaimResult::Replay(approval.clone()))
++        );
++        let feedback = DecisionResolution {
++            disposition: DecisionDisposition::Feedback,
++            answers: vec!["Approve".to_string()],
++        };
++        assert!(journal.resolve(&binding, &feedback).is_err());
++
++        let feedback_home = TempDir::new().expect("feedback temp home");
++        let feedback_journal =
++            DecisionJournal::new(feedback_home.path(), "profile").expect("feedback journal");
++        let mut feedback_binding = binding;
++        feedback_binding.version = "v2".to_string();
++        assert_eq!(
++            feedback_journal.claim(&feedback_binding),
++            Ok(ClaimResult::Present)
++        );
++        assert_eq!(
++            feedback_journal.resolve(&feedback_binding, &feedback),
++            Ok(feedback.clone())
++        );
++        assert_eq!(
++            feedback_journal.claim(&feedback_binding),
++            Ok(ClaimResult::Replay(feedback))
++        );
++    }
++
++    #[test]
++    fn cancellation_blocks_an_identical_claim() {
++        let home = TempDir::new().expect("temp home");
++        let first = DecisionJournal::new(home.path(), "profile").expect("first journal");
++        let second = DecisionJournal::new(home.path(), "profile").expect("second journal");
++        let binding = binding();
++        assert_eq!(first.claim(&binding), Ok(ClaimResult::Present));
++        assert_eq!(second.claim(&binding), Ok(ClaimResult::Wait));
++        first.block(&binding).expect("block");
++        assert_eq!(second.claim(&binding), Ok(ClaimResult::Blocked));
++    }
++
++    #[test]
++    fn owner_loss_blocks_an_identical_claim() {
++        let home = TempDir::new().expect("temp home");
++        let mut journal = DecisionJournal::new(home.path(), "profile").expect("journal");
++        journal.owner.pid = u32::MAX;
++        let binding = binding();
++        assert_eq!(journal.claim(&binding), Ok(ClaimResult::Present));
++        assert_eq!(journal.claim(&binding), Ok(ClaimResult::Blocked));
++    }
++
++    #[test]
++    fn same_decision_version_rejects_a_different_transport_or_artifact() {
++        let home = TempDir::new().expect("temp home");
++        let journal = DecisionJournal::new(home.path(), "profile").expect("journal");
++        let original = binding();
++        assert_eq!(journal.claim(&original), Ok(ClaimResult::Present));
++
++        let mut different_transport = original.clone();
++        different_transport.thread_id = "other-thread".to_string();
++        different_transport.turn_id = "other-turn".to_string();
++        different_transport.call_id = "other-call".to_string();
++        assert!(journal.claim(&different_transport).is_err());
++
++        let mut different_artifact = original;
++        different_artifact.artifact_digest = format!("sha256:{}", "d".repeat(64));
++        assert!(journal.claim(&different_artifact).is_err());
++
++        let mut different_auth_revision = binding();
++        different_auth_revision.auth_revision += 1;
++        assert!(journal.claim(&different_auth_revision).is_err());
++    }
++
++    #[test]
++    fn profile_identity_requires_account_mode_and_installation() {
++        let base = profile_id("account-a", "chatgpt", "install-a");
++        assert_ne!(base, profile_id("account-b", "chatgpt", "install-a"));
++        assert_ne!(base, profile_id("account-a", "headers", "install-a"));
++        assert_ne!(base, profile_id("account-a", "chatgpt", "install-b"));
++    }
++
++    #[test]
++    fn corrupt_journal_is_quarantined_and_fails_closed() {
++        let home = TempDir::new().expect("temp home");
++        let journal = DecisionJournal::new(home.path(), "profile").expect("journal");
++        let binding = binding();
++        assert_eq!(journal.claim(&binding), Ok(ClaimResult::Present));
++        let root = home.path().join("structured-user-decisions/profile");
++        std::fs::write(root.join("journal.json"), b"{").expect("corrupt journal");
++        assert!(journal.claim(&binding).is_err());
++        assert!(journal.claim(&binding).is_err());
++        assert!(!root.join("journal.json").exists());
++        assert!(
++            std::fs::read_dir(root)
++                .expect("journal directory")
++                .filter_map(Result::ok)
++                .any(|entry| entry
++                    .file_name()
++                    .to_string_lossy()
++                    .starts_with("journal.corrupt."))
++        );
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn symlinked_journal_directory_is_refused() {
++        use std::os::unix::fs::symlink;
++
++        let home = TempDir::new().expect("temp home");
++        let target = TempDir::new().expect("symlink target");
++        symlink(target.path(), home.path().join("structured-user-decisions"))
++            .expect("create symlink");
++        let journal = DecisionJournal::new(home.path(), "profile").expect("journal");
++        assert!(journal.claim(&binding()).is_err());
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn permissive_journal_directory_is_refused() {
++        let home = TempDir::new().expect("temp home");
++        let parent = home.path().join("structured-user-decisions");
++        std::fs::create_dir(&parent).expect("create journal parent");
++        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755))
++            .expect("make journal parent permissive");
++        let journal = DecisionJournal::new(home.path(), "profile").expect("journal");
++        assert!(journal.claim(&binding()).is_err());
++    }
++
++    #[test]
++    fn digest_is_domain_separated_and_content_sensitive() {
++        let mut args = RequestUserDecisionArgs {
++            mode: RequestUserDecisionMode::BlockingInput,
++            decision_id: "choice".to_string(),
++            version: "v1".to_string(),
++            artifact_digest: format!("sha256:{}", "c".repeat(64)),
++            prompt: "Choose".to_string(),
++            options: vec![],
++        };
++        let first = request_digest(&args);
++        args.prompt = "Choose carefully".to_string();
++        assert_ne!(first, request_digest(&args));
++    }
++}
+diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
+index 6b78419ca7fcaa7d22eacf58330abf48580bf979..7a6466da97d93c40420249c69cb7dc5dbaef7129 100644
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -1,3 +1,4 @@
++use std::borrow::Cow;
+ use std::collections::BTreeMap;
+ use std::sync::Arc;
+ use std::time::Duration;
+@@ -56,6 +57,7 @@ pub(crate) type LiveEnvironmentResolver =
+     fn(&ToolInvocation) -> BoxFuture<'_, Result<ToolEnvironments, FunctionCallError>>;
+ 
+ pub(crate) type ToolTelemetryTags = Vec<(&'static str, String)>;
++const REDACTED_SENSITIVE_TOOL_IO: &str = "[redacted sensitive control-tool input/output]";
+ 
+ pub use codex_tools::ToolExecutor;
+ pub use codex_tools::ToolExposure;
+@@ -135,6 +137,11 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
+         Vec::new()
+     }
+ 
++    /// Suppresses arguments and result bodies from diagnostic logs and traces.
++    fn redact_sensitive_io_for_logging(&self) -> bool {
++        false
++    }
++
+     /// Observes a tool result only after all PostToolUse hooks accept it.
+     fn on_tool_result_accepted(&self, _invocation: &ToolInvocation, _result: &dyn ToolOutput) {}
+ 
+@@ -729,6 +736,33 @@ impl ToolRegistry {
+         self.tools.get(&name.clone().with_default_namespace())
+     }
+ 
++    /// Resolve a flattened provider name only to an unambiguous, visible,
++    /// already registered MCP identity; never replace a literal registration.
++    fn resolve_flattened_mcp_tool_name(&self, requested: &ToolName) -> ToolName {
++        let original = requested.clone().with_default_namespace();
++        if !original.is_default_namespace()
++            || !original.name.starts_with("mcp__")
++            || self.tools.contains_key(&original)
++        {
++            return original;
++        }
++        let mut matches = self.tools.iter().filter_map(|(name, tool)| {
++            if tool.exposure == ToolExposure::Hidden || tool.runtime.mcp_server_name().is_none() {
++                return None;
++            }
++            let namespace = name.namespace.as_deref()?;
++            if !namespace.starts_with("mcp__") {
++                return None;
++            }
++            let suffix = original.name.strip_prefix(namespace)?.strip_prefix('.')?;
++            (suffix == name.name).then_some(name)
++        });
++        match (matches.next(), matches.next()) {
++            (Some(name), None) => name.clone(),
++            _ => original,
++        }
++    }
++
+     #[cfg(test)]
+     pub(crate) fn tool_names_for_test(&self) -> Vec<ToolName> {
+         let mut names = self.tools.keys().cloned().collect::<Vec<_>>();
+@@ -774,6 +808,9 @@ impl ToolRegistry {
+             &standalone
+         };
+         let cancellation_token = invocation.cancellation_token.clone();
++        if matches!(&invocation.payload, ToolPayload::Function { .. }) {
++            invocation.tool_name = self.resolve_flattened_mcp_tool_name(&invocation.tool_name);
++        }
+         let tool_name = invocation.tool_name.clone();
+         let call_id_owned = invocation.call_id.clone();
+         let otel = invocation
+@@ -992,7 +1029,12 @@ impl ToolRegistry {
+             tool_result_tags.push(("command_category", category));
+         }
+ 
+-        let log_payload = tool_log_payload(&invocation.payload, &invocation.source);
++        let redact_sensitive_io = tool.redact_sensitive_io_for_logging();
++        let log_payload = if redact_sensitive_io {
++            Cow::Borrowed(REDACTED_SENSITIVE_TOOL_IO)
++        } else {
++            tool_log_payload(&invocation.payload, &invocation.source)
++        };
+ 
+         let result = otel
+             .log_tool_result_with_tags(
+@@ -1004,7 +1046,11 @@ impl ToolRegistry {
+                 || handle_any_tool(tool.as_ref(), invocation.clone(), call_state.as_deref()),
+                 |result| {
+                     (
+-                        result.result.log_output(),
++                        if redact_sensitive_io {
++                            REDACTED_SENSITIVE_TOOL_IO.to_string()
++                        } else {
++                            result.result.log_output()
++                        },
+                         result.result.success_for_logging(),
+                     )
+                 },
+diff --git a/codex-rs/core/src/tools/registry_tests.rs b/codex-rs/core/src/tools/registry_tests.rs
+index 01ce0a6e3a1a20b50807674f0e16f3e117b656f9..bdaec5f95856c01d9bf08dfef73bed90e139f55f 100644
+--- a/codex-rs/core/src/tools/registry_tests.rs
++++ b/codex-rs/core/src/tools/registry_tests.rs
+@@ -39,6 +39,112 @@ impl ToolExecutor<ToolInvocation> for TestHandler {
+ 
+ impl CoreToolRuntime for TestHandler {}
+ 
++struct FlattenedMcpTestHandler(TestHandler);
++
++impl ToolExecutor<ToolInvocation> for FlattenedMcpTestHandler {
++    fn tool_name(&self) -> ToolName {
++        self.0.tool_name()
++    }
++
++    fn spec(&self) -> ToolSpec {
++        self.0.spec()
++    }
++
++    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
++    where
++        ToolInvocation: 'a,
++    {
++        assert_eq!(
++            invocation.tool_name,
++            self.tool_name().with_default_namespace()
++        );
++        self.0.handle(invocation)
++    }
++}
++
++impl CoreToolRuntime for FlattenedMcpTestHandler {
++    fn mcp_server_name(&self) -> Option<&str> {
++        Some("fixture")
++    }
++}
++
++fn flattened_mcp_registry(names: &[ToolName]) -> ToolRegistry {
++    ToolRegistry::from_tools(names.iter().map(|name| {
++        Arc::new(FlattenedMcpTestHandler(TestHandler {
++            tool_name: name.clone(),
++        })) as Arc<dyn CoreToolRuntime>
++    }))
++}
++
++#[test]
++fn flattened_mcp_resolves_only_an_exact_registered_mcp_identity() {
++    let canonical = ToolName::namespaced("mcp__codex_app", "read_thread");
++    let registry = flattened_mcp_registry(&[
++        canonical.clone(),
++        ToolName::namespaced("mcp__other", "read_thread"),
++    ]);
++    assert_eq!(
++        registry.resolve_flattened_mcp_tool_name(&ToolName::plain("mcp__codex_app.read_thread")),
++        canonical
++    );
++    for unchanged in [
++        canonical,
++        ToolName::plain("mcp__missing.read_thread"),
++        ToolName::plain("mcp__codex_app.unknown"),
++        ToolName::plain("mcp__codex_app.read_thread.extra"),
++        ToolName::namespaced("wrong", "mcp__codex_app.read_thread"),
++        ToolName::plain("collaboration.spawn_agent"),
++    ] {
++        assert_eq!(
++            registry.resolve_flattened_mcp_tool_name(&unchanged),
++            unchanged.with_default_namespace()
++        );
++    }
++}
++
++#[test]
++fn flattened_mcp_preserves_literals_and_rejects_ambiguous_or_non_mcp_matches() {
++    let dotted = ToolName::plain("mcp__codex_app.read_thread");
++    let canonical = ToolName::namespaced("mcp__codex_app", "read_thread");
++    let literal_registry = flattened_mcp_registry(&[dotted.clone(), canonical.clone()]);
++    assert_eq!(
++        literal_registry.resolve_flattened_mcp_tool_name(&dotted),
++        dotted.clone().with_default_namespace()
++    );
++    let non_mcp_registry = ToolRegistry::from_tools([Arc::new(TestHandler {
++        tool_name: canonical,
++    }) as Arc<dyn CoreToolRuntime>]);
++    assert_eq!(
++        non_mcp_registry.resolve_flattened_mcp_tool_name(&dotted),
++        dotted.with_default_namespace()
++    );
++    let ambiguous = ToolName::plain("mcp__server.group.read");
++    let registry = flattened_mcp_registry(&[
++        ToolName::namespaced("mcp__server", "group.read"),
++        ToolName::namespaced("mcp__server.group", "read"),
++    ]);
++    assert_eq!(
++        registry.resolve_flattened_mcp_tool_name(&ambiguous),
++        ambiguous.with_default_namespace()
++    );
++}
++
++#[test]
++fn flattened_mcp_cannot_reveal_hidden_tools() {
++    let mut registry = ToolRegistry::default();
++    registry.register_trusted_with_exposure(
++        Arc::new(FlattenedMcpTestHandler(TestHandler {
++            tool_name: ToolName::namespaced("mcp__codex_app", "read_thread"),
++        })),
++        ToolExposure::Hidden,
++    );
++    let dotted = ToolName::plain("mcp__codex_app.read_thread");
++    assert_eq!(
++        registry.resolve_flattened_mcp_tool_name(&dotted),
++        dotted.with_default_namespace()
++    );
++}
++
+ struct ReadinessTestHandler {
+     handler: TestHandler,
+     readiness_waits: Arc<AtomicUsize>,
+diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
+index a9adb45ef65a03521c70f8453b025e30d6cb09cc..71ced160bf496f9185b320e2773f6d04c508f559 100644
+--- a/codex-rs/core/src/tools/spec_plan.rs
++++ b/codex-rs/core/src/tools/spec_plan.rs
+@@ -22,6 +22,7 @@ use crate::tools::handlers::PlanHandler;
+ use crate::tools::handlers::ReadMcpResourceHandler;
+ use crate::tools::handlers::RequestPermissionsHandler;
+ use crate::tools::handlers::RequestPluginInstallHandler;
++use crate::tools::handlers::RequestUserDecisionHandler;
+ use crate::tools::handlers::RequestUserInputAsyncHandler;
+ use crate::tools::handlers::RequestUserInputHandler;
+ use crate::tools::handlers::SendMessageToUserAsyncHandler;
+@@ -49,6 +50,7 @@ use crate::tools::handlers::multi_agents_v2::ListAgentsHandler as ListAgentsHand
+ use crate::tools::handlers::multi_agents_v2::SendMessageHandler as SendMessageHandlerV2;
+ use crate::tools::handlers::multi_agents_v2::SpawnAgentHandler as SpawnAgentHandlerV2;
+ use crate::tools::handlers::multi_agents_v2::WaitAgentHandler as WaitAgentHandlerV2;
++use crate::tools::handlers::request_user_decision_spec::structured_user_decisions_enabled;
+ use crate::tools::handlers::tool_search_spec::ToolSearchSourceListing;
+ use crate::tools::handlers::view_image_spec::ViewImageToolOptions;
+ use crate::tools::hosted_spec::WebSearchToolOptions;
+@@ -80,6 +82,7 @@ use codex_protocol::openai_models::InputModality;
+ use codex_protocol::openai_models::ModelInfo;
+ use codex_protocol::openai_models::ToolMode;
+ use codex_protocol::protocol::MultiAgentVersion;
++use codex_protocol::protocol::SessionSource;
+ use codex_tools::IndirectNamespacePrefixes;
+ use codex_tools::ResponsesApiNamespaceTool;
+ use codex_tools::TOOL_SEARCH_TOOL_NAME;
+@@ -1379,6 +1382,14 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
+         );
+     }
+ 
++    if should_add_structured_user_decisions(
++        &turn_context.session_source,
++        features.enabled(Feature::GuardianApproval),
++        structured_user_decisions_enabled(),
++    ) {
++        registry.add_with_exposure(RequestUserDecisionHandler, ToolExposure::DirectModelOnly);
++    }
++
+     if turn_context.config.experimental_request_user_input_enabled
+         && !turn_context.root_capabilities_restricted
+         && context
+@@ -1509,6 +1520,14 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
+     }
+ }
+ 
++fn should_add_structured_user_decisions(
++    session_source: &SessionSource,
++    guardian_approval_enabled: bool,
++    runtime_gate_enabled: bool,
++) -> bool {
++    !session_source.is_non_root_agent() && guardian_approval_enabled && runtime_gate_enabled
++}
++
+ #[instrument(level = "trace", skip_all)]
+ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistry) {
+     let turn_context = context.turn_context;
+diff --git a/codex-rs/core/src/tools/spec_plan_tests.rs b/codex-rs/core/src/tools/spec_plan_tests.rs
+index 04e455d038911e3744ed44cb0d87bfed87097cdc..7d5617dfd7f54df839e002049bcb83bc0e2f76bc 100644
+--- a/codex-rs/core/src/tools/spec_plan_tests.rs
++++ b/codex-rs/core/src/tools/spec_plan_tests.rs
+@@ -24,6 +24,7 @@ use codex_protocol::openai_models::InputModality;
+ use codex_protocol::openai_models::ModelInfo;
+ use codex_protocol::openai_models::ToolMode;
+ use codex_protocol::openai_models::WebSearchToolType;
++use codex_protocol::protocol::InternalSessionSource;
+ use codex_protocol::protocol::MultiAgentVersion;
+ use codex_protocol::protocol::SessionSource;
+ use codex_protocol::protocol::SubAgentSource;
+@@ -924,6 +925,33 @@ async fn request_user_input_tool_respects_experimental_config_gate() {
+     disabled.assert_registered_lacks(&["request_user_input"]);
+ }
+ 
++#[tokio::test]
++async fn structured_user_decision_registration_requires_root_guardian_and_runtime_gates() {
++    let (_session, mut turn) = make_session_and_context().await;
++    assert!(super::should_add_structured_user_decisions(
++        &turn.session_source,
++        /*guardian_approval_enabled*/ true,
++        /*runtime_gate_enabled*/ true,
++    ));
++    assert!(!super::should_add_structured_user_decisions(
++        &turn.session_source,
++        /*guardian_approval_enabled*/ false,
++        /*runtime_gate_enabled*/ true,
++    ));
++    assert!(!super::should_add_structured_user_decisions(
++        &turn.session_source,
++        /*guardian_approval_enabled*/ true,
++        /*runtime_gate_enabled*/ false,
++    ));
++
++    turn.session_source = SessionSource::Internal(InternalSessionSource::Guardian);
++    assert!(!super::should_add_structured_user_decisions(
++        &turn.session_source,
++        /*guardian_approval_enabled*/ true,
++        /*runtime_gate_enabled*/ true,
++    ));
++}
++
+ #[tokio::test]
+ async fn update_plan_tool_respects_config_gate() {
+     let disabled = probe(|_| {}).await;
+diff --git a/codex-rs/ext/guardian-reviewer/src/review_evidence.rs b/codex-rs/ext/guardian-reviewer/src/review_evidence.rs
+index dee93801f274c67857251baeae16daee22a2d788..dc76d93caeeeac3c730c768e9c92831f0cc9a550 100644
+--- a/codex-rs/ext/guardian-reviewer/src/review_evidence.rs
++++ b/codex-rs/ext/guardian-reviewer/src/review_evidence.rs
+@@ -14,6 +14,7 @@ use codex_guardian_context::MAX_PREVIOUS_REVIEWS;
+ use codex_guardian_context::PreparedRootContext;
+ use codex_guardian_context::RootConversationInput;
+ use codex_protocol::ThreadId;
++use codex_protocol::models::ResponseItem;
+ use codex_protocol::protocol::GuardianAssessmentEvent;
+ use serde_json::json;
+ use std::collections::hash_map::DefaultHasher;
+@@ -22,12 +23,17 @@ use std::hash::Hasher;
+ 
+ const MAX_TRUSTED_SKILLS: usize = 16;
+ const MAX_TRUSTED_SKILL_PATHS_BYTES: usize = 2_048;
++const MAX_RETAINED_USER_INPUTS: usize = 8;
+ 
+ /// Authorization state that changes on genuine user input or history resets.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub struct GuardianAuthorizationVersion {
+     /// User-message/reset revision, preserved across compaction and internal context.
+     pub user_message_revision: u64,
++    /// Number of genuine structured user decisions recorded for this thread.
++    pub user_input_response_count: usize,
++    /// Credential changes invalidate cached decision authority.
++    pub auth_revision: u64,
+     /// False when required retained answers or root instructions are unavailable.
+     pub retained_context_complete: bool,
+ }
+@@ -51,6 +57,7 @@ pub struct GuardianRootSnapshot {
+ /// Selected answer fragments and the authorization state they describe.
+ pub struct GuardianUserInputSnapshot {
+     pub fragments: Vec<String>,
++    pub auth_bound_fragments: Vec<String>,
+     pub authorization_version: GuardianAuthorizationVersion,
+ }
+ 
+@@ -67,10 +74,37 @@ pub struct GuardianReviewEvidence {
+ #[derive(Debug, Default)]
+ struct GuardianReviewEvidenceState {
+     reviews: VecDeque<Arc<GuardianReviewEvidenceRecord>>,
++    user_inputs: VecDeque<GuardianUserInputRecord>,
++    user_input_response_count: usize,
+     trusted_skill_turn_id: Option<String>,
+     trusted_skill_paths: BTreeSet<String>,
+ }
+ 
++#[derive(Debug)]
++struct GuardianUserInputRecord {
++    call_id: String,
++    fragment: String,
++    auth_revision: u64,
++}
++
++fn auth_bound_fragments(
++    state: &GuardianReviewEvidenceState,
++    history: &dyn ConversationHistorySnapshot,
++    auth_revision: u64,
++) -> Vec<String> {
++    state
++        .user_inputs
++        .iter()
++        .filter(|record| {
++            record.auth_revision == auth_revision
++                && history.items().chain(history.review_items()).any(|item| {
++                    matches!(item, ResponseItem::FunctionCall { call_id, .. } if call_id == &record.call_id)
++                })
++        })
++        .map(|record| record.fragment.clone())
++        .collect()
++}
++
+ impl GuardianReviewEvidence {
+     /// Projects prepared root evidence without accessing the host runtime.
+     pub fn root_snapshot(
+@@ -78,10 +112,11 @@ impl GuardianReviewEvidence {
+         root_thread_id: ThreadId,
+         history_reset_version: u64,
+         history: &dyn ConversationHistorySnapshot,
++        auth_revision: u64,
+         prepared: PreparedRootContext,
+         request_candidates: RootConversationInput,
+     ) -> GuardianRootSnapshot {
+-        let mut authorization_version = self.authorization_version(history);
++        let mut authorization_version = self.authorization_version(history, auth_revision);
+         if prepared.missing_root_instructions {
+             authorization_version.retained_context_complete = false;
+         }
+@@ -108,29 +143,30 @@ impl GuardianReviewEvidence {
+         }
+     }
+ 
+-    /// Reads the selected answer path against the caller's action-time history snapshot.
++    /// Joins retained answers with bounded decisions for the current credential revision.
+     pub fn user_input_snapshot(
+         &self,
+         history: &dyn ConversationHistorySnapshot,
++        auth_revision: u64,
+     ) -> GuardianUserInputSnapshot {
+-        match history.retained_context() {
++        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
++        let (mut fragments, complete) = match history.retained_context() {
+             Some(context) => {
+                 let answers = codex_guardian_context::render_verified_answers(context);
+-                let authorization_version = GuardianAuthorizationVersion {
+-                    user_message_revision: history.user_message_revision(),
+-                    retained_context_complete: answers.complete,
+-                };
+-                GuardianUserInputSnapshot {
+-                    fragments: answers.fragments,
+-                    authorization_version,
+-                }
++                (answers.fragments, answers.complete)
+             }
+-            None => GuardianUserInputSnapshot {
+-                fragments: Vec::new(),
+-                authorization_version: GuardianAuthorizationVersion {
+-                    user_message_revision: history.user_message_revision(),
+-                    retained_context_complete: true,
+-                },
++            None => (Vec::new(), true),
++        };
++        let auth_bound_fragments = auth_bound_fragments(&state, history, auth_revision);
++        fragments.extend(auth_bound_fragments.iter().cloned());
++        GuardianUserInputSnapshot {
++            fragments,
++            auth_bound_fragments,
++            authorization_version: GuardianAuthorizationVersion {
++                user_message_revision: history.user_message_revision(),
++                user_input_response_count: state.user_input_response_count,
++                auth_revision,
++                retained_context_complete: complete,
+             },
+         }
+     }
+@@ -138,8 +174,48 @@ impl GuardianReviewEvidence {
+     pub fn authorization_version(
+         &self,
+         history: &dyn ConversationHistorySnapshot,
++        auth_revision: u64,
+     ) -> GuardianAuthorizationVersion {
+-        self.user_input_snapshot(history).authorization_version
++        self.user_input_snapshot(history, auth_revision)
++            .authorization_version
++    }
++
++    /// Returns bounded decisions whose original tool calls remain in current or retained history.
++    pub fn auth_bound_user_input_fragments(
++        &self,
++        history: &dyn ConversationHistorySnapshot,
++        auth_revision: u64,
++    ) -> Vec<String> {
++        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
++        auth_bound_fragments(&state, history, auth_revision)
++    }
++
++    /// Returns all selected trusted inputs, including auth-bound structured decisions.
++    pub fn user_input_fragments(
++        &self,
++        history: &dyn ConversationHistorySnapshot,
++        auth_revision: u64,
++    ) -> Vec<String> {
++        self.user_input_snapshot(history, auth_revision).fragments
++    }
++
++    /// Records exact trusted input whose authority is valid only for one auth revision.
++    pub fn record_auth_bound_user_input(
++        &self,
++        call_id: &str,
++        fragment: String,
++        auth_revision: u64,
++    ) {
++        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
++        state.user_input_response_count = state.user_input_response_count.saturating_add(1);
++        state.user_inputs.push_back(GuardianUserInputRecord {
++            call_id: call_id.to_owned(),
++            fragment,
++            auth_revision,
++        });
++        while state.user_inputs.len() > MAX_RETAINED_USER_INPUTS {
++            state.user_inputs.pop_front();
++        }
+     }
+ 
+     /// Records a bounded, verified user-owned skill path for one host-owned turn.
+diff --git a/codex-rs/ext/guardian-v2/src/async_scorer/extension.rs b/codex-rs/ext/guardian-v2/src/async_scorer/extension.rs
+index 05689ceb7b86b376b43198d66ac2233cad32871f..9d5b539b4835002025bdb97d104e4963ad6c864b 100644
+--- a/codex-rs/ext/guardian-v2/src/async_scorer/extension.rs
++++ b/codex-rs/ext/guardian-v2/src/async_scorer/extension.rs
+@@ -34,7 +34,7 @@ use super::trusted_skills::TrustedSkillRoots;
+ 
+ #[derive(Clone)]
+ pub(super) struct GuardianV2Extension {
+-    auth_manager: Arc<AuthManager>,
++    pub(super) auth_manager: Arc<AuthManager>,
+     pub(super) event_sink: Arc<dyn ExtensionEventSink>,
+     pub(super) thread_manager: Weak<ThreadManager>,
+ }
+diff --git a/codex-rs/ext/guardian-v2/src/async_scorer/observation.rs b/codex-rs/ext/guardian-v2/src/async_scorer/observation.rs
+index 3c0329761dbc75b7e26208b0bd1b1b0287611694..f3ca4d723a6a120e08d3ddd65239534ef5518012 100644
+--- a/codex-rs/ext/guardian-v2/src/async_scorer/observation.rs
++++ b/codex-rs/ext/guardian-v2/src/async_scorer/observation.rs
+@@ -365,13 +365,19 @@ impl GuardianV2Extension {
+         };
+         // Snapshot before spawning so a delayed sample cannot see later reviews.
+         let sync_reviews = guardian_evidence.snapshot();
+-        let authorization_version =
+-            guardian_evidence.authorization_version(input.conversation_history.as_ref());
+-        let trusted_user_inputs = input
++        let auth_revision = self.auth_manager.auth_revision();
++        let codex_core::context::GuardianUserInputSnapshot {
++            auth_bound_fragments,
++            authorization_version,
++            ..
++        } = guardian_evidence
++            .user_input_snapshot(input.conversation_history.as_ref(), auth_revision);
++        let mut trusted_user_inputs = input
+             .conversation_history
+             .retained_context()
+             .map(codex_guardian_context::collect_verified_answer_candidates)
+             .unwrap_or_default();
++        trusted_user_inputs.extend(auth_bound_fragments.into_iter().map(Into::into));
+         let history = Arc::clone(&input.conversation_history);
+         let local_trusted_skill_paths = guardian_evidence.trusted_skill_paths(input.turn_id);
+         let node_repl_images = if guardian_config.transcript.include_images {
+diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manager.rs
+index 4e8f825ab243034c0c10a572399fb88a929c074c..235836bbe89b9dc41a92501bfdadcde27907a593 100644
+--- a/codex-rs/login/src/auth/manager.rs
++++ b/codex-rs/login/src/auth/manager.rs
+@@ -2669,6 +2669,11 @@ impl AuthManager {
+         self.auth_change_state_tx.subscribe()
+     }
+ 
++    /// Returns the revision of cached credentials used to invalidate bound authority.
++    pub fn auth_revision(&self) -> u64 {
++        *self.auth_change_tx.borrow()
++    }
++
+     pub fn refresh_failure_for_auth(&self, auth: &CodexAuth) -> Option<RefreshTokenFailedError> {
+         self.inner.read().ok().and_then(|cached| {
+             cached

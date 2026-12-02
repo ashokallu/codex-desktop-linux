@@ -34,18 +34,54 @@ try {
   throw new Error(`Linux unified Computer Use contract drift: ${error.message}`);
 }
 
-// The app materializes bundled plugin caches by version, not resource contents.
-manifest.version = manifest.version.replace(/-linux-native\.\d+$/, "") + "-linux-native.9";
 fs.mkdirSync(path.join(target, "scripts"), { recursive: true });
-for (const name of ["native-client.mjs", "native-service.mjs", "native-backend-service.mjs", "native-protocol.mjs"]) {
+for (const name of ["native-client.mjs", "native-service.mjs", "native-backend-service.mjs", "native-protocol.mjs",
+  "bulk-text-staging.js", "bulk-text-transaction.mjs"]) {
   fs.copyFileSync(path.join(__dirname, name), path.join(target, "scripts", name));
 }
+const editorAdapters = {
+  vscode: ["extension.js", "package.json"],
+  sublime: [".python-version", "Context.sublime-menu", "Default.sublime-commands", "codex_editor_buffer.py"],
+};
+for (const [editor, files] of Object.entries(editorAdapters)) {
+  const adapter = path.join("editor-adapters", editor);
+  fs.mkdirSync(path.join(target, adapter), { recursive: true });
+  for (const name of files) {
+    fs.copyFileSync(path.join(__dirname, adapter, name), path.join(target, adapter, name));
+  }
+}
+fs.mkdirSync(path.join(target, "bin"), { recursive: true });
+const mcpLauncherTarget = path.join(target, "bin", "codex-computer-use-mcp");
+fs.copyFileSync(path.join(settingsSource, "bin", "codex-computer-use-mcp"), mcpLauncherTarget);
+fs.chmodSync(mcpLauncherTarget, 0o755);
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+
+const stagedAppRoot = fs.realpathSync(process.env.INSTALL_DIR);
+const browserCore = path.join(stagedAppRoot,
+  "resources", "cua_node", "lib", "node_modules", "@oai", "browser-desktop",
+  "scripts", "browser-service-core.mjs");
+if (!fs.lstatSync(browserCore).isFile() || !fs.realpathSync(browserCore).startsWith(stagedAppRoot + path.sep)) {
+  throw new Error("The browser discovery runtime is outside the staged app");
+}
+const { patchBrowserDiscovery } = require("./patch-browser-discovery");
+const originalBrowserCore = fs.readFileSync(browserCore, "utf8");
+const patchedBrowserCore = patchBrowserDiscovery(originalBrowserCore);
+if (patchedBrowserCore !== originalBrowserCore) {
+  fs.writeFileSync(browserCore, patchedBrowserCore);
+}
 
 // Keep the native toggle's existing plugin state, but expose no legacy MCP tools.
 fs.mkdirSync(path.join(settingsTarget, ".codex-plugin"), { recursive: true });
 fs.copyFileSync(path.join(settingsSource, ".codex-plugin/plugin.json"), path.join(settingsTarget, ".codex-plugin/plugin.json"));
+for (const name of ["skills", "assets"]) {
+  fs.cpSync(path.join(settingsSource, name), path.join(settingsTarget, name), { recursive: true });
+}
 fs.rmSync(path.join(settingsTarget, ".mcp.json"), { force: true });
+// The runtime caches this plugin by the version in its manifest and never
+// compares contents. desktop-task-coordination was served six days stale that
+// way, so the cache key follows the template's content instead.
+require(path.join(process.env.SCRIPT_DIR, "scripts/lib/stamp-plugin-cache-version.js"))
+  .stampPluginCacheVersion(settingsSource, path.join(settingsTarget, ".codex-plugin/plugin.json"));
 marketplace.plugins = marketplace.plugins.filter(p => p.name !== "computer-use");
 marketplace.plugins.push({ name: "computer-use", source: { source: "local", path: "./plugins/computer-use" },
   policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: "Productivity" });

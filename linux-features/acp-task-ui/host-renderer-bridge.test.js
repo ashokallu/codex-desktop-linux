@@ -1,0 +1,1068 @@
+"use strict";
+
+// Focused renderer-bridge checks for the durable send-intent result. The
+// bridge is a generated renderer module, so the test installs the real
+// generated source in a VM with a fixture host-request module and inspects the
+// result it reports to the panel. Nothing here dispatches a provider call.
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const vm = require("node:vm");
+const { rendererBridgeSource } = require("./host-renderer-bridge.js");
+const { ROUTES } = require("./host-main-bridge.js");
+
+// Installs the generated bridge with the owner-send routes answered by `post`.
+// Every other route keeps the fixture host honest: the initial inventory
+// refresh may ask for it, and an unused route reports a plain refusal.
+test('send preflight can refresh an absent selected row during an unrelated retry', { timeout: 2000 }, async () => {
+  const readyAgent = (kind, label) => ({
+    kind, label, eligible: true, status: 'ready',
+    modelOptions: [{ id: 'model', label: 'Model', effortOptions: [{ id: 'standard', label: 'Standard' }] }],
+  });
+  const unselected = readyAgent('opencode', 'OpenCode');
+  const selected = readyAgent('muse', 'Muse');
+  const inventory = (row) => ({ ok: true, json: { agents: [row], eligibleAgents: [row] } });
+  let releaseRetry;
+  const pendingRetry = new Promise(resolve => { releaseRetry = resolve; });
+  const requests = [];
+  const { bridge } = installBridge((_route, payload) => {
+    const request = payload?.params ?? payload;
+    requests.push(request);
+    if (request?.kind === unselected.kind && request.retry === true) return pendingRetry;
+    return inventory(request?.kind === selected.kind ? selected : unselected);
+  });
+
+  await bridge.refreshEligibleAgents({ force: true });
+  const unrelatedRetry = bridge.retryAgent({ kind: unselected.kind });
+  const pendingFullRefresh = bridge.refreshEligibleAgents({ force: true });
+  try {
+    const result = await bridge.retryAgent({ kind: selected.kind, forSend: true });
+    assert.equal(result.refreshed, true);
+    assert.equal(requests.filter(request => request?.kind === selected.kind).length, 1);
+    assert.equal(requests.find(request => request?.kind === selected.kind).preferCached, true);
+  } finally {
+    releaseRetry(inventory(unselected));
+    await Promise.all([unrelatedRetry, pendingFullRefresh]);
+  }
+});
+
+test("open project watches agent settings without reloading unchanged inventory", async () => {
+  let state = "enabled";
+  let invalid = false;
+  let settingsReads = 0;
+  let inventoryReads = 0;
+  const intervals = new Map();
+  const { bridge } = installBridge((_route, request) => {
+    const agentStates = { muse: state };
+    if (request?.projectAgentSettingsOnly) {
+      settingsReads++;
+      return { ok: true, json: { agentStates, agentConfigInvalid: invalid } };
+    }
+    inventoryReads++;
+    return { ok: true, json: { agentStates, agents: [], eligibleAgents: [] } };
+  }, (callback, delay) => {
+    intervals.set(delay, callback);
+    return { unref() {} };
+  });
+  const poll = intervals.get(2000);
+  assert.equal(typeof poll, "function");
+  const tick = async () => {
+    poll();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await tick();
+  assert.equal(settingsReads, 0, "a projectless panel does not read project settings");
+  bridge.setAgentProjectRoot("/example-project");
+  await bridge.refreshEligibleAgents();
+  const before = inventoryReads;
+  await tick();
+  assert.equal(settingsReads, 1);
+  assert.equal(inventoryReads, before, "unchanged settings do not trigger discovery");
+  state = "disabled";
+  await tick();
+  assert.equal(bridge.agentStates.muse, "disabled");
+  invalid = true;
+  await tick();
+  assert.match(bridge.agentInventoryForProject("/example-project").unavailableReason, /invalid ACP agent settings/);
+  invalid = false;
+  state = "enabled";
+  await tick();
+  assert.equal(bridge.agentStates.muse, "enabled");
+});
+
+test("projectless Check eligibility routes one agent and preserves the blocked result", async () => {
+  const codex = { kind: "codex-acp", label: "Codex CLI", status: "projectless-check-required" };
+  const muse = { kind: "muse", label: "Muse", status: "projectless-check-required" };
+  const blocked = { ...codex, status: "not-ready", projectlessBlocked: true, reason: "Adapter is older than tested" };
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.checkProjectlessAgentWithRefresh) {
+      return { ok: true, json: { evaluated: { blocked: true }, inventory: { agents: [blocked], eligibleAgents: [] } } };
+    }
+    return { ok: true, json: { agents: [codex, muse], eligibleAgents: [] } };
+  });
+  await bridge.refreshEligibleAgents();
+  const result = await bridge.checkProjectlessAgent({kind: codex.kind});
+  assert.equal(result.ok, true);
+  assert.equal(result.json.evaluated.blocked, true);
+  const check = calls.filter(call => call.route === ROUTES.checkProjectlessAgentWithRefresh);
+  assert.equal(check.length, 1);
+  assert.equal(check[0].params.kind, codex.kind);
+  assert.equal(check[0].params.projectRoot, null);
+  assert.equal(bridge.agents.find(agent => agent.kind === codex.kind).projectlessBlocked, true);
+  assert.equal(bridge.agents.find(agent => agent.kind === muse.kind).status, "projectless-check-required");
+  assert.equal(bridge.eligibleAgents.length, 0);
+});
+
+function installBridge(post, setInterval = () => ({ unref() {} })) {
+  const source = rendererBridgeSource({
+    requestAsset: "request-fixture.js",
+    requestExportName: "createHostRequest",
+    requestModuleId: "request-fixture-module",
+    requestChunkId: 0,
+    requireName: "__fixtureRequire",
+    initialEnabledForTests: true,
+  });
+  assert.doesNotThrow(() => new vm.Script(source), "the generated bridge parses");
+  const calls = [];
+  const sandbox = {
+    console: { warn() {}, error() {}, log() {} },
+    document: { addEventListener() {}, dispatchEvent() {} },
+    setTimeout: () => 0,
+    clearTimeout() {},
+    setInterval,
+    clearInterval() {},
+    Event: class {
+      constructor(type) { this.type = type; }
+    },
+  };
+  sandbox.__fixtureRequire = (id) => {
+    assert.equal(id, "request-fixture-module", "the bridge loads one host request module");
+    return {
+      createHostRequest: (route, { params }) => {
+        calls.push({ route, params });
+        return Promise.resolve(post(route, params));
+      },
+    };
+  };
+  sandbox.__fixtureRequire.e = () => Promise.resolve();
+  vm.runInNewContext(source, sandbox);
+  const bridge = sandbox.__codexLinuxAcpTaskUiBridge;
+  assert.ok(bridge && typeof bridge.send === "function", "the bridge installs a send route");
+  return { bridge, calls };
+}
+
+test("a failed exact lookup for a cold OpenCode provider keeps verified sibling models", async () => {
+  const model = { id: "opencode-go/ready", label: "Ready",
+    effortOptions: [{ id: "default", label: "Default" }] };
+  const agent = { kind: "opencode", label: "OpenCode", eligible: true, status: "ready",
+    modelOptions: [model], availableModelCatalog: [model, { id: "opencode/slow", label: "Slow" }] };
+  const { bridge } = installBridge(route => {
+    if (route === ROUTES.refreshAgentModels) {
+      return { ok: false, error: "The selected OpenCode provider did not return a fresh catalog" };
+    }
+    return { ok: true, json: { agents: [agent], eligibleAgents: [agent] } };
+  });
+  await bridge.refreshEligibleAgents({ force: true });
+  const result = await bridge.refreshAgentModels({
+    kind: "opencode", automatic: true, modelIds: ["opencode/slow"],
+  });
+  assert.equal(result.refreshed, false);
+  assert.match(result.error, /did not return a fresh catalog/);
+  const checked = bridge.agents.find(row => row.kind === "opencode");
+  assert.equal(checked.eligible, true);
+  assert.deepEqual(Array.from(checked.modelOptions, entry => entry.id), [model.id]);
+});
+
+test("the bridge forwards only well-formed observed turn IDs", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.list) return { ok: true, json: { children: [{ childId: "child-1" }] } };
+    if (route === ROUTES.cancel) return { ok: true, json: { cancelled: true, status: "cancelled" } };
+    return { ok: false, error: "unexpected fixture route" };
+  });
+  await bridge.list({ conversationId: "fixture-task", sourceTurnId: "bad turn" });
+  await bridge.list({ conversationId: "fixture-task", sourceTurnId: "turn-valid" });
+  assert.equal(calls.filter((call) => call.route === ROUTES.list).some(
+    (call) => call.params.sourceTurnId === "bad turn"), false,
+    "spaces are not a valid turn ID");
+  assert.equal(calls.filter((call) => call.route === ROUTES.list).some(
+    (call) => call.params.sourceTurnId === "turn-valid"), true);
+  await bridge.cancel({ childId: "child-1", sourceTurnId: "bad/turn" });
+  await bridge.cancel({ childId: "child-1", sourceTurnId: "turn-valid" });
+  assert.equal(calls.filter((call) => call.route === ROUTES.cancel).some(
+    (call) => call.params.sourceTurnId === "bad/turn"), false,
+    "slashes are not a valid turn ID");
+  assert.equal(calls.filter((call) => call.route === ROUTES.cancel).some(
+    (call) => call.params.sourceTurnId === "turn-valid"), true);
+});
+
+test("the bridge carries retained resumed-session access separately from a current grant", async () => {
+  const { bridge } = installBridge((route) => {
+    if (route !== ROUTES.list) return { ok: false, error: "unexpected fixture route" };
+    return { ok: true, json: { threadId: "fixture-task", state: "none", turnId: null,
+      observedAt: new Date().toISOString(), agents: [], diagnostics: [], trustedHost: null, trustedHosts: [],
+      retainedSessions: [{ childId: "ct-retained", agentKind: "test-agent", modelId: "test-model",
+        effortId: "high", targetMode: "read-only", accessMode: "trusted-full-host",
+        routeId: "retained-route", projectRoot: "/workspace", workspace: null }] } };
+  });
+  const status = await bridge.getGrantStatus({ conversationId: "fixture-task" });
+  assert.equal(status.state, "none");
+  assert.equal(status.agents.length, 0, "retained access is not a current turn grant");
+  assert.equal(status.retainedSessions.length, 1);
+  assert.equal(status.retainedSessions[0].childId, "ct-retained");
+  assert.equal(status.retainedSessions[0].routeId, "retained-route");
+  assert.equal(status.retainedSessions[0].accessMode, "trusted-full-host");
+  assert.equal(status.retainedSessions[0].workspace, null);
+});
+
+function ownerSendResponse(sendResult) {
+  return (route) => {
+    if (route === ROUTES.commitOwnerDirectSend)
+      return { ok: true, json: { ownerDirectToken: "fixture-owner-token" } };
+    if (route === ROUTES.send) return sendResult;
+    return { ok: false, error: "the fixture host has no inventory" };
+  };
+}
+
+const payload = { conversationId: "fixture-task", agentKind: "mcode", message: "fixture message",
+  targetMode: "read-only" };
+
+test("a refused send whose intent persistence is uncertain is reported as uncertain", async () => {
+  const { bridge, calls } = installBridge(ownerSendResponse({
+    ok: false, error: "the send intent is not readable after dispatch",
+    delivery: "not-dispatched", intentPersistenceUncertain: true,
+  }));
+  const result = await bridge.send(payload);
+  assert.equal(result.uncertain, true, "an unreadable intent result is never a definite non-delivery");
+  assert.equal(result.delivery, "not-dispatched");
+  const sendCall = calls.find((call) => call.route === ROUTES.send);
+  assert.ok(sendCall, "the bridge sends through the owner direct route");
+  assert.equal(sendCall.params.ownerDirectToken, "fixture-owner-token");
+});
+
+test("a refused send with uncertain delivery is reported as uncertain without an intent marker", async () => {
+  const { bridge } = installBridge(ownerSendResponse({
+    ok: false, error: "the durable result is unavailable", delivery: "uncertain",
+  }));
+  const result = await bridge.send(payload);
+  assert.equal(result.uncertain, true);
+  assert.equal(result.delivery, "uncertain");
+});
+
+test("a plain refused send is not marked uncertain", async () => {
+  const { bridge } = installBridge(ownerSendResponse({
+    ok: false, error: "the lane was refused", delivery: "not-dispatched",
+  }));
+  const result = await bridge.send(payload);
+  assert.equal(result.uncertain, false, "a settled refusal stays a definite non-delivery");
+  assert.equal(result.delivery, "not-dispatched");
+});
+
+test("a success whose intent persistence is uncertain is reported as uncertain", async () => {
+  const { bridge } = installBridge(ownerSendResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "reconciliation-required",
+    delivery: "not-dispatched", intentPersistenceUncertain: true,
+  } }));
+  const result = await bridge.send(payload);
+  assert.equal(result.childId, "ct_fixture");
+  assert.equal(result.uncertain, true, "an un readable ledger result is surfaced on success too");
+  assert.equal(result.delivered, false);
+  assert.equal(result.unconfirmed, true);
+});
+
+test("a settled successful send is delivered and not uncertain", async () => {
+  const { bridge } = installBridge(ownerSendResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+  } }));
+  const result = await bridge.send(payload);
+  assert.equal(result.uncertain, false);
+  assert.equal(result.delivered, true);
+  assert.equal(result.delivery, "response-observed");
+});
+
+// --- One-click granted start ----------------------------------------------
+//
+// The renderer supplies the task, the granted agent and the prepared message.
+// The host derives the target, access, workspace and send details from the
+// current grant; the bridge must report the same delivery states as the
+// explicit owner send and reject a success it cannot confirm.
+
+function grantedStartResponse(result) {
+  return (route) => {
+    if (route === ROUTES.startGrantedChild) return result;
+    return { ok: false, error: "the fixture host has no inventory" };
+  };
+}
+
+const grantedStartPayload = { conversationId: "fixture-task", agentKind: "mcode",
+  message: "prepared message" };
+
+const grantedStart = { agentKind: "mcode", modelId: "minimax-code", effortId: "high",
+  targetMode: "isolated-worktree", accessMode: "ordinary", workspace: null };
+
+test("the one-click start sends only the task, agent and prepared message", async () => {
+  const { bridge, calls } = installBridge(grantedStartResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+    grantedStart,
+  } }));
+  const result = await bridge.startGrantedChild(grantedStartPayload);
+  assert.equal(result.childId, "ct_fixture");
+  assert.equal(result.delivered, true);
+  assert.equal(result.uncertain, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.grantedStart)), grantedStart);
+  const startCall = calls.find((call) => call.route === ROUTES.startGrantedChild);
+  assert.ok(startCall, "the bridge uses the host-derived start route");
+  assert.deepEqual(JSON.parse(JSON.stringify(startCall.params)), grantedStartPayload,
+    "no renderer-chosen target, access or workspace is sent");
+});
+
+test("the one-click start forwards a bounded idempotency key and refuses a malformed one", async () => {
+  const forwarded = installBridge(grantedStartResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+    grantedStart,
+  } }));
+  const result = await forwarded.bridge.startGrantedChild({
+    ...grantedStartPayload, idempotencyKey: "owner-action-1" });
+  assert.equal(result.childId, "ct_fixture");
+  const startCall = forwarded.calls.find((call) => call.route === ROUTES.startGrantedChild);
+  assert.ok(startCall);
+  assert.deepEqual(JSON.parse(JSON.stringify(startCall.params)),
+    { ...grantedStartPayload, idempotencyKey: "owner-action-1" },
+    "the launched action carries its key to the host");
+
+  const rejected = installBridge(grantedStartResponse({ ok: true, json: {} }));
+  for (const idempotencyKey of ["", "has space", "x".repeat(129)]) {
+    const refused = await rejected.bridge.startGrantedChild({
+      ...grantedStartPayload, idempotencyKey });
+    assert.ok(refused.error, "a malformed idempotency key is refused locally");
+  }
+  assert.equal(rejected.calls.filter((call) => call.route === ROUTES.startGrantedChild).length, 0,
+    "a malformed key never reaches the host start route");
+});
+
+test("the one-click start reports uncertain delivery instead of a definite refusal", async () => {
+  const { bridge } = installBridge(grantedStartResponse({ ok: false,
+    error: "the send intent is not readable after dispatch",
+    delivery: "not-dispatched", intentPersistenceUncertain: true }));
+  const result = await bridge.startGrantedChild(grantedStartPayload);
+  assert.equal(result.uncertain, true,
+    "an unreadable intent result is never a definite non-delivery");
+  assert.equal(result.delivery, "not-dispatched");
+});
+
+test("the one-click start preserves the grant-unavailable code for the explicit fallback", async () => {
+  const { bridge } = installBridge(grantedStartResponse({ ok: false,
+    error: "no current ACP grant covers this task", code: "grant_unavailable",
+    delivery: "not-dispatched" }));
+  const result = await bridge.startGrantedChild(grantedStartPayload);
+  assert.equal(result.code, "grant_unavailable");
+  assert.equal(result.uncertain, false);
+});
+
+test("the one-click start rejects a success without the host-derived details", async () => {
+  const { bridge } = installBridge(grantedStartResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+  } }));
+  const result = await bridge.startGrantedChild(grantedStartPayload);
+  assert.equal(result.uncertain, true,
+    "a success the host cannot confirm is never presented as a started child");
+  assert.match(result.error, /granted start details/);
+});
+
+test("the one-click start rejects details for a different agent", async () => {
+  const { bridge } = installBridge(grantedStartResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+    grantedStart: { ...grantedStart, agentKind: "other-agent" },
+  } }));
+  const result = await bridge.startGrantedChild(grantedStartPayload);
+  assert.equal(result.uncertain, true);
+  assert.match(result.error, /granted start details/);
+});
+
+test("the one-click start requires a prepared message", async () => {
+  const { bridge, calls } = installBridge(grantedStartResponse({ ok: true, json: {} }));
+  for (const message of [undefined, "", "   "]) {
+    const result = await bridge.startGrantedChild({ ...grantedStartPayload, message });
+    assert.ok(result.error, "an empty prepared message is refused locally");
+  }
+  assert.equal(calls.filter((call) => call.route === ROUTES.startGrantedChild).length, 0,
+    "a local refusal never reaches the host start route");
+});
+
+// --- One-click granted follow-up ------------------------------------------
+//
+// The renderer supplies the existing session and the prepared message; the
+// host derives the saved settings and current grant. The bridge must preserve
+// the queued, delivered, failed and uncertain receipts of the ordinary owner
+// follow-up and report a success it cannot confirm as uncertain.
+
+function grantedFollowUpResponse(result) {
+  return (route) => {
+    if (route === ROUTES.sendGrantedFollowUp) return result;
+    return { ok: false, error: "the fixture host has no inventory" };
+  };
+}
+
+const grantedFollowUpPayload = { conversationId: "fixture-task",
+  childId: "ct_fixture_child", message: "prepared follow-up" };
+const grantedFollowUp = { childId: "ct_fixture_child", agentKind: "mcode",
+  modelId: "minimax-code", effortId: "high", targetMode: "read-only",
+  accessMode: "ordinary", grantState: "active" };
+
+test("the one-click follow-up sends only the session and prepared message", async () => {
+  const { bridge, calls } = installBridge(grantedFollowUpResponse({ ok: true, json: {
+    childId: "ct_fixture_child", status: "running", delivery: "response-observed",
+    grantedFollowUp,
+  } }));
+  const result = await bridge.sendGrantedFollowUp(grantedFollowUpPayload);
+  assert.equal(result.childId, "ct_fixture_child");
+  assert.equal(result.delivered, true);
+  assert.equal(result.uncertain, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.grantedFollowUp)), grantedFollowUp);
+  const followCall = calls.find((call) => call.route === ROUTES.sendGrantedFollowUp);
+  assert.ok(followCall, "the bridge uses the host-derived follow-up route");
+  assert.deepEqual(JSON.parse(JSON.stringify(followCall.params)), grantedFollowUpPayload,
+    "no renderer-chosen model, target or access is sent");
+});
+
+test("the one-click follow-up forwards a bounded idempotency key and refuses a malformed one", async () => {
+  const forwarded = installBridge(grantedFollowUpResponse({ ok: true, json: {
+    childId: "ct_fixture_child", status: "running", delivery: "response-observed",
+    grantedFollowUp,
+  } }));
+  const result = await forwarded.bridge.sendGrantedFollowUp({
+    ...grantedFollowUpPayload, idempotencyKey: "owner-follow-up-1" });
+  assert.equal(result.childId, "ct_fixture_child");
+  const followCall = forwarded.calls.find((call) => call.route === ROUTES.sendGrantedFollowUp);
+  assert.ok(followCall);
+  assert.deepEqual(JSON.parse(JSON.stringify(followCall.params)),
+    { ...grantedFollowUpPayload, idempotencyKey: "owner-follow-up-1" },
+    "the launched follow-up carries its key to the host");
+
+  const rejected = installBridge(grantedFollowUpResponse({ ok: true, json: {} }));
+  for (const idempotencyKey of ["", "has space", "x".repeat(129)]) {
+    const refused = await rejected.bridge.sendGrantedFollowUp({
+      ...grantedFollowUpPayload, idempotencyKey });
+    assert.ok(refused.error, "a malformed idempotency key is refused locally");
+  }
+  assert.equal(rejected.calls.filter((call) => call.route === ROUTES.sendGrantedFollowUp).length, 0,
+    "a malformed key never reaches the host follow-up route");
+});
+
+test("the one-click follow-up reports a queued receipt as queued, not delivered", async () => {
+  const { bridge } = installBridge(grantedFollowUpResponse({ ok: true, json: {
+    childId: "ct_fixture_child", status: "running", queued: true, accepted: true,
+    completion: "queued", delivery: "queued", grantedFollowUp,
+  } }));
+  const result = await bridge.sendGrantedFollowUp(grantedFollowUpPayload);
+  assert.equal(result.queued, true);
+  assert.equal(result.accepted, true);
+  assert.equal(result.delivered, false, "a queued message is not a delivered message");
+  assert.equal(result.uncertain, false);
+});
+
+test("the one-click follow-up confirms partial grant coverage instead of rejecting it", async () => {
+  const { bridge } = installBridge(grantedFollowUpResponse({ ok: true, json: {
+    childId: "ct_fixture_child", status: "running", delivery: "response-observed",
+    grantedFollowUp: { ...grantedFollowUp, grantState: "partial" },
+  } }));
+  const result = await bridge.sendGrantedFollowUp(grantedFollowUpPayload);
+  assert.equal(result.error, undefined, "a partial-grant delivery is a confirmed receipt");
+  assert.equal(result.uncertain, false, "a partial-grant delivery is never uncertain");
+  assert.equal(result.grantedFollowUp.grantState, "partial");
+});
+
+test("the one-click follow-up forwards deduplicated replays with their details", async () => {
+  const { bridge } = installBridge(grantedFollowUpResponse({ ok: true, deduplicated: true, json: {
+    childId: "ct_fixture_child", status: "running", delivery: "response-observed",
+    grantedFollowUp,
+  } }));
+  const result = await bridge.sendGrantedFollowUp(grantedFollowUpPayload);
+  assert.equal(result.error, undefined, "a replay with details is a confirmed receipt");
+  assert.equal(result.uncertain, false, "a deduplicated replay is never uncertain");
+  assert.equal(result.deduplicated, true, "the panel can tell a replay from a direct send");
+  assert.deepEqual(JSON.parse(JSON.stringify(result.grantedFollowUp)), grantedFollowUp);
+});
+
+test("the one-click start forwards deduplicated replays with their details", async () => {
+  const { bridge } = installBridge(grantedStartResponse({ ok: true, deduplicated: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+    grantedStart,
+  } }));
+  const result = await bridge.startGrantedChild(grantedStartPayload);
+  assert.equal(result.error, undefined, "a replay with details is a confirmed receipt");
+  assert.equal(result.uncertain, false, "a deduplicated replay is never uncertain");
+  assert.equal(result.deduplicated, true, "the panel can tell a replay from a direct send");
+  assert.deepEqual(JSON.parse(JSON.stringify(result.grantedStart)), grantedStart);
+});
+
+test("the one-click follow-up reports an uncertain receipt without claiming delivery", async () => {
+  const { bridge } = installBridge(grantedFollowUpResponse({ ok: true, json: {
+    childId: "ct_fixture_child", status: "running", delivery: "invoked-unconfirmed",
+    localWriteConfirmed: false, uncertain: true, grantedFollowUp,
+  } }));
+  const result = await bridge.sendGrantedFollowUp(grantedFollowUpPayload);
+  assert.equal(result.uncertain, true);
+  assert.equal(result.delivered, false);
+  assert.equal(result.unconfirmed, true);
+});
+
+test("the one-click follow-up keeps a definite failed receipt definite", async () => {
+  const { bridge } = installBridge(grantedFollowUpResponse({ ok: false,
+    error: "this child session is not open", childId: "ct_fixture_child",
+    code: "child_not_open", delivery: "not-dispatched" }));
+  const result = await bridge.sendGrantedFollowUp(grantedFollowUpPayload);
+  assert.equal(result.error, "this child session is not open");
+  assert.equal(result.code, "child_not_open");
+  assert.equal(result.delivery, "not-dispatched");
+  assert.equal(result.uncertain, false, "a settled refusal stays a definite non-delivery");
+});
+
+test("the one-click follow-up rejects a success without the host-derived details", async () => {
+  const { bridge } = installBridge(grantedFollowUpResponse({ ok: true, json: {
+    childId: "ct_fixture_child", status: "running", delivery: "response-observed",
+  } }));
+  const result = await bridge.sendGrantedFollowUp(grantedFollowUpPayload);
+  assert.equal(result.uncertain, true,
+    "a success the host cannot confirm is never presented as a sent message");
+  assert.match(result.error, /granted follow-up details/);
+});
+
+test("the one-click follow-up rejects details for a different session", async () => {
+  const { bridge } = installBridge(grantedFollowUpResponse({ ok: true, json: {
+    childId: "ct_fixture_child", status: "running", delivery: "response-observed",
+    grantedFollowUp: { ...grantedFollowUp, childId: "ct_other_child" },
+  } }));
+  const result = await bridge.sendGrantedFollowUp(grantedFollowUpPayload);
+  assert.equal(result.uncertain, true);
+  assert.match(result.error, /granted follow-up details/);
+});
+
+test("the one-click follow-up requires a session and a prepared message", async () => {
+  const { bridge, calls } = installBridge(grantedFollowUpResponse({ ok: true, json: {} }));
+  for (const payload of [
+    { conversationId: "fixture-task", message: "prepared follow-up" },
+    { conversationId: "fixture-task", childId: "ct_fixture_child", message: "" },
+    { conversationId: "fixture-task", childId: "ct_fixture_child", message: "   " },
+  ]) {
+    const result = await bridge.sendGrantedFollowUp(payload);
+    assert.ok(result.error, "an incomplete follow-up is refused locally");
+  }
+  assert.equal(calls.filter((call) => call.route === ROUTES.sendGrantedFollowUp).length, 0,
+    "a local refusal never reaches the host follow-up route");
+});
+
+test("the one-click follow-up forwards only an explicit direct-branch confirmation", async () => {
+  const { bridge, calls } = installBridge(grantedFollowUpResponse({ ok: true, json: {
+    childId: "ct_fixture_child", status: "running", delivery: "response-observed",
+    grantedFollowUp: { ...grantedFollowUp, targetMode: "current-branch" },
+  } }));
+  await bridge.sendGrantedFollowUp({ ...grantedFollowUpPayload, acknowledgedDirectBranch: true });
+  const confirmed = calls.find((call) => call.route === ROUTES.sendGrantedFollowUp);
+  assert.equal(confirmed.params.acknowledgedDirectBranch, true);
+  await bridge.sendGrantedFollowUp({ ...grantedFollowUpPayload, acknowledgedDirectBranch: "yes" });
+  const unconfirmed = calls.filter((call) => call.route === ROUTES.sendGrantedFollowUp).at(-1);
+  assert.equal(Object.prototype.hasOwnProperty.call(unconfirmed.params, "acknowledgedDirectBranch"), false,
+    "a non-boolean value is never forwarded as a direct-write confirmation");
+});
+
+test("the one-click start confirms a granted assigned workspace folder", async () => {
+  const workspace = { path: "/owner/folder", access: "read-write" };
+  const { bridge } = installBridge(grantedStartResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+    grantedStart: { ...grantedStart, targetMode: "current-branch", workspace },
+  } }));
+  const result = await bridge.startGrantedChild(grantedStartPayload);
+  assert.equal(result.delivered, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.grantedStart.workspace)), workspace);
+});
+
+test("the one-click start rejects a malformed granted workspace", async () => {
+  const { bridge } = installBridge(grantedStartResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+    grantedStart: { ...grantedStart, workspace: { path: 7, access: "read-write" } },
+  } }));
+  const result = await bridge.startGrantedChild(grantedStartPayload);
+  assert.equal(result.uncertain, true,
+    "an unconfirmed workspace is never presented as a started child");
+  assert.match(result.error, /granted start details/);
+});
+
+test("the one-click start forwards a granted model and effort selection", async () => {
+  const selected = { ...grantedStart, effortId: "low" };
+  const { bridge, calls } = installBridge(grantedStartResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+    grantedStart: selected,
+  } }));
+  const result = await bridge.startGrantedChild({ ...grantedStartPayload,
+    modelId: "minimax-code", effortId: "low" });
+  assert.equal(result.delivered, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.grantedStart)), selected);
+  const startCall = calls.find((call) => call.route === ROUTES.startGrantedChild);
+  assert.equal(startCall.params.modelId, "minimax-code");
+  assert.equal(startCall.params.effortId, "low");
+});
+
+test("the one-click start rejects a host echo for a different granted tuple", async () => {
+  const { bridge } = installBridge(grantedStartResponse({ ok: true, json: {
+    childId: "ct_fixture", status: "running", delivery: "response-observed",
+    grantedStart: { ...grantedStart, effortId: "high" },
+  } }));
+  const result = await bridge.startGrantedChild({ ...grantedStartPayload,
+    modelId: "minimax-code", effortId: "low" });
+  assert.equal(result.uncertain, true);
+  assert.match(result.error, /granted start details/);
+});
+
+test("the one-click start requires model and effort together", async () => {
+  const { bridge, calls } = installBridge(grantedStartResponse({ ok: true, json: {} }));
+  const result = await bridge.startGrantedChild({ ...grantedStartPayload,
+    modelId: "minimax-code" });
+  assert.ok(result.error, "half a tuple is refused locally");
+  assert.equal(calls.filter((call) => call.route === ROUTES.startGrantedChild).length, 0,
+    "a local refusal never reaches the host start route");
+});
+
+test("the queued edit bridge sends only the exact child, message and replacement", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.editQueuedFollowUp) return { ok: true, json: {
+      edited: true, childId: "ct_fixture_child", messageId: "m_1", text: "edited words",
+      state: "queued", delivery: "queued", queuedAt: "2026-01-01T10:00:00Z" } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.editQueuedFollowUp({ conversationId: "fixture-task",
+    childId: "ct_fixture_child", messageId: "m_1", message: "edited words" });
+  assert.equal(result.edited, true);
+  assert.equal(result.text, "edited words");
+  const call = calls.find((entry) => entry.route === ROUTES.editQueuedFollowUp);
+  assert.deepEqual(JSON.parse(JSON.stringify(call.params)), {
+    conversationId: "fixture-task", childId: "ct_fixture_child",
+    messageId: "m_1", message: "edited words" });
+});
+
+test("the queued edit bridge forwards a text revision and returns the new one", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.editQueuedFollowUp) return { ok: true, json: {
+      edited: true, childId: "ct_fixture_child", messageId: "m_1", text: "edited words",
+      revision: "a".repeat(64), state: "queued", delivery: "queued",
+      queuedAt: "2026-01-01T10:00:00Z" } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.editQueuedFollowUp({ conversationId: "fixture-task",
+    childId: "ct_fixture_child", messageId: "m_1", message: "edited words",
+    expectedRevision: "b".repeat(64) });
+  assert.equal(result.edited, true);
+  assert.equal(result.revision, "a".repeat(64), "the host-confirmed revision reaches the panel");
+  const call = calls.find((entry) => entry.route === ROUTES.editQueuedFollowUp);
+  assert.deepEqual(JSON.parse(JSON.stringify(call.params)), {
+    conversationId: "fixture-task", childId: "ct_fixture_child",
+    messageId: "m_1", message: "edited words", expectedRevision: "b".repeat(64) });
+});
+
+test("the queued delete bridge reports an idempotent already-deleted retry", async () => {
+  const { bridge } = installBridge((route) => {
+    if (route === ROUTES.deleteQueuedFollowUp) return { ok: true, json: {
+      deleted: true, alreadyDeleted: true, childId: "ct_fixture_child", messageId: "m_1" } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.deleteQueuedFollowUp({ conversationId: "fixture-task",
+    childId: "ct_fixture_child", messageId: "m_1" });
+  assert.equal(result.deleted, true);
+  assert.equal(result.alreadyDeleted, true, "a retried delete is distinguished from a first delete");
+});
+
+test("the queued delete bridge sends only the exact child and message", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.deleteQueuedFollowUp) return { ok: true, json: {
+      deleted: true, childId: "ct_fixture_child", messageId: "m_1" } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.deleteQueuedFollowUp({ conversationId: "fixture-task",
+    childId: "ct_fixture_child", messageId: "m_1" });
+  assert.equal(result.deleted, true);
+  const call = calls.find((entry) => entry.route === ROUTES.deleteQueuedFollowUp);
+  assert.deepEqual(JSON.parse(JSON.stringify(call.params)), {
+    conversationId: "fixture-task", childId: "ct_fixture_child", messageId: "m_1" });
+});
+
+test("queued edit and delete reject incomplete payloads locally", async () => {
+  const { bridge, calls } = installBridge((route) => ({ ok: true, json: {} }));
+  for (const payload of [
+    { conversationId: "fixture-task", childId: "ct_fixture_child", message: "x" },
+    { conversationId: "fixture-task", messageId: "m_1", message: "x" },
+    { conversationId: "fixture-task", childId: "ct_fixture_child", messageId: "m_1", message: "  " },
+  ]) {
+    assert.ok((await bridge.editQueuedFollowUp(payload)).error);
+  }
+  for (const payload of [
+    { conversationId: "fixture-task", childId: "ct_fixture_child" },
+    { conversationId: "fixture-task", messageId: "m_1" },
+  ]) {
+    assert.ok((await bridge.deleteQueuedFollowUp(payload)).error);
+  }
+  assert.equal(calls.filter((call) => call.route === ROUTES.editQueuedFollowUp || call.route === ROUTES.deleteQueuedFollowUp).length, 0,
+    "a local refusal never reaches the host queue routes");
+});
+
+test("the queued text load sends only the exact child and message and requires completeness", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.readQueuedFollowUpText) return { ok: true, json: {
+      childId: "ct_fixture_child", messageId: "m_1", text: "x".repeat(10), textBytes: 10,
+      textComplete: true, queuedAt: null, state: "queued", delivery: "queued" } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.readQueuedFollowUpText({ conversationId: "fixture-task",
+    childId: "ct_fixture_child", messageId: "m_1" });
+  assert.equal(result.textComplete, true);
+  const call = calls.find((entry) => entry.route === ROUTES.readQueuedFollowUpText);
+  assert.deepEqual(JSON.parse(JSON.stringify(call.params)), {
+    conversationId: "fixture-task", childId: "ct_fixture_child", messageId: "m_1" });
+  // Incomplete host replies never surface as viewable full text.
+  const incomplete = await (async () => {
+    const second = installBridge((route) => {
+      if (route === ROUTES.readQueuedFollowUpText) return { ok: true, json: {
+        childId: "ct_fixture_child", messageId: "m_1", text: "partial", textComplete: false } };
+      return { ok: false, error: "the fixture host has no inventory" };
+    });
+    return second.bridge.readQueuedFollowUpText({ conversationId: "fixture-task",
+      childId: "ct_fixture_child", messageId: "m_1" });
+  })();
+  assert.ok(incomplete.error, "an incomplete reply must be a bridge error");
+});
+
+test("send forwards validated originTurnId and omits unknown or malformed originTurnId without blocking", async () => {
+  const { bridge, calls } = installBridge(ownerSendResponse({
+    ok: true,
+    json: { childId: "child-resumed", status: "running", continued: true, resumed: true, promptFree: true },
+  }));
+  const ok = await bridge.send({
+    conversationId: "fixture-task",
+    childId: null,
+    resumeChildId: "child-resumed",
+    label: "Resumed child",
+    agentKind: "mcode",
+    agentConfig: grantedStart,
+    targetMode: "read-only",
+    message: "",
+    originTurnId: "  turn-current-1  ",
+  });
+  assert.ok(!ok.error, ok.error);
+  assert.equal(calls.find((call) => call.route === ROUTES.send).params.originTurnId, "turn-current-1");
+
+  for (const invalidOrigin of ["", "unknown", "bad/turn", null, undefined]) {
+    const omittedCalls = installBridge(ownerSendResponse({
+      ok: true,
+      json: { childId: "child-resumed", status: "running", continued: true, resumed: true, promptFree: true },
+    }));
+    const res = await omittedCalls.bridge.send({
+      conversationId: "fixture-task",
+      childId: null,
+      resumeChildId: "child-resumed",
+      agentKind: "mcode",
+      agentConfig: grantedStart,
+      targetMode: "read-only",
+      message: "",
+      originTurnId: invalidOrigin,
+    });
+    assert.ok(!res.error, res.error);
+    const sendCall = omittedCalls.calls.find((call) => call.route === ROUTES.send);
+    assert.equal(Object.prototype.hasOwnProperty.call(sendCall.params, "originTurnId"), false);
+  }
+});
+
+test("list and read sanitize resumeTurnIds and drop them from unresumed records", async () => {
+  const { bridge } = installBridge((route) => {
+    if (route === ROUTES.list) {
+      return {
+        ok: true,
+        json: {
+          children: [
+            {
+              childId: "child-resumed",
+              parentTaskId: "fixture-task",
+              resumed: true,
+              resumeTurnIds: ["turn-1", "bad/turn", 123, "turn-2", "turn-1"],
+            },
+            {
+              childId: "child-plain",
+              parentTaskId: "fixture-task",
+              resumed: false,
+              resumeTurnIds: ["turn-1"],
+            },
+          ],
+        },
+      };
+    }
+    if (route === ROUTES.read) {
+      return {
+        ok: true,
+        json: {
+          child: {
+            childId: "child-plain",
+            parentTaskId: "fixture-task",
+            resumeTurnIds: ["turn-1"],
+          },
+          storedOnly: true,
+        },
+      };
+    }
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const listed = await bridge.list({ conversationId: "fixture-task" });
+  assert.ok(!listed.error, listed.error);
+  assert.deepEqual(JSON.parse(JSON.stringify(listed.children[0].resumeTurnIds)), ["turn-2", "turn-1"]);
+  assert.equal(Object.prototype.hasOwnProperty.call(listed.children[1], "resumeTurnIds"), false);
+
+  const read = await bridge.read({ conversationId: "fixture-task", childId: "child-plain" });
+  assert.ok(!read.error, read.error);
+  assert.equal(Object.prototype.hasOwnProperty.call(read.child, "resumeTurnIds"), false);
+});
+
+test("the read route forwards the retained message positions and the page total", async () => {
+  const { bridge } = installBridge((route) => {
+    if (route === ROUTES.read) return { ok: true, json: {
+      child: { childId: "ct_fixture_child", parentTaskId: "fixture-task" },
+      storedOnly: true,
+      history: { entries: [], nextBeforeSeq: null, head: { seq: 4, hash: "a" } },
+      historyTotal: 7,
+      messagePositions: { "m-1": { seq: 3, index: 0 } } } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const value = await bridge.read({ conversationId: "fixture-task",
+    childId: "ct_fixture_child", includeHistory: true });
+  assert.ok(!value.error, value.error);
+  // The panel places a projection row among the journal-ordered rows with
+  // these positions, so the bridge must not drop them.
+  assert.deepEqual(JSON.parse(JSON.stringify(value.messagePositions)),
+    { "m-1": { seq: 3, index: 0 } },
+    "the retained message positions reach the panel");
+  assert.equal(value.historyTotal, 7, "the total of the page's snapshot reaches the panel");
+});
+
+test("the read route carries the expected head of a continuation", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.read) return { ok: true, json: {
+      child: { childId: "ct_fixture_child", parentTaskId: "fixture-task" } } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  await bridge.read({ conversationId: "fixture-task", childId: "ct_fixture_child",
+    includeHistory: true, historyBeforeSeq: 5, historyExpectSeq: 9, historyExpectHash: "b" });
+  const call = calls.find((entry) => entry.route === ROUTES.read);
+  assert.equal(call.params.historyExpectSeq, 9, "the expected head reaches the host");
+  assert.equal(call.params.historyExpectHash, "b", "the expected head hash reaches the host");
+});
+
+test("linked replacement forwards only the exact predecessor and an owner block", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.startLinkedReplacement) return { ok: false,
+      code: "replacement_replay_blocked", delivery: "not-dispatched",
+      error: "the latest prompt was already observed", childId: "ct_predecessor",
+      replacement: { blocked: true, code: "prompt-observed", reason: "the latest prompt was already observed",
+        promptMessageId: "m_prompt", promptDigest: "a".repeat(64), promptObserved: true,
+        promptText: "review the diff" } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.startLinkedReplacement({ conversationId: "fixture-task",
+    childId: "ct_predecessor", idempotencyKey: "linked-key", acknowledgedDirectBranch: true,
+    message: "renderer must not supply a prompt" });
+  assert.equal(result.blocked, true);
+  assert.equal(result.code, "replacement_replay_blocked");
+  assert.equal(result.replacement.promptObserved, true);
+  assert.equal(result.replacement.safeToReplay, false);
+  const call = calls.find((entry) => entry.route === ROUTES.startLinkedReplacement);
+  assert.ok(call, "the linked replacement route is used");
+  assert.equal(call.params.childId, "ct_predecessor");
+  assert.equal(call.params.idempotencyKey, "linked-key");
+  assert.equal(call.params.acknowledgedDirectBranch, true);
+  assert.equal(call.params.message, undefined, "the renderer never supplies the replayed prompt");
+});
+
+test("linked replacement accepts only a host-confirmed successor link", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.startLinkedReplacement) return { ok: true, json: {
+      childId: "ct_successor", status: "running", delivery: "accepted",
+      reopenedFromChildId: "ct_predecessor", linkedReplacement: true,
+      promptMessageId: "m_prompt", promptDigest: "b".repeat(64) } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.startLinkedReplacement({ conversationId: "fixture-task",
+    childId: "ct_predecessor", idempotencyKey: "linked-key" });
+  assert.equal(result.childId, "ct_successor");
+  assert.equal(result.reopenedFromChildId, "ct_predecessor");
+  assert.equal(result.linkedReplacement, true);
+  assert.equal(result.promptMessageId, "m_prompt");
+  assert.equal(calls.filter((entry) => entry.route === ROUTES.startLinkedReplacement).length, 1);
+});
+
+test("linked replacement inspection exposes the host recovery reason before any dispatch", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.inspectLinkedReplacement) return { ok: true, json: {
+      available: false, childId: "ct_predecessor", status: "failed",
+      code: "replacement_resume_available", action: "resume",
+      recoveryLabel: "Resume session",
+      reason: "The original session is still resumable. Use Resume session; replacement is the final resort.",
+    } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.inspectLinkedReplacement({ conversationId: "fixture-task",
+    childId: "ct_predecessor" });
+  assert.equal(result.available, false);
+  assert.equal(result.action, "resume");
+  assert.equal(result.recoveryLabel, "Resume session");
+  assert.match(result.reason, /still resumable/);
+  const call = calls.find((entry) => entry.route === ROUTES.inspectLinkedReplacement);
+  assert.ok(call, "the inspection route is used");
+  assert.equal(call.params.childId, "ct_predecessor");
+});
+
+test("linked replacement start returns the same host unavailability instead of dispatching", async () => {
+  const { bridge } = installBridge((route) => {
+    if (route === ROUTES.startLinkedReplacement) return { ok: false,
+      code: "replacement_recovery_in_progress", delivery: "not-dispatched",
+      error: "Automatic recovery is still trying the original session",
+      childId: "ct_predecessor",
+      replacement: { available: false, blocked: false,
+        code: "replacement_recovery_in_progress", action: "wait",
+        recoveryLabel: "Wait for automatic recovery",
+        reason: "Automatic recovery is still trying the original session." } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.startLinkedReplacement({ conversationId: "fixture-task",
+    childId: "ct_predecessor", idempotencyKey: "linked-key" });
+  assert.equal(result.error, "Automatic recovery is still trying the original session");
+  assert.equal(result.replacement.available, false);
+  assert.equal(result.replacement.action, "wait");
+  assert.equal(result.replacement.blocked, false);
+});
+
+test("council layout preference reads and writes even while ACP is off", async () => {
+  const { bridge, calls } = installBridge((route, params) => {
+    if (route === ROUTES.readAcpCouncilLayout) return { ok: true, json: { layout: "classic", source: "default" } };
+    if (route === ROUTES.writeAcpCouncilLayout) return { ok: true, json: { layout: params.layout, source: "file", persisted: true } };
+    return { ok: false, error: "ACP is off" };
+  }, { acpEnabled: false });
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const initial = await bridge.readAcpCouncilLayout();
+  assert.deepEqual(plain(initial), { layout: "classic", source: "default" });
+  const invalid = await bridge.writeAcpCouncilLayout({ layout: "invalid" });
+  assert.equal(invalid.error !== undefined, true);
+  assert.match(invalid.error, /classic or ledger/);
+  const saved = await bridge.writeAcpCouncilLayout({ layout: "ledger" });
+  assert.deepEqual(plain(saved), { layout: "ledger", persisted: true, source: "file" });
+  assert.deepEqual(
+    calls.map((c) => c.route).filter((route) => route === ROUTES.readAcpCouncilLayout || route === ROUTES.writeAcpCouncilLayout),
+    [ROUTES.readAcpCouncilLayout, ROUTES.writeAcpCouncilLayout]
+  );
+});
+
+test("renderer interrupt requires the exact child and confirmed retained session", async () => {
+  const { bridge } = installBridge((_route, params) => response(params));
+  const scope = { childId: "active-child", conversationId: "parent", messageId: "active-prompt" };
+  let response = () => ({ ok: true, json: { childId: "other-child", interrupted: true, sessionRetained: true } });
+  assert.equal(typeof (await bridge.interruptTurn(scope)).error, "string");
+  response = params => ({ ok: true, json: { childId: params.childId, interrupted: true, sessionRetained: false } });
+  assert.equal(typeof (await bridge.interruptTurn(scope)).error, "string");
+  response = params => ({ ok: true, json: { childId: params.childId, interrupted: true, sessionRetained: true } });
+  assert.equal((await bridge.interruptTurn(scope)).interrupted, true);
+});
+
+test("findNativeSessions validates scoped entries carrying provider and checkout", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.findNativeSessions) return { ok: true, json: {
+      agentKind: "codex-acp", provider: "codex-acp", nextCursor: null, held: false, partial: true,
+      heldScopeCount: 1, outOfScopeCount: 2,
+      sessions: [{ sessionId: "native-1", childId: "ct_child", agentKind: "codex-acp",
+        title: "Earlier work", updatedAt: "2026-01-01T00:00:00Z", projectRoot: "/project-a",
+        checkout: "/project-a", targetMode: "read-only", modelId: "gpt-test", effortId: "low",
+        status: "succeeded", canResume: true,
+        branch: { available: false, adapterProven: true, reason: "held reason" } }] } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.findNativeSessions({ conversationId: "fixture-task" });
+  assert.equal(result.provider, "codex-acp");
+  assert.equal(result.sessions.length, 1);
+  assert.equal(result.sessions[0].checkout, "/project-a");
+  assert.equal(result.sessions[0].childId, "ct_child");
+  assert.equal(result.sessions[0].branch.adapterProven, true);
+  assert.equal(result.partial, true, "partial native results stay exposed across the bridge");
+  assert.equal(result.heldScopeCount, 1);
+  const call = calls.find((entry) => entry.route === ROUTES.findNativeSessions);
+  assert.ok(call, "the native sessions route is used");
+  assert.equal(call.params.conversationId, "fixture-task");
+  assert.equal(call.params.agentKind, "codex-acp");
+});
+
+test("branchNativeSession sends only Desktop identities and returns no provider session ID", async () => {
+  const { bridge, calls } = installBridge((route) => {
+    if (route === ROUTES.branchNativeSession) return { ok: true, json: {
+      childId: "ct_branch", branchedFromChildId: "ct_child", agentKind: "codex-acp",
+      provider: "codex-acp", projectRoot: "/project-a", checkout: "/project-a",
+      targetMode: "read-only", canResume: true, sessionId: "must-not-leak" } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.branchNativeSession({ conversationId: "fixture-task", childId: "ct_child", sessionId: "must-not-be-sent" });
+  assert.equal(result.childId, "ct_branch");
+  assert.equal(JSON.stringify(result).includes("must-not-leak"), false);
+  const call = calls.find((entry) => entry.route === ROUTES.branchNativeSession);
+  assert.ok(call, "the native branch route is used");
+  assert.equal(call.params.conversationId, "fixture-task");
+  assert.equal(call.params.agentKind, "codex-acp");
+  assert.equal(call.params.childId, "ct_child");
+  assert.deepEqual(Object.keys(call.params).sort(), ["agentKind", "childId", "conversationId"]);
+});
+
+test("findNativeSessions rejects entries without an exact checkout", async () => {
+  const { bridge } = installBridge((route) => {
+    if (route === ROUTES.findNativeSessions) return { ok: true, json: {
+      sessions: [{ sessionId: "native-1", childId: "ct_child", agentKind: "codex-acp",
+        projectRoot: "/project-a" }] } };
+    return { ok: false, error: "the fixture host has no inventory" };
+  });
+  const result = await bridge.findNativeSessions({ conversationId: "fixture-task" });
+  assert.equal(typeof result.error, "string");
+});
+
+test("Terra F-002 keeps and repairs the IPC adapter when it shares the composer chunk", t => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { ipcModule } = require("../../tests/fixtures/rspack-ipc-request.cjs");
+  const { findCodexRequestWebviewAsset } = require("../../scripts/patches/lib/assets.js");
+  const { rspackModules } = require("./rspack-utils.js");
+  const { applyAcpHostRendererBridgePatch } = require("./host-renderer-bridge.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "composer-adapter-repair-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const assets = path.join(root, "webview", "assets");
+  fs.mkdirSync(assets, { recursive: true });
+  fs.writeFileSync(path.join(assets, "panel.js"), "/*codexLinuxAcpTaskUiV1*/");
+  const shared = path.join(assets, "shared.js");
+  const chunk = parameters => "export const __rspack_esm_id=17;export const __webpack_modules__={" + ipcModule +
+    ",Composer(" + parameters + "){/*codexLinuxAcpTurnPickerV1*/" +
+    "let f={CodexComposerAdapter:()=>__codexLinuxAcpTurnPicker.Entry};}};";
+
+  const drifted = chunk("e,t");
+  fs.writeFileSync(shared, drifted);
+  const refused = applyAcpHostRendererBridgePatch(root);
+  assert.equal(refused.changed, 0);
+  assert.match(refused.reason, /shared composer request binding unavailable/);
+  assert.equal(fs.readFileSync(shared, "utf8"), drifted);
+
+  const pristine = chunk("e,t,n");
+  fs.writeFileSync(shared, pristine);
+  assert.equal(applyAcpHostRendererBridgePatch(root).changed, 1);
+  const applied = fs.readFileSync(shared, "utf8");
+  assert.match(applied, /codexLinuxAcpTaskUiHostBridgeV1/);
+  assert.equal(findCodexRequestWebviewAsset(assets).ipcAdapter, true);
+
+  const locateIpc = source => rspackModules(source).find(module => module.id === "Ipc");
+  const previous = locateIpc(pristine);
+  const current = locateIpc(applied);
+  assert.ok(previous && current);
+  const withoutAdapter = applied.slice(0, current.start) + previous.body + applied.slice(current.end);
+  fs.writeFileSync(shared, withoutAdapter);
+  assert.throws(() => findCodexRequestWebviewAsset(assets), /Could not find Codex request API asset/);
+  assert.equal(applyAcpHostRendererBridgePatch(root).changed, 1);
+  assert.equal(fs.readFileSync(shared, "utf8"), applied);
+  assert.equal(findCodexRequestWebviewAsset(assets).ipcAdapter, true);
+
+  assert.equal(applyAcpHostRendererBridgePatch(root).changed, 0);
+  assert.equal(fs.readFileSync(shared, "utf8"), applied);
+});

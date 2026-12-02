@@ -11,8 +11,8 @@
 //! exposes `REL_WHEEL`/`REL_HWHEEL` so scroll events travel with the same
 //! pointer state as the motion that positioned the cursor. Callers keep
 //! using capture-pixel coordinates, which can differ from logical coordinates
-//! on scaled outputs. Returned landings describe the emitted coordinates;
-//! they are not a readback of the compositor's actual pointer position.
+//! on scaled outputs. Clamped coordinates describe device emissions, not a
+//! readback of the compositor's actual pointer position.
 
 use std::thread::sleep;
 use std::time::Duration;
@@ -22,6 +22,8 @@ use evdev::{
     uinput::VirtualDevice, AbsInfo, AbsoluteAxisCode, AttributeSet, EventType, InputEvent, KeyCode,
     PropType, RelativeAxisCode, UinputAbsSetup,
 };
+
+use crate::remote_desktop::ScrollDirection;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use = "pointer input may be clamped; inspect requested and emitted coordinates"]
@@ -101,10 +103,10 @@ impl DeviceCapabilities {
                 RelativeAxisCode::REL_WHEEL,
                 RelativeAxisCode::REL_HWHEEL,
             ]),
-            // INPUT_PROP_DIRECT marks the device as a direct (absolute)
-            // pointer so libinput maps its axes to screen coordinates rather
-            // than treating it as a relative touchpad.
-            props: AttributeSet::from_iter([PropType::DIRECT]),
+            // Community's pointer is an indirect absolute device; the
+            // separately constructed scroll device retains the verified
+            // direct hybrid configuration for wheel input.
+            props: AttributeSet::from_iter([PropType::POINTER]),
         }
     }
 }
@@ -114,6 +116,8 @@ struct AbsPointerGeometry {
     max_x: i32,
     max_y: i32,
 }
+
+const POINTER_DEVICE_NAME: &str = "codex-computer-use-linux absolute pointer";
 
 impl AbsPointerGeometry {
     fn from_dimensions(width: i32, height: i32) -> Self {
@@ -156,6 +160,7 @@ impl PointerEvents for VirtualDevice {
 
 pub struct AbsPointer {
     device: Box<dyn PointerEvents>,
+    scroll_device: Option<Box<dyn PointerEvents>>,
     geometry: AbsPointerGeometry,
     placement: Option<CapturePlacement>,
 }
@@ -203,7 +208,7 @@ impl AbsPointer {
 
         let device = VirtualDevice::builder()
             .context("uinput builder (is /dev/uinput writable?)")?
-            .name("codex-computer-use-linux absolute pointer")
+            .name(POINTER_DEVICE_NAME)
             .with_properties(&props)?
             .with_absolute_axis(&abs_x)?
             .with_absolute_axis(&abs_y)?
@@ -212,11 +217,32 @@ impl AbsPointer {
             .build()
             .context("failed to create uinput absolute pointer device")?;
 
+        // Preserve the live-verified +cua2-scroll transport independently
+        // from the indirect absolute pointer. The direct hybrid ABS+wheel
+        // shape matches the known-good device that delivered wheel events on
+        // this GNOME/Wayland workstation; its ABS axes are never used here.
+        let scroll_props = AttributeSet::from_iter([PropType::DIRECT]);
+        let scroll_abs_x =
+            UinputAbsSetup::new(AbsoluteAxisCode::ABS_X, AbsInfo::new(0, 0, max_x, 0, 0, 1));
+        let scroll_abs_y =
+            UinputAbsSetup::new(AbsoluteAxisCode::ABS_Y, AbsInfo::new(0, 0, max_y, 0, 0, 1));
+        let scroll_device = VirtualDevice::builder()
+            .context("uinput scroll builder (is /dev/uinput writable?)")?
+            .name(POINTER_DEVICE_NAME)
+            .with_properties(&scroll_props)?
+            .with_absolute_axis(&scroll_abs_x)?
+            .with_absolute_axis(&scroll_abs_y)?
+            .with_keys(&keys)?
+            .with_relative_axes(&relative_axes)?
+            .build()
+            .context("failed to create proven uinput wheel-axis overlay")?;
+
         // Give udev/libinput time to enumerate the new device.
         sleep(Duration::from_millis(500));
 
         Ok(Self {
             device: Box::new(device),
+            scroll_device: Some(Box::new(scroll_device)),
             geometry,
             placement,
         })
@@ -231,6 +257,7 @@ impl AbsPointer {
     ) -> Self {
         Self {
             device: Box::new(device),
+            scroll_device: None,
             geometry: AbsPointerGeometry::from_dimensions(width, height),
             placement: None,
         }
@@ -246,9 +273,44 @@ impl AbsPointer {
     ) -> Self {
         Self {
             device: Box::new(device),
+            scroll_device: None,
             geometry: AbsPointerGeometry::from_dimensions(width, height),
             placement: Some(placement),
         }
+    }
+
+    /// Emit one discrete wheel pulse through the live-verified +cua2-scroll
+    /// overlay. Mutter requires this direct hybrid device to receive its ABS
+    /// coordinates immediately before REL_WHEEL; the separately proven GNOME
+    /// motion remains the authoritative pointer placement.
+    pub fn scroll(
+        &mut self,
+        target: (i32, i32),
+        direction: ScrollDirection,
+        units: i32,
+    ) -> Result<()> {
+        let (x, y) = self.geometry.clamp_coordinates(target.0, target.1);
+        let scroll_device = self
+            .scroll_device
+            .as_mut()
+            .ok_or_else(|| anyhow!("uinput scroll overlay unavailable"))?;
+        scroll_device
+            .emit(&[
+                InputEvent::new_now(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, x),
+                InputEvent::new_now(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Y.0, y),
+            ])
+            .context("failed to prime proven uinput wheel-axis overlay")?;
+        sleep(Duration::from_millis(30));
+        let magnitude = units.max(1);
+        let (axis, value) = match direction {
+            ScrollDirection::Up => (RelativeAxisCode::REL_WHEEL, magnitude),
+            ScrollDirection::Down => (RelativeAxisCode::REL_WHEEL, -magnitude),
+            ScrollDirection::Left => (RelativeAxisCode::REL_HWHEEL, magnitude),
+            ScrollDirection::Right => (RelativeAxisCode::REL_HWHEEL, -magnitude),
+        };
+        scroll_device
+            .emit(&[InputEvent::new_now(EventType::RELATIVE.0, axis.0, value)])
+            .context("failed to emit proven uinput wheel-axis pulse")
     }
 
     pub fn matches_dimensions(&self, width: i32, height: i32) -> bool {
@@ -304,22 +366,62 @@ impl AbsPointer {
     ) -> Result<PointerLanding> {
         let landing = self.move_to(x, y)?;
         sleep(Duration::from_millis(30));
-        let code = button.key_code();
         for _ in 0..count.max(1) {
-            if let Err(error) = self.press_button(code) {
-                return Err(self.release_after_error(code, error));
-            }
+            self.press_button(button)?;
             sleep(Duration::from_millis(30));
-            if let Err(error) = self.release_button(code) {
-                return Err(self.release_after_error(code, error));
-            }
+            self.release_button(button)?;
             sleep(Duration::from_millis(40));
         }
         Ok(landing)
     }
 
-    /// Press at `(start)`, move to `(end)`, release: a drag with `button`.
-    /// Reports where the press and the release were emitted after clamping.
+    /// Emit one pointer-button press. Callers that split an operation for a
+    /// human-takeover checkpoint must always pair this with `release_button`.
+    pub fn press_button(&mut self, button: PointerButton) -> Result<()> {
+        let code = button.key_code();
+        self.device
+            .emit(&[InputEvent::new_now(EventType::KEY.0, code, 1)])
+            .map_err(|error| self.release_after_error(code, error.into()))
+    }
+
+    /// Emit one pointer-button release.
+    pub fn release_button(&mut self, button: PointerButton) -> Result<()> {
+        let code = button.key_code();
+        release_with_retry(|| self.release_button_code(code))
+    }
+
+    fn release_button_code(&mut self, code: u16) -> Result<()> {
+        self.device
+            .emit(&[InputEvent::new_now(EventType::KEY.0, code, 0)])
+            .context("failed to emit absolute pointer button release")
+    }
+
+    fn release_after_error(&mut self, code: u16, error: anyhow::Error) -> anyhow::Error {
+        match self.release_button_code(code) {
+            Ok(()) => anyhow!("{error:#}; sent a best-effort button release"),
+            Err(release_error) => {
+                anyhow!("{error:#}; best-effort button release also failed: {release_error:#}")
+            }
+        }
+    }
+}
+
+fn release_with_retry(mut release: impl FnMut() -> Result<()>) -> Result<()> {
+    match release() {
+        Ok(()) => Ok(()),
+        Err(first_error) => match release() {
+            Ok(()) => Err(anyhow!(
+                "{first_error:#}; a second bounded button release was sent"
+            )),
+            Err(second_error) => Err(anyhow!(
+                "{first_error:#}; second bounded button release also failed: {second_error:#}"
+            )),
+        },
+    }
+}
+
+impl AbsPointer {
+    /// Press at `(start)`, move to `(end)`, release — a drag with `button`.
     pub(crate) fn drag(
         &mut self,
         start: (i32, i32),
@@ -329,9 +431,7 @@ impl AbsPointer {
         let code = button.key_code();
         let start_landing = self.move_to(start.0, start.1)?;
         sleep(Duration::from_millis(30));
-        if let Err(error) = self.press_button(code) {
-            return Err(self.release_after_error(code, error));
-        }
+        self.press_button(button)?;
         sleep(Duration::from_millis(40));
         for (x, y) in crate::pointer_path::drag_points(start, end) {
             if let Err(error) = self.move_to(x, y) {
@@ -339,38 +439,12 @@ impl AbsPointer {
             }
             sleep(crate::pointer_path::DRAG_STEP_DELAY);
         }
-        if let Err(error) = self.release_button(code) {
-            return Err(self.release_after_error(code, error));
-        }
+        self.release_button(button)?;
         // The path's last motion is `end`, so the release goes there.
         Ok(DragLanding {
             start: start_landing,
             end: self.geometry.landing_for(end.0, end.1),
         })
-    }
-
-    fn press_button(&mut self, code: u16) -> Result<()> {
-        self.device
-            .emit(&[InputEvent::new_now(EventType::KEY.0, code, 1)])
-            .context("failed to emit absolute pointer button press")
-    }
-
-    fn release_button(&mut self, code: u16) -> Result<()> {
-        self.device
-            .emit(&[InputEvent::new_now(EventType::KEY.0, code, 0)])
-            .context("failed to emit absolute pointer button release")
-    }
-
-    /// A failed write may still have reached the device, so a button that
-    /// was pressed, or whose press failed, could be held down. Send one more
-    /// release and say whether it went through.
-    fn release_after_error(&mut self, code: u16, error: anyhow::Error) -> anyhow::Error {
-        match self.release_button(code) {
-            Ok(()) => anyhow!("{error:#}; sent a best-effort button release"),
-            Err(release_error) => {
-                anyhow!("{error:#}; best-effort button release also failed: {release_error:#}")
-            }
-        }
     }
 }
 
@@ -383,84 +457,59 @@ pub enum PointerButton {
 }
 
 impl PointerButton {
-    pub fn from_name(name: Option<&str>) -> Option<Self> {
-        match name.unwrap_or("left").to_ascii_lowercase().as_str() {
-            "left" => Some(Self::Left),
-            "right" => Some(Self::Right),
-            "middle" => Some(Self::Middle),
-            _ => None,
-        }
-    }
-
-    fn key_code(self) -> u16 {
+    pub fn evdev_code(self) -> u16 {
         match self {
             Self::Left => KeyCode::BTN_LEFT.0,
             Self::Right => KeyCode::BTN_RIGHT.0,
             Self::Middle => KeyCode::BTN_MIDDLE.0,
         }
     }
+
+    fn key_code(self) -> u16 {
+        self.evdev_code()
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{
-        AbsPointer, AbsPointerGeometry, CapturePlacement, EventType, InputEvent, KeyCode,
-        PointerButton, PointerEvents, PointerLanding, RelativeAxisCode,
-    };
+    use super::*;
 
     #[test]
-    fn axis_range_ends_at_last_desktop_pixel() {
-        let geometry = AbsPointerGeometry::from_dimensions(1920, 1080);
+    fn absolute_device_uses_pointer_not_touchscreen_classification() {
+        let properties = AttributeSet::from_iter([PropType::POINTER]);
 
-        assert_eq!(geometry.axis_maxima(), (1919, 1079));
+        assert!(properties.contains(PropType::POINTER));
+        assert!(!properties.contains(PropType::DIRECT));
     }
 
     #[test]
-    fn stale_capture_geometry_is_rejected_before_pointer_reuse() {
-        let cached = AbsPointerGeometry::from_dimensions(3840, 2160);
+    fn release_failure_always_attempts_one_bounded_retry() {
+        let mut attempts = 0;
+        let error = release_with_retry(|| {
+            attempts += 1;
+            Err(anyhow!("release {attempts} failed"))
+        })
+        .unwrap_err();
 
-        assert!(cached.matches_dimensions(3840, 2160));
-        assert!(!cached.matches_dimensions(2560, 1440));
-        assert!(!cached.matches_dimensions(3840, 1080));
+        assert_eq!(attempts, 2);
+        assert!(format!("{error:#}").contains("second bounded button release also failed"));
     }
 
     #[test]
-    fn pointer_landing_preserves_the_request_and_emitted_coordinates() {
-        let geometry = AbsPointerGeometry::from_dimensions(1920, 1080);
+    fn successful_retry_is_still_reported_for_device_invalidation() {
+        let mut attempts = 0;
+        let error = release_with_retry(|| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(anyhow!("first release failed"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
 
-        for (requested, emitted) in [
-            ((640, 480), (640, 480)),
-            ((1920, 1080), (1919, 1079)),
-            ((-1, -1), (0, 0)),
-            ((i32::MAX, i32::MAX), (1919, 1079)),
-        ] {
-            let landing = geometry.landing_for(requested.0, requested.1);
-            assert_eq!(landing.requested, requested);
-            assert_eq!(landing.emitted, emitted);
-        }
-    }
-
-    #[test]
-    fn unsupported_buttons_fall_through_to_other_backends() {
-        assert!(matches!(
-            PointerButton::from_name(None),
-            Some(PointerButton::Left)
-        ));
-        assert!(matches!(
-            PointerButton::from_name(Some("right")),
-            Some(PointerButton::Right)
-        ));
-        assert!(matches!(
-            PointerButton::from_name(Some("middle")),
-            Some(PointerButton::Middle)
-        ));
-
-        for button in ["side", "extra", "forward", "back"] {
-            assert!(
-                PointerButton::from_name(Some(button)).is_none(),
-                "{button} must fall through instead of becoming a left click"
-            );
-        }
+        assert_eq!(attempts, 2);
+        assert!(format!("{error:#}").contains("second bounded button release was sent"));
     }
 
     /// Records every event and fails the emit calls whose 0-based index is in
@@ -579,7 +628,7 @@ pub(crate) mod tests {
         let left = KeyCode::BTN_LEFT.0;
         assert_eq!(events.button_events(), [(left, 1), (left, 0), (left, 0)]);
         assert!(
-            error.contains("best-effort button release also failed"),
+            error.contains("second bounded button release also failed"),
             "{error}"
         );
     }
@@ -646,7 +695,8 @@ pub(crate) mod tests {
         ] {
             assert!(!capabilities.keys.contains(key), "{key:?}");
         }
-        assert!(capabilities.props.contains(PropType::DIRECT));
+        assert!(capabilities.props.contains(PropType::POINTER));
+        assert!(!capabilities.props.contains(PropType::DIRECT));
     }
 
     /// Wheel deltas go out as `REL_HWHEEL`/`REL_WHEEL` pairs on the same

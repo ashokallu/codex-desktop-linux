@@ -9,9 +9,10 @@ Every feature targets the verified official Linux `.deb` payload; none depends
 on a macOS bundle, replacement Electron runtime, or rebuilt upstream native
 module.
 
-By default, no optional Linux features are enabled. Copy
-`features.example.json` to `features.json` before running `./install.sh` or
-building packages, then list the feature ids you want:
+Rosterloom uses [`features.release.json`](features.release.json) by default.
+Copy it to `features.json` to start from the release feature selection and
+customize it before building. For a build without optional features, copy
+`features.example.json` to `features.json` instead:
 
 ```json
 {
@@ -89,7 +90,7 @@ Each feature directory must include:
 - `README.md` — what it does, how to test it, and known risks
 - optional `patch.js` — descriptor patches when `feature.json` uses
   `entrypoints.patchDescriptors`
-- optional declarative `resources`, `runtimeHooks`, `packageResources`,
+- optional declarative `resources`, `stageOutputs`, `runtimeHooks`, `packageResources`,
   `packageDependencies`, and `packageHooks`
 - optional `stage.sh` — legacy install/build staging hook
 - optional `test.js` — self-contained tests for the feature
@@ -104,6 +105,10 @@ allowlisted by the owning build integration.
 
 `stage.sh` hooks run with `SCRIPT_DIR`, `INSTALL_DIR`, `WORK_DIR`, `ARCH`, and
 `CODEX_UPSTREAM_APP_DIR` in the environment.
+Declare hook-produced files in `stageOutputs` so successful staging records
+their paths and modes for packaging and safe restage holds. See the
+[feature architecture](../docs/linux-features-architecture.md#declarative-app-resources)
+for the verification and provenance boundaries.
 
 Declarative runtime hooks are staged under `codex-app/.codex-linux/`:
 

@@ -1,7 +1,6 @@
-# Contributing to ChatGPT Community for Linux
+# Contributing to Rosterloom for Linux
 
-Keep only one pull request open at a time (two only for an explicit maintainer
-exception). Keep each change focused and stay engaged through review.
+Keep each pull request focused and stay engaged through review.
 
 This project supports only the latest signed stable OpenAI Linux package on the
 two published architectures. When upstream changes, remove obsolete drift
@@ -10,15 +9,27 @@ fallback shapes.
 
 OpenAI's signed Linux `.deb` is the only upstream. Do not reintroduce an
 alternate source format or reconstruct parts of the upstream runtime.
-**ChatGPT Community** is the desktop display name;
-`codex-desktop` remains the package, executable, and path identity.
+**Rosterloom** is the desktop display name;
+`rosterloom` remains the package, executable, and path identity.
+
+## Antigravity from a source checkout
+
+The optional ACP integration uses the installed `agy` CLI when it supports
+ACP over stdio. The standalone vendor adapter needs `agy_acp_server.par` and
+its `localharness_external` companion in the same directory. Use the vendor
+distribution and put the supported CLI or adapter on the desktop session's PATH.
+
+For standalone adapter sign-in from a source checkout, run
+`node scripts/acp/agy-owner-connect.mjs`. Keep the URL and the resulting
+authentication state local. Installed users should follow the Auth panel.
+See the [Ubuntu ACP checklist](docs/agents/acp-host-checklist-ubuntu-24.md).
 
 ## Ways to contribute
 
 - Reproduce and document a regression against the current official stable
   Linux package.
 - Improve a disabled-by-default Linux feature and its adjacent tests.
-- Validate deb, RPM, pacman, AppImage, Nix, Wayland, X11, `amd64`, or `arm64`.
+- Improve Debian packaging or Ubuntu 24.04 amd64 desktop verification.
 - Improve installer, updater, packaging, or source-security coverage.
 - Correct documentation where it disagrees with current commands or runtime
   ownership.
@@ -53,7 +64,6 @@ Primary source routing:
 - feature manifests/resources/hooks: `linux-features/`
 - shared packaging: `scripts/lib/package-common.sh`
 - updater: `updater/src/`
-- Nix: `flake.nix` and `nix/`
 
 ## Setup
 
@@ -96,8 +106,8 @@ change.
 ## Pull requests
 
 Describe the problem, user-visible behavior, affected package formats/features,
-and exact validation. Do not self-assign repository labels; maintainers and
-authorized automation apply the taxonomy from `docs/label-governance.md`.
+and exact validation. Maintainers manage repository labels. The active
+workflow runs source-only checks and publishes no packages.
 
 Prefer a regression test before the fix. Keep shell defensive, Rust idiomatic,
 interfaces small, and dependencies explicit. Never weaken signature, hash,

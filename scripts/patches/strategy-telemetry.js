@@ -6,6 +6,10 @@
 // as `strategies: [{group, strategy}]`. This is how drift-prone needles are
 // inspected against the current signed package before obsolete fallback code is
 // pruned.
+// Unchanged enabled-feature and required-core patches must record a recognized
+// successful strategy after verifying their contract. The engine rejects an
+// unproven unchanged result and any success accompanied by a "none" strategy.
+// A marker by itself is not proof; validate its owning code before recording.
 //
 // Deliberately NOT console.warn-based: captureWarnings counts every warning
 // against the patch status (see patchStatusFromChange), so warn-driven

@@ -1,339 +1,534 @@
 "use strict";
 
 const { escapeRegExp, findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+const { pinNativeRuntimeGeneration } = require("./runtime-generation.js");
 
 const ID = "[A-Za-z_$][\\w$]*";
+// A minified default value: a quoted literal or a bare expression.
+const DEFAULT_VALUE = "(?:\"[^\"]*\"|'[^']*'|[^,}]+)";
 const ROOT_KEY = "codexLinuxCuaPluginRoot";
 const CONTEXT_KEY = "codexLinuxCuaContext";
-const MARKERS = [
-  "codexLinuxUnifiedCuaBuilder",
-  "codexLinuxUnifiedCuaRoot",
-  "codexLinuxUnifiedCuaThread",
-  "codexLinuxUnifiedCuaStartup",
-];
+const ROOT_PLACEHOLDER = "\u0000ROOT\u0000";
+// rspack chunk modules: `exports.modules={123(e,t,r){...},456(e){...}}`.
 const MODULE_HEADER = /(?:modules=\{|\},)\d+\([\w$]+(?:,[\w$]+){0,2}\)\{/g;
 
 function drift(description) {
   return new Error(`Linux unified Computer Use contract drift: ${description}`);
 }
 
-function unique(source, pattern, description) {
+function uniqueMatch(source, pattern, description) {
   const matches = [...source.matchAll(pattern)];
-  if (matches.length !== 1) throw drift(`${description} matched ${matches.length} times`);
+  if (matches.length !== 1) throw drift(description);
   return matches[0];
 }
 
-function enclosingFunction(source, index) {
-  let owner = null;
-  for (const match of source.matchAll(new RegExp(`(?:async )?function ${ID}\\([^)]*\\)\\{`, "gu"))) {
-    if (match.index > index) break;
-    const open = match.index + match[0].length - 1;
-    const close = findMatchingBrace(source, open);
-    if (close >= index) owner = { start: match.index, end: close + 1 };
-  }
-  return owner;
-}
-
-function callableScopes(source) {
-  const scopes = [];
-  const header = new RegExp(`(?:async )?function(?: ${ID})?\\([^)]*\\)\\{`, "gu");
-  for (const match of source.matchAll(header)) {
-    const open = match.index + match[0].length - 1;
-    const close = findMatchingBrace(source, open);
-    if (close < 0) throw drift("unterminated function owner");
-    scopes.push({ start: match.index, open, end: close + 1, header: match[0] });
-  }
-  return scopes;
-}
-
-function innermostScope(scopes, index) {
-  return scopes.filter(scope => scope.start < index && scope.end > index)
-    .sort((a, b) => b.start - a.start)[0] ?? null;
-}
-
-function braceScopes(source) {
-  const byEnd = new Map();
-  for (const match of source.matchAll(/\{/gu)) {
-    const end = findMatchingBrace(source, match.index);
-    if (end < 0) continue;
-    const existing = byEnd.get(end);
-    if (existing == null || match.index < existing.start) {
-      byEnd.set(end, { start: match.index, end: end + 1 });
+function countBindingUses(source, name) {
+  // Include bare references as well as calls so an added alias/export fails
+  // closed. Property accesses such as constants.Aa and private class members
+  // such as #Aa are different bindings.
+  // Current rspack modules also embed large serialized tables. Scan JavaScript
+  // tokens so identifier-shaped data in strings, comments, and regexes does
+  // not look like a consumer of a short minified binding.
+  let uses = 0;
+  let previousToken = null;
+  const templates = [];
+  function templateChunk(index) {
+    while (index < source.length) {
+      if (source[index] === "\\") { index += 2; continue; }
+      if (source[index] === "`") return { index: index + 1, substitution: false };
+      if (source[index] === "$" && source[index + 1] === "{")
+        return { index: index + 2, substitution: true };
+      index += 1;
     }
+    throw drift("unterminated template literal");
   }
-  return [...byEnd.values()];
-}
-
-function lexicalOwner(scopes, index) {
-  return innermostScope(scopes, index);
-}
-
-function accessibleBindingAt(source, callable, lexical, name, index) {
-  const escaped = escapeRegExp(name);
-  const containsUse = scope => scope == null || (scope.start < index && scope.end > index);
-  const candidates = [];
-  const add = (kind, declaration, scope) => {
-    if (containsUse(scope)) candidates.push({
-      key: `${kind}:${declaration}`,
-      scopeStart: scope?.start ?? -1,
-    });
-  };
-
-  for (const match of source.matchAll(new RegExp(`(?:async )?function ${escaped}\\(`, "gu"))) {
-    add("function", match.index, lexicalOwner(lexical, match.index));
-  }
-  for (const scope of callable) {
-    if (!containsUse(scope)) continue;
-    const parameters = scope.header.slice(scope.header.indexOf("(") + 1, scope.header.lastIndexOf(")"));
-    if (new RegExp(`(?:^|[,({])\\s*${escaped}\\s*(?=[,)=}]|=)`, "u").test(parameters) ||
-        new RegExp(`:\\s*${escaped}\\s*(?=[,}])`, "u").test(parameters)) {
-      add("parameter", scope.start, scope);
+  for (let index = 0; index < source.length;) {
+    const char = source[index];
+    if (/\s/u.test(char)) { index += 1; continue; }
+    if (char === "/" && source[index + 1] === "/") {
+      index = source.indexOf("\n", index + 2);
+      if (index < 0) break;
+      continue;
     }
-  }
-  for (const match of source.matchAll(/\b(?:let|const)\s+([^;]{1,2000});/gu)) {
-    if (match.index >= index || !containsUse(lexicalOwner(lexical, match.index))) continue;
-    const declaration = match[1];
-    if (new RegExp(`(?:^|,)\\s*${escaped}\\s*(?==|,|$)`, "u").test(declaration) ||
-        new RegExp(`:\\s*${escaped}\\s*(?=[,}])`, "u").test(declaration)) {
-      add("lexical", match.index, lexicalOwner(lexical, match.index));
+    if (char === "/" && source[index + 1] === "*") {
+      index = source.indexOf("*/", index + 2);
+      if (index < 0) break;
+      index += 2;
+      continue;
     }
-  }
-  for (const match of source.matchAll(/\bvar\s+([^;]{1,2000});/gu)) {
-    if (match.index >= index || !containsUse(innermostScope(callable, match.index))) continue;
-    const declaration = match[1];
-    if (new RegExp(`(?:^|,)\\s*${escaped}\\s*(?==|,|$)`, "u").test(declaration) ||
-        new RegExp(`:\\s*${escaped}\\s*(?=[,}])`, "u").test(declaration)) {
-      add("var", match.index, innermostScope(callable, match.index));
+    if (char === "`" || char === "}" && templates.length && templates.at(-1) === 0) {
+      if (char === "}") templates.pop();
+      const chunk = templateChunk(index + 1);
+      index = chunk.index;
+      if (chunk.substitution) { templates.push(0); previousToken = "{"; }
+      else previousToken = "literal";
+      continue;
     }
-  }
-  return candidates.sort((a, b) => b.scopeStart - a.scopeStart)[0] ?? null;
-}
-
-function requireAccessibleBindings(source, index, bindings, semanticUses = {}) {
-  const callable = callableScopes(source);
-  const lexical = braceScopes(source);
-  for (const [description, name] of Object.entries(bindings)) {
-    const binding = accessibleBindingAt(source, callable, lexical, name, index);
-    if (binding == null) {
-      throw drift(`${description} binding ${name} is not accessible from startup owner`);
-    }
-    if (semanticUses[description] != null) {
-      const semanticBinding = accessibleBindingAt(source, callable, lexical, name, semanticUses[description]);
-      if (semanticBinding == null || semanticBinding.key !== binding.key) {
-        throw drift(`${description} binding ${name} does not resolve to the semantic declaration`);
+    if (char === '"' || char === "'") {
+      const quote = char;
+      index += 1;
+      while (index < source.length) {
+        if (source[index] === "\\") index += 2;
+        else if (source[index++] === quote) break;
       }
+      previousToken = "literal";
+      continue;
     }
+    const regexPrefix = previousToken == null || /^(?:return|throw|case|delete|void|typeof|instanceof|in)$/u.test(previousToken) ||
+      /^[([{,:;=!?&|+*%^~<>-]$/u.test(previousToken);
+    if (char === "/" && regexPrefix) {
+      let inClass = false;
+      index += 1;
+      while (index < source.length) {
+        if (source[index] === "\\") index += 2;
+        else if (source[index] === "[") { inClass = true; index += 1; }
+        else if (source[index] === "]") { inClass = false; index += 1; }
+        else if (source[index] === "/" && !inClass) { index += 1; break; }
+        else index += 1;
+      }
+      while (/[a-z]/iu.test(source[index] ?? "")) index += 1;
+      previousToken = "literal";
+      continue;
+    }
+    if (/[A-Za-z_$]/u.test(char)) {
+      const start = index++;
+      while (/[\w$]/u.test(source[index] ?? "")) index += 1;
+      const token = source.slice(start, index);
+      let next = index;
+      while (/\s/u.test(source[next] ?? "")) next += 1;
+      // A colon after a conditional operand is not an object key. Ignore only
+      // an uncomputed key immediately following an object boundary.
+      const property = previousToken === "." || previousToken === "#" ||
+        source[next] === ":" && (previousToken === "{" || previousToken === ",");
+      if (token === name && !property) uses += 1;
+      previousToken = token;
+      continue;
+    }
+    if (templates.length && char === "{") templates[templates.length - 1] += 1;
+    if (templates.length && char === "}") templates[templates.length - 1] -= 1;
+    previousToken = char;
+    index += 1;
   }
+  if (templates.length) throw drift("unterminated template substitution");
+  return uses;
 }
 
-function startupPattern() {
-  return new RegExp(
-    `/\\*${MARKERS[3]}\\*/\\("linux"===(?<selection>${ID})\\.runtimePaths\\.platform&&\\k<selection>\\.computerUse&&\\(\\(\\)=>\\{` +
-    `let codexLinuxCuaPlugin=(?<lookup>${ID})\\(\\{marketplaceName:(?<marketplaceName>${ID}),` +
-    `marketplaces:(?<marketplaces>${ID}),pluginName:(?<pluginModule>${ID})\\.(?<pluginName>${ID})\\}\\);` +
-    `if\\(!codexLinuxCuaPlugin\\?\\.plugin\\.installed\\)throw Error\\(\\x60Linux Computer Use trusted plugin root is unavailable\\x60\\);` +
-    `\\k<selection>\\.${ROOT_KEY}=\\(0,(?<rootModule>${ID})\\.(?<rootHelper>${ID})\\)\\(\\{` +
-    `codexHome:(?<codexHome>${ID}),localVersion:codexLinuxCuaPlugin\\.plugin\\.localVersion,` +
-    `marketplaceName:codexLinuxCuaPlugin\\.marketplace\\.name,pluginName:codexLinuxCuaPlugin\\.plugin\\.name\\}\\)` +
-    `\\}\\)\\(\\),(?<thread>${ID})\\(\\{appServerConnection:${ID},appVersion:${ID},selection:\\k<selection>,` +
-    `hostServicesPipePath:null,includePrivateProcessEnv:!1\\}\\)\\)`, "gu");
+function requireUsages(source, name, expected) {
+  if (countBindingUses(source, name) !== expected) throw drift(`unexpected ${name} consumers`);
 }
 
-function validateStartupContract(source) {
-  const startup = unique(source, startupPattern(), "startup verified-root publication");
-  const semanticLookup = unique(source, new RegExp(
-    `let (?<plugin>${ID})=${escapeRegExp(startup.groups.lookup)}\\(\\{` +
-    `marketplaceName:(?<argument>${ID})\\.marketplaceName,marketplaces:\\k<argument>\\.marketplaces,` +
-    `pluginName:${ID}\\.${ID}\\}\\);if\\(!\\k<plugin>\\?\\.plugin\\.installed\\)return!1;`, "gu"),
-  "semantic plugin lookup");
-  requireAccessibleBindings(source, startup.index, {
-    selection: startup.groups.selection,
-    "plugin lookup": startup.groups.lookup,
-    "plugin constants": startup.groups.pluginModule,
-    "plugin root helper": startup.groups.rootModule,
-    "codex home": startup.groups.codexHome,
-    "marketplace name": startup.groups.marketplaceName,
-    marketplaces: startup.groups.marketplaces,
-  }, { "plugin lookup": semanticLookup.index });
-}
-
+// Minified names are module scoped. Restrict every relationship check to the
+// rspack module that owns the selector; plain fixtures are one module.
 function moduleBounds(source, index) {
-  let start = 0, end = source.length;
+  let start = 0;
+  let end = source.length;
   for (const header of source.matchAll(MODULE_HEADER)) {
-    if (header.index < index) start = header.index;
-    else { end = header.index; break; }
+    if (header.index < index) {
+      start = header.index;
+    } else {
+      end = header.index;
+      break;
+    }
   }
   return { start, end };
 }
 
-function selectorPattern() {
-  return /(?<native>[\w$]+)=(?<ready>[\w$]+)&&(?<features>[\w$]+)\.computerUse&&(?<legacy>[\w$]+)\.enabled&&\("win32"===(?<runtime>[\w$]+)\.platform\|\|"darwin"===\k<runtime>\.platform&&null!=\k<legacy>\.paths\.serviceAppPath\)(?<linux>\|\|\k<ready>&&"linux"===\k<runtime>\.platform&&\k<features>\.computerUse&&\k<legacy>\.enabled)?,(?<mode>[\w$]+)=(?<modeLinux>"linux"===\k<runtime>\.platform\?\k<native>:)?(?<modeValue>\k<features>\.computerUse&&\(!\k<features>\.browserUseTinysky\|\|"darwin"!==\k<runtime>\.platform\|\|\k<legacy>\.enabled\))(?=,)/gu;
+function rootGuard(name) {
+  return `if(typeof ${name}!==\`string\`||${name}.length===0)throw Error(\`Linux Computer Use trusted plugin root is unavailable\`);`;
 }
 
-function guard(root) {
-  return `if(typeof ${root}!==\`string\`||${root}.length===0)throw Error(\`Linux Computer Use trusted plugin root is unavailable\`);`;
+// Chunk files are CommonJS modules, so injected code uses Node's require
+// instead of a module-local rspack path alias.
+function pluginFile(root, file) {
+  return `require("node:path").join(${root},"scripts","${file}")`;
 }
 
-function pluginFile(root, name) {
-  return `require("node:path").join(${root},"scripts","${name}")`;
+function bannerExpression(root) {
+  return `'await import("@oai/cua/tinyskyAlt");await(await import('+JSON.stringify(${pluginFile(root, "native-client.mjs")})+")).installLinuxComputerUse(cua);"`;
 }
 
-function banner(root) {
-  return `'await import("@oai/cua/tinyskyAlt");await(await import('+JSON.stringify(${pluginFile(root, "native-client.mjs")})+')).installLinuxComputerUse(cua);'`;
+function rootPattern(source) {
+  return escapeRegExp(source).replace(escapeRegExp(ROOT_PLACEHOLDER), `(?<pluginRoot>${ID})`);
+}
+
+function lifecycleContract(source, builder, callOwner) {
+  // The signed package keeps the Computer Use configuration builder in the
+  // app-server host helper. The plugin synchronization owner derives the
+  // verified plugin root and hands it to that helper; the cached selection
+  // keeps the published root for the per-thread configuration.
+  const callOwnerSource = source.slice(callOwner.start, callOwner.end);
+  const ownerHeader = callOwnerSource.match(/^(?:async )?function (?<name>[A-Za-z_$][\w$]*)\((?<params>[^)]*)\)\{/);
+  if (ownerHeader == null) throw drift("expected one app-server host owner");
+  const ownerName = ownerHeader.groups.name;
+  const ownerParams = ownerHeader.groups.params.split(",").map((value) => value.trim()).filter(Boolean);
+  if (ownerParams.length !== 2) throw drift("expected one app-server host owner");
+  // The verified plugin root is derived from the installed plugin metadata.
+  const derivations = [...source.matchAll(new RegExp(
+    `(?<rootVar>${ID})=\\(0,${ID}\\.${ID}\\)\\(\\{codexHome:(?<codexHome>${ID})\\.codexHome,` +
+    `localVersion:(?<plugin>${ID})\\.plugin\\.localVersion,marketplaceName:\\k<plugin>\\.marketplace\\.name,` +
+    `pluginName:\\k<plugin>\\.plugin\\.name\\}\\)`, "g"))];
+  if (derivations.length !== 1) {
+    throw drift("expected plugin root derived from verified installed plugin metadata");
+  }
+  const derivation = derivations[0];
+  const syncOwner = enclosingFunction(source, derivation.index);
+  if (syncOwner == null) throw drift("expected one plugin synchronization owner");
+  const syncOwnerSource = source.slice(syncOwner.start, syncOwner.end);
+  const syncHeader = syncOwnerSource.match(/^(?:async )?function(?: (?<name>[A-Za-z_$][\w$]*))?\((?<params>[^)]*)\)\{/);
+  if (syncHeader == null) throw drift("expected one plugin synchronization owner");
+  // The signed package invokes the synchronization owner with the selection
+  // metadata. A detached owner must fail closed.
+  if (syncHeader.groups.name == null) {
+    const ownerPrefix = source.slice(Math.max(0, syncOwner.start - 128), syncOwner.start);
+    const ownerInvocation = source.slice(syncOwner.end).match(/^\(\{(?:[^{}]|\{[^{}]*\})*\}/);
+    if (!/=await\s*$/.test(ownerPrefix) || ownerInvocation == null ||
+        !/codexHome:/.test(ownerInvocation[0])) {
+      throw drift("expected one plugin synchronization call");
+    }
+  } else {
+    const ownerCalls = [...source.matchAll(new RegExp(
+      `=\\s*await\\s+${escapeRegExp(syncHeader.groups.name)}\\(`, "g"))];
+    if (ownerCalls.length !== 1) throw drift("expected one plugin synchronization call");
+  }
+  const syncArgument = syncHeader.groups.params.split(",").map((value) => value.trim()).filter(Boolean)[0];
+  if (syncArgument == null || syncArgument !== derivation.groups.codexHome) {
+    throw drift("changed plugin cache relationship");
+  }
+  // The host helper receives that verified root as its first argument.
+  const syncCalls = [...source.matchAll(new RegExp(
+    `(?<![\\w$.#])(?<!function )${escapeRegExp(ownerName)}\\((?<root>${ID}),(?<config>${ID})\\)`, "g"))]
+    .filter((found) => found.groups.root === derivation.groups.rootVar);
+  if (syncCalls.length !== 1) throw drift("expected one plugin synchronization call");
+  const syncCall = syncCalls[0];
+  const syncCallOwner = enclosingFunction(source, syncCall.index);
+  if (syncCallOwner == null || syncCallOwner.start !== syncOwner.start) {
+    throw drift("expected one plugin synchronization call");
+  }
+  if (syncCall.groups.config !== syncArgument) throw drift("changed plugin cache relationship");
+  // The cached selection keeps the published root for the per-thread call.
+  const selections = [...source.matchAll(new RegExp(
+    `\\{selection:(?<selection>${ID}),cuaReplEnabled:${ID},`, "g"))];
+  if (selections.length !== 1) throw drift("expected one cached selection");
+  const selection = selections[0].groups.selection;
+  const scope = enclosingFunction(source, selections[0].index);
+  if (scope == null || syncOwner.start < scope.start || syncOwner.end > scope.end) {
+    throw drift("expected one cached selection owner");
+  }
+  const scopeSource = source.slice(scope.start, scope.end);
+  if (!new RegExp(`(?:let|var)\\s[^;]*\\b${escapeRegExp(selection)}=`).test(scopeSource)) {
+    throw drift("changed plugin cache relationship");
+  }
+  requireUsages(source, builder, 3); // declaration, plugin synchronization, thread configuration
+  const resume = uniqueMatch(source, new RegExp(
+    `(?<![\\w$.#])${escapeRegExp(builder)}\\(\\{browserBackends:(?<resumeSelection>${ID})\\.browserBackends,` +
+    `deferTools:\\k<resumeSelection>\\.desktopFeatureAvailability\\.deferCuaTools,` +
+    `(?:confirmationPolicyConfig:${ID}\\.confirmationPolicyConfig,)?` +
+    `(?:omitCuaConfirmationPolicyBySku:\\k<resumeSelection>\\.desktopFeatureAvailability\\.omitCuaConfirmationPolicyBySku,)?` +
+    `surfaces:\\k<resumeSelection>\\.cuaReplSurfaces,nodeRepl:${ID}\\}(?<root>,\\k<resumeSelection>\\.${ROOT_KEY})?\\)`, "g"),
+    "expected one thread configuration builder call");
+  const resumeOwner = enclosingFunction(source, resume.index);
+  if (resumeOwner == null) throw drift("expected a thread configuration owner");
+  const resumeSource = source.slice(resumeOwner.start, resumeOwner.end);
+  uniqueMatch(resumeSource, new RegExp(
+    `(?<cached>${ID})=${ID}\\.browserUseTinysky\\?${ID}:null,` +
+    `${ID}=${ID}\\?await ${ID}\\.getAuthenticatedPrincipal\\(\\)\\.catch\\(\\(\\)=>null\\):null,` +
+    `${escapeRegExp(resume.groups.resumeSelection)}=\\k<cached>\\?\\.selection\\?\\?await ${ID}\\(`, "g"),
+    "expected thread configuration to reuse the cached selection");
+  const reassignments = [...resumeSource.matchAll(new RegExp(
+    `(?<![\\w$.#])${escapeRegExp(resume.groups.resumeSelection)}=(?!=)`, "g"))];
+  const copies = [...resumeSource.matchAll(new RegExp(
+    `(?<![\\w$.#])${escapeRegExp(resume.groups.resumeSelection)}=\\{\\.\\.\\.${escapeRegExp(resume.groups.resumeSelection)},`, "g"))];
+  if (reassignments.length !== 1 + copies.length) {
+    throw drift("thread configuration replaces the cached selection");
+  }
+  return {
+    version: 2,
+    argument: syncArgument,
+    selection,
+    ownerParams,
+    syncOwner: { start: syncOwner.start, end: syncOwner.end },
+    derivation: {
+      offset: derivation.index - syncOwner.start,
+      length: derivation[0].length,
+      root: derivation.groups.rootVar,
+    },
+    sync: { index: syncCall.index, groups: { context: null, root: derivation.groups.rootVar } },
+    resume,
+  };
+}
+
+function enclosingFunction(source, targetIndex) {
+  const functions = /(?:async )?function(?: [A-Za-z_$][\w$]*)?\([^)]*\)\{/gu;
+  let owner = null;
+  for (const candidate of source.matchAll(functions)) {
+    if (candidate.index > targetIndex) break;
+    const open = candidate.index + candidate[0].length - 1;
+    const close = findMatchingBrace(source, open);
+    if (close >= targetIndex) owner = { start: candidate.index, end: close + 1 };
+  }
+  return owner;
+}
+
+function freshBuilderRoot(source) {
+  const identifiers = new Set(source.match(/[A-Za-z_$][\w$]*/g));
+  const base = ROOT_KEY;
+  let name = base;
+  for (let suffix = 1; identifiers.has(name); suffix += 1) name = `${base}${suffix}`;
+  return name;
 }
 
 function applyUnifiedComputerUsePatch(chunk) {
+  try {
+    return applyUnifiedComputerUsePatchSource(chunk);
+  } catch (error) {
+    // Every drift path in this patch aborts loudly; report it as drift so the
+    // report distinguishes a broken contract from a proven no-op.
+    recordStrategy("unified-runtime", "none");
+    throw error;
+  }
+}
+
+function selectorPattern() {
+  return /(?<native>[\w$]+)=(?<ready>[\w$]+)&&(?<features>[\w$]+)\.computerUse&&(?<legacy>[\w$]+)\.enabled&&\("win32"===(?<runtime>[\w$]+)\.platform\|\|"darwin"===\k<runtime>\.platform&&null!=\k<legacy>\.paths\.serviceAppPath\)(?<linux>\|\|\k<ready>&&"linux"===\k<runtime>\.platform&&\k<features>\.computerUse&&\k<legacy>\.enabled)?,(?<mode>[\w$]+)=(?<modeLinux>"linux"===\k<runtime>\.platform\?\k<native>:)?(?<modeValue>\k<features>\.computerUse&&\(!\k<features>\.browserUseTinysky\|\|"darwin"!==\k<runtime>\.platform\|\|\k<legacy>\.enabled\))(?=,)/g;
+}
+
+function applyUnifiedComputerUsePatchSource(chunk) {
   if (!chunk.includes("cuaReplSurfaces")) {
+    // The rspack main process spans several chunks; only one owns CUA setup.
     console.warn("WARN: Could not find the unified Computer Use surface selector - skipping Linux unified Computer Use patch");
     return chunk;
   }
-  const selectors = [...chunk.matchAll(selectorPattern())];
-  if (selectors.length !== 1) throw drift(`native surface selector matched ${selectors.length} times`);
-  const bounds = moduleBounds(chunk, selectors[0].index);
+  // Match the current selector, including variable relationships. Both pristine
+  // and patched forms must have exactly one owner; drift must abort the build.
+  const ownersPattern = /[\w$]+=[\w$]+&&[\w$]+\.computerUse&&[\w$]+\.enabled&&\("win32"===[\w$]+\.platform\|\|"darwin"===[\w$]+\.platform&&null!=[\w$]+\.paths\.serviceAppPath/g;
+  const chunkSelectors = [...chunk.matchAll(selectorPattern())];
+  if (chunkSelectors.length !== 1 || [...chunk.matchAll(ownersPattern)].length !== 1 || !chunk.includes("cuaReplSurfaces:")) {
+    throw drift("expected one native surface selector");
+  }
+  const bounds = moduleBounds(chunk, chunkSelectors[0].index);
   const source = chunk.slice(bounds.start, bounds.end);
-  const patched = applyModule(source);
-  return patched === source ? chunk : chunk.slice(0, bounds.start) + patched + chunk.slice(bounds.end);
+  const patchedModule = applyUnifiedComputerUseModulePatch(source);
+  return patchedModule === source ? chunk : chunk.slice(0, bounds.start) + patchedModule + chunk.slice(bounds.end);
 }
 
-function applyModule(source) {
-  const selector = unique(source, selectorPattern(), "native surface selector");
-  const markerCounts = MARKERS.map(marker => source.split(marker).length - 1);
-  const g = selector.groups;
-  if (Boolean(g.linux) !== Boolean(g.modeLinux)) throw drift("partial native selector patch");
-  if (markerCounts.every(count => count === 1)) {
-    if (!g.linux) throw drift("markers exist without Linux selector");
-    validateStartupContract(source);
+function applyUnifiedComputerUseModulePatch(source) {
+  const match = uniqueMatch(source, selectorPattern(), "expected one native surface selector");
+  const { native, ready, runtime, features, legacy, mode, modeValue, linux, modeLinux } = match.groups;
+  if (Boolean(linux) !== Boolean(modeLinux)) throw drift("partial native selector patch");
+  // The signed package shares a config builder between the app-server host
+  // helper and the per-thread configuration. Publish synchronization's
+  // verified root in its cached selection, then pass that context through both
+  // builder calls.
+  const builder = uniqueMatch(source, new RegExp(
+    `function (?<builder>[\\w$]+)\\(\\{browserBackends:(?<backends>[\\w$]+),deferTools:(?<defer>[\\w$]+),` +
+      `(?:confirmationPolicyConfig:(?<confirmationPolicyConfig>${ID})=${DEFAULT_VALUE},)?` +
+      `(?:omitCuaConfirmationPolicyBySku:(?<confirmationPolicy>${ID}),)?` +
+      `surfaces:(?<surfaces>[\\w$]+),nodeRepl:(?<nodeRepl>[\\w$]+)` +
+      `(?:,sharedPlugin:(?<sharedPlugin>${ID})=${DEFAULT_VALUE})?` +
+      `\\}(?<rootParam>,(?<pluginRoot>[\\w$]+))?\\)\\{`,
+    "g",
+  ), "expected one native config builder");
+  if (builder.groups.sharedPlugin == null) throw drift("expected one native shared plugin builder");
+  const builderOwner = enclosingFunction(source, builder.index);
+  if (builderOwner == null || builderOwner.start !== builder.index) throw drift("expected one native config builder");
+  const builderSource = source.slice(builderOwner.start, builderOwner.end);
+  const { surfaces, nodeRepl } = builder.groups;
+  const currentServices = [...builderSource.matchAll(new RegExp(
+    `${surfaces}\\.includes\\("computer"\\)&&\\((?<services>[\\w$]+)\\.sky="@oai/sky/service"\\)`, "g"))];
+  const patchedServices = [...builderSource.matchAll(new RegExp(
+    `${surfaces}\\.includes\\("computer"\\)&&\\((?<services>[\\w$]+)\\.sky=` +
+      `${rootPattern(pluginFile(ROOT_PLACEHOLDER, "native-service.mjs"))}\\)`, "g"))];
+  // Optional audio environment block; carried through unchanged.
+  const audioEnvironmentPattern =
+    `(?<audio>\\.\\.\\.${nodeRepl}\\?\\.env\\.SKY_[A-Z_]+==="1"\\?\\{` +
+    `SKY_ENABLE_AUDIO:${surfaces}\\.includes\\("computer"\\)\\?"1":"0",` +
+    `[^{}]*\\}:\\{\\},)`;
+  const confirmationPolicy = builder.groups.confirmationPolicy;
+  const confirmationPolicyConfig = builder.groups.confirmationPolicyConfig;
+  // Keep the newer upstream confirmation settings in their original order.
+  const policyEnvironment = confirmationPolicy == null ? "" :
+    (confirmationPolicyConfig == null ? "" :
+      `CUA_REPL_CONFIRMATION_POLICY_CONFIG:${confirmationPolicyConfig},`) +
+    `\\[(?<policyKey>${ID})\\]:JSON\\.stringify\\(${confirmationPolicy}\\),` +
+    `\\[(?<allowlistKey>${ID})\\]:\\[${nodeRepl}\\?\\.env\\[\\k<allowlistKey>\\],\\k<policyKey>` +
+    (confirmationPolicyConfig == null ? "" : `,"CUA_REPL_CONFIRMATION_POLICY_CONFIG"`) +
+    `\\]\\.filter\\(Boolean\\)\\.join\\(","\\),`;
+  const environmentPrefix = `(?<environmentPrefix>\\{\\.\\.\\.${nodeRepl}\\?\\.env,${policyEnvironment}CUA_REPL_ENABLED_SURFACES:${surfaces}\\.join\\(","\\),)`;
+  const servicesEnvironment = `\\[(?<constants>[\\w$]+)\\.(?<constant>[\\w$]+)\\]:JSON\\.stringify\\((?<services>[\\w$]+)\\)`;
+  const currentBanners = [...builderSource.matchAll(new RegExp(
+    environmentPrefix + audioEnvironmentPattern + servicesEnvironment, "g"))];
+  const patchedBanners = [...builderSource.matchAll(new RegExp(
+    environmentPrefix + "CODEX_LINUX_CUA_HOST_SOCKET:process\\.env\\.CODEX_LINUX_CUA_HOST_SOCKET," +
+      `NODE_REPL_JS_BANNER:${rootPattern(bannerExpression(ROOT_PLACEHOLDER))},` +
+      audioEnvironmentPattern + servicesEnvironment, "g"))];
+  // The packaged cua-repl instructions path rebuilds the environment but keeps
+  // caller-provided trusted services and banner; anything else drops the bridge.
+  const bannerKeys = builderSource.split("NODE_REPL_JS_BANNER:").length - 1;
+  const serviceKeys = builderSource.split("NODE_REPL_TRUSTED_SERVICES:").length - 1;
+  const bannerFallback = [...builderSource.matchAll(new RegExp(
+    `NODE_REPL_JS_BANNER:(${ID})\\.NODE_REPL_JS_BANNER\\?\\?`, "g"))];
+  const serviceFallback = [...builderSource.matchAll(new RegExp(
+    `NODE_REPL_TRUSTED_SERVICES:(${ID})\\.NODE_REPL_TRUSTED_SERVICES\\?\\?`, "g"))];
+  if (bannerFallback.length !== 1 || serviceFallback.length !== 1 || serviceKeys !== 1 ||
+      bannerKeys !== 1 + patchedBanners.length) {
+    throw drift("packaged cua-repl environment no longer preserves the native bridge");
+  }
+  // The patch injects its own `require("node:path")` call into the builder, so
+  // only that call is allowed; every other use of `require` means the builder
+  // shadows it and the injected call would not reach Node's module loader.
+  const injectedRequireCalls = builderSource.split('require("node:path")').length - 1;
+  if (countBindingUses(builderSource, "require") !== injectedRequireCalls) {
+    throw drift("native config builder shadows require");
+  }
+  const callPattern = new RegExp(
+    `Object\\.assign\\([\\w$]+(?:\\.[\\w$]+)*,${escapeRegExp(builder.groups.builder)}\\(\\{\\.\\.\\.(?<argument>[\\w$]+),` +
+      `sharedPlugin:(?<sharedPluginValue>[^,{}]+)\\}` +
+      `(?<rootArg>,(?<pluginRoot>[\\w$]+))?\\)\\)`,
+    "g",
+  );
+  const calls = [...source.matchAll(callPattern)];
+  const callOwner = calls.length === 1 ? enclosingFunction(source, calls[0].index) : null;
+  if (callOwner == null) throw drift("expected one app-server host owner");
+  const callOwnerSource = callOwner == null ? "" : source.slice(callOwner.start, callOwner.end);
+  const pluginRoots = [...callOwnerSource.matchAll(new RegExp(
+    `${ID}=${ID}\\(\\)\\.join\\((?<pluginRoot>${ID}),"\\.mcp\\.json"\\)`, "g"))];
+  const lifecycle = lifecycleContract(source, builder.groups.builder, callOwner);
+  if (calls[0].groups.sharedPluginValue !== "!0" && calls[0].groups.sharedPluginValue !== "true") {
+    throw drift("changed native shared plugin relationship");
+  }
+  if (calls[0].groups.argument !== lifecycle.ownerParams[1]) {
+    throw drift("changed plugin cache relationship");
+  }
+  const serviceCurrent = currentServices.length === 1 && patchedServices.length === 0;
+  const servicePatched = currentServices.length === 0 && patchedServices.length === 1;
+  const bannerCurrent = currentBanners.length === 1 && patchedBanners.length === 0;
+  const bannerPatched = currentBanners.length === 0 && patchedBanners.length === 1;
+  // The signed package already selects the Linux native surface; the patch
+  // only adds the trusted native runtime root to the shared configuration.
+  const current = builder.groups.rootParam == null && calls.length === 1 &&
+    calls[0].groups.rootArg == null && serviceCurrent && bannerCurrent &&
+    (lifecycle.version === 2 || lifecycle.sync.groups.context == null) && lifecycle.resume.groups.root == null;
+  const patched = builder.groups.rootParam != null && calls.length === 1 &&
+    calls[0].groups.rootArg != null && servicePatched && bannerPatched &&
+    (lifecycle.version === 2 || lifecycle.sync.groups.context != null) && lifecycle.resume.groups.root != null;
+  if (!current && !patched) throw drift("expected one native trusted service selector");
+  const service = current ? currentServices[0] : patchedServices[0];
+  if (pluginRoots.length !== 1) throw drift("changed plugin cache relationship");
+  const root = pluginRoots[0];
+  const argument = lifecycle.argument;
+  const syncOwnerSource = source.slice(lifecycle.syncOwner.start, lifecycle.syncOwner.end);
+  // The host helper pins the verified plugin root it receives. The
+  // synchronization owner pins the same root and publishes it on the cached
+  // selection that the per-thread configuration reads.
+  const pin = `codexLinuxNativeRuntimeRoot=codexLinuxPinNativeRuntime(${root.groups.pluginRoot}),`;
+  const syncPin = `,codexLinuxNativeRuntimeRoot=codexLinuxPinNativeRuntime(${lifecycle.derivation.root})`;
+  const declarationEnd = lifecycle.derivation.offset + lifecycle.derivation.length;
+  const statementEnd = syncOwnerSource.indexOf(";", declarationEnd);
+  if (statementEnd < 0) throw drift("changed plugin cache relationship");
+  if (!/(?:let|var)\s+$|,$/.test(syncOwnerSource.slice(0, lifecycle.derivation.offset))) {
+    throw drift("changed plugin cache relationship");
+  }
+  const publishRoot = lifecycle.version === 2
+    ? `${lifecycle.selection}.${ROOT_KEY}=codexLinuxNativeRuntimeRoot;`
+    : `${argument}.${CONTEXT_KEY}.${ROOT_KEY}=codexLinuxNativeRuntimeRoot;`;
+  const banner = current ? currentBanners[0] : patchedBanners[0];
+  if (banner.groups.services !== service.groups.services) {
+    throw drift("changed native banner relationship");
+  }
+  if (patched && (service.groups.pluginRoot !== builder.groups.pluginRoot ||
+      banner.groups.pluginRoot !== builder.groups.pluginRoot ||
+      calls[0].groups.pluginRoot !== "codexLinuxNativeRuntimeRoot")) {
+    throw drift("changed native service path relationship");
+  }
+  const completePropagation = syncOwnerSource.split(publishRoot).length === 2 &&
+    syncOwnerSource.includes(syncPin) &&
+    builderSource.startsWith(builder[0] + rootGuard(builder.groups.pluginRoot)) &&
+    callOwnerSource.startsWith(pin, root.index - pin.length) &&
+    lifecycle.resume.groups.root != null;
+  if ((current && source.includes(publishRoot)) || (patched && !completePropagation)) {
+    throw drift("incomplete trusted root propagation");
+  }
+  const helperSource = pinNativeRuntimeGeneration.toString().replace("pinNativeRuntimeGeneration", "codexLinuxPinNativeRuntime");
+  if (patched) {
+    if (!source.includes("\n;" + helperSource + "\n") ||
+        source.split("function codexLinuxPinNativeRuntime(").length !== 2)
+      throw new Error("Linux unified Computer Use contract drift: runtime pin helper mismatch");
+    // The patched form is re-derived from the live source, so the runtime pin
+    // helper and every anchored relationship are verified present.
+    recordStrategy("unified-runtime", "already-applied");
     return source;
   }
-  if (g.linux || markerCounts.some(count => count !== 0)) throw drift("partial unified Computer Use patch");
-
-  const builder = unique(source, new RegExp(
-    `function (?<builder>${ID})\\(\\{browserBackends:(?<backends>${ID}),deferTools:(?<defer>${ID}),` +
-    `confirmationPolicyConfig:(?<confirmation>${ID})="\\{\\}",omitCuaConfirmationPolicyBySku:(?<omit>${ID}),` +
-    `surfaces:(?<surfaces>${ID}),nodeRepl:(?<nodeRepl>${ID}),sharedPlugin:(?<shared>${ID})=!1\\}\\)\\{`, "gu"),
-  "native config builder");
-  const builderOwner = enclosingFunction(source, builder.index);
-  if (builderOwner == null || builderOwner.start !== builder.index) throw drift("native config builder owner");
-  const builderSource = source.slice(builderOwner.start, builderOwner.end);
-  const surfaces = builder.groups.surfaces;
-  const service = unique(builderSource, new RegExp(
-    `${escapeRegExp(surfaces)}\\.includes\\("computer"\\)&&\\((?<services>${ID})\\.sky="@oai/sky/service"\\)`, "gu"),
-  "native service selector");
-  const environment = unique(builderSource, new RegExp(
-    `CUA_REPL_ENABLED_SURFACES:${escapeRegExp(surfaces)}\\.join\\(","\\),`, "gu"),
-  "builder environment");
-  if (builderSource.split("NODE_REPL_TRUSTED_SERVICES:").length - 1 !== 1 ||
-      builderSource.split("NODE_REPL_JS_BANNER:").length - 1 !== 1) {
-    throw drift("packaged environment fallback changed");
-  }
-
-  const cache = unique(source, new RegExp(
-    `return await (?<connection>${ID})\\.sendAppServerRequest\\("config/batchWrite",[\\s\\S]{0,500}?` +
-    `\\{selection:(?<selection>${ID}),cuaReplEnabled:${ID},executorLaunch:${ID},confirmationPolicyConfig:${ID}\\}`, "gu"),
-  "synchronized selection cache");
-  const selection = cache.groups.selection;
-  const root = unique(source, new RegExp(
-    `let (?<plugin>${ID})=(?<lookup>${ID})\\(\\{marketplaceName:(?<argument>${ID})\\.marketplaceName,` +
-    `marketplaces:\\k<argument>\\.marketplaces,pluginName:(?<pluginModule>${ID})\\.(?<pluginName>${ID})\\}\\);` +
-    `if\\(!\\k<plugin>\\?\\.plugin\\.installed\\)return!1;` +
-    `let (?<root>${ID})=\\(0,(?<rootModule>${ID})\\.(?<rootHelper>${ID})\\)\\(\\{codexHome:\\k<argument>\\.codexHome,` +
-    `localVersion:\\k<plugin>\\.plugin\\.localVersion,marketplaceName:\\k<plugin>\\.marketplace\\.name,` +
-    `pluginName:\\k<plugin>\\.plugin\\.name\\}\\);return await (?<sync>${ID})\\(\\k<root>,\\k<argument>\\)`, "gu"),
-  "verified plugin root");
-  const invocation = unique(source, new RegExp(
-    `\\}\\(\\{\\.\\.\\.(?<config>${ID}),codexHome:(?<codexHome>${ID}),marketplaceName:(?<marketplaceName>${ID}),` +
-    `marketplaces:(?<marketplaces>${ID})\\}\\)`, "gu"),
-  "plugin synchronization invocation");
-  const daemon = unique(source, new RegExp(
-    `${escapeRegExp(builder.groups.builder)}\\(\\{browserBackends:(?<daemonSelection>${ID})\\.browserBackends,` +
-    `deferTools:\\k<daemonSelection>\\.desktopFeatureAvailability\\.deferCuaTools,confirmationPolicyConfig:${ID}\\.confirmationPolicyConfig,` +
-    `omitCuaConfirmationPolicyBySku:\\k<daemonSelection>\\.desktopFeatureAvailability\\.omitCuaConfirmationPolicyBySku,` +
-    `surfaces:\\k<daemonSelection>\\.cuaReplSurfaces,nodeRepl:${ID}\\}\\)`, "gu"),
-  "thread daemon config");
-  const aqHeader = unique(source, new RegExp(
-    `function (?<aq>${ID})\\(\\{appServerConnection:${ID},appVersion:${ID},selection:(?<selection>${ID}),[\\s\\S]{0,220}?\\}\\)\\{`, "gu"),
-  "thread config owner");
-  const aqClose = findMatchingBrace(source, aqHeader.index + aqHeader[0].length - 1);
-  const aqOwner = aqClose < 0 ? null : { start: aqHeader.index, end: aqClose + 1 };
-  if (aqOwner == null) throw drift("thread config function owner");
-  const aqSource = source.slice(aqOwner.start, aqOwner.end);
-  const aqBindings = unique(aqSource, new RegExp(
-    `let\\{codexHome:${ID},marketplaceName:${ID},browserServicePluginVersion:${ID},desktopFeatureAvailability:${ID},` +
-    `runtimePaths:(?<runtime>${ID}),shouldUseWslPaths:${ID},browserBackends:${ID},computerUse:(?<computer>${ID}),` +
-    `computerUsePaths:${ID}\\}=${escapeRegExp(aqHeader.groups.selection)};`, "gu"),
-  "thread selection bindings");
-  const configReady = unique(aqSource, new RegExp(`if\\(null==(?<config>${ID})\\)return null;`, "gu"),
-    "thread node-repl config");
-  const trustedKey = unique(aqSource, new RegExp(
-    `\\[(?<constants>${ID})\\.(?<constant>${ID})\\]:null!=${ID}\\|\\|${ID}\\?JSON\\.stringify\\(` +
-    `\\{[\\s\\S]{0,500}?sky:"@oai/sky/service"`, "gu"), "thread trusted-services key");
-  const initialThread = unique(source, new RegExp(
-    `${escapeRegExp(aqHeader.groups.aq)}\\(\\{appServerConnection:${ID},appVersion:${ID},` +
-    `selection:${escapeRegExp(selection)},hostServicesPipePath:null,includePrivateProcessEnv:!1\\}\\)`, "gu"),
-  "initial thread config");
-  requireAccessibleBindings(source, initialThread.index, {
-    selection,
-    "plugin lookup": root.groups.lookup,
-    "plugin constants": root.groups.pluginModule,
-    "plugin root helper": root.groups.rootModule,
-    "codex home": invocation.groups.codexHome,
-    "marketplace name": invocation.groups.marketplaceName,
-    marketplaces: invocation.groups.marketplaces,
-  }, { "plugin lookup": root.index });
-
-  const builderHeader = builder[0].slice(0, -3) + `,${ROOT_KEY}}){/*${MARKERS[0]}*/` +
-    `if("linux"===process.platform&&${surfaces}.includes("computer")){${guard(ROOT_KEY)}}`;
-  const builderService = `${surfaces}.includes("computer")&&(${service.groups.services}.sky=` +
-    `"linux"===process.platform?${pluginFile(ROOT_KEY, "native-service.mjs")}:"@oai/sky/service")`;
-  const builderEnvironment = `CUA_REPL_ENABLED_SURFACES:${surfaces}.join(","),` +
-    `...("linux"===process.platform&&${surfaces}.includes("computer")?{` +
-    `CODEX_LINUX_CUA_HOST_SOCKET:process.env.CODEX_LINUX_CUA_HOST_SOCKET,NODE_REPL_JS_BANNER:${banner(ROOT_KEY)}}:{}),`;
-  const rootPublish = root[0].replace(
-    `;return await ${root.groups.sync}(${root.groups.root},${root.groups.argument})`,
-    `;/*${MARKERS[1]}*/${root.groups.argument}.${ROOT_KEY}=${root.groups.root};` +
-      `${root.groups.argument}.${CONTEXT_KEY}.${ROOT_KEY}=${root.groups.root};` +
-      `return await ${root.groups.sync}(${root.groups.root},${root.groups.argument})`,
-  );
-  const invocationWithContext = invocation[0].slice(0, -2) + `,${CONTEXT_KEY}:${selection}})`;
-  const initialRoot = `/*${MARKERS[3]}*/("linux"===${selection}.runtimePaths.platform&&${selection}.computerUse&&(()=>{` +
-    `let codexLinuxCuaPlugin=${root.groups.lookup}({marketplaceName:${invocation.groups.marketplaceName},` +
-    `marketplaces:${invocation.groups.marketplaces},pluginName:${root.groups.pluginModule}.${root.groups.pluginName}});` +
-    `if(!codexLinuxCuaPlugin?.plugin.installed)throw Error(\`Linux Computer Use trusted plugin root is unavailable\`);` +
-    `${selection}.${ROOT_KEY}=(0,${root.groups.rootModule}.${root.groups.rootHelper})({` +
-    `codexHome:${invocation.groups.codexHome},localVersion:codexLinuxCuaPlugin.plugin.localVersion,` +
-    `marketplaceName:codexLinuxCuaPlugin.marketplace.name,pluginName:codexLinuxCuaPlugin.plugin.name})})(),` +
-    `${initialThread[0]})`;
-  const daemonWithRoot = daemon[0].slice(0, -2) +
-    `,${ROOT_KEY}:${daemon.groups.daemonSelection}.${ROOT_KEY}})`;
-  const aqRoot = `${aqHeader.groups.selection}.${ROOT_KEY}`;
-  const aqInjection = `/*${MARKERS[2]}*/if("linux"===${aqBindings.groups.runtime}.platform&&${aqBindings.groups.computer}){` +
-    `let ${ROOT_KEY}=${aqRoot};${guard(ROOT_KEY)}` +
-    `let codexLinuxCuaEnv=${configReady.groups.config}["mcp_servers.node_repl"].env,` +
-    `codexLinuxCuaServices=JSON.parse(codexLinuxCuaEnv[${trustedKey.groups.constants}.${trustedKey.groups.constant}]??"{}");` +
-    `codexLinuxCuaServices.sky=${pluginFile(ROOT_KEY, "native-service.mjs")};` +
-    `codexLinuxCuaEnv[${trustedKey.groups.constants}.${trustedKey.groups.constant}]=JSON.stringify(codexLinuxCuaServices);` +
-    `codexLinuxCuaEnv.CODEX_LINUX_CUA_HOST_SOCKET=process.env.CODEX_LINUX_CUA_HOST_SOCKET;` +
-    `codexLinuxCuaEnv.NODE_REPL_JS_BANNER=${banner(ROOT_KEY)};}`;
-
+  if (source.includes("codexLinuxPinNativeRuntime") || source.includes("codexLinuxNativeRuntimeRoot"))
+    throw new Error("Linux unified Computer Use contract drift: partial runtime pin");
+  const pluginRoot = "codexLinuxNativeRuntimeRoot";
+  // Caller and helper have independent minified scopes. A caller alias can be
+  // an existing destructured parameter or local in the helper. Use a fresh
+  // helper binding, including nested scopes that capture the injected value.
+  const builderRoot = freshBuilderRoot(builderSource);
   const edits = [
-    { index: selector.index, length: selector[0].length, replacement:
-      `${g.native}=${g.ready}&&${g.features}.computerUse&&${g.legacy}.enabled&&("win32"===${g.runtime}.platform||"darwin"===${g.runtime}.platform&&null!=${g.legacy}.paths.serviceAppPath)` +
-      `||${g.ready}&&"linux"===${g.runtime}.platform&&${g.features}.computerUse&&${g.legacy}.enabled,` +
-      `${g.mode}="linux"===${g.runtime}.platform?${g.native}:${g.modeValue}` },
-    { index: builder.index, length: builder[0].length, replacement: builderHeader },
-    { index: builderOwner.start + service.index, length: service[0].length, replacement: builderService },
-    { index: builderOwner.start + environment.index, length: environment[0].length, replacement: builderEnvironment },
-    { index: root.index, length: root[0].length, replacement: rootPublish },
-    { index: invocation.index, length: invocation[0].length, replacement: invocationWithContext },
-    { index: initialThread.index, length: initialThread[0].length, replacement: initialRoot },
-    { index: daemon.index, length: daemon[0].length, replacement: daemonWithRoot },
-    { index: aqOwner.start + configReady.index + configReady[0].length, length: 0, replacement: aqInjection },
+    { index: callOwner.start + root.index, length: 0, replacement: pin },
+    {
+      index: match.index,
+      length: match[0].length,
+      replacement:
+        `${native}=${ready}&&${features}.computerUse&&${legacy}.enabled&&("win32"===${runtime}.platform||"darwin"===${runtime}.platform&&null!=${legacy}.paths.serviceAppPath)` +
+        `||${ready}&&"linux"===${runtime}.platform&&${features}.computerUse&&${legacy}.enabled,` +
+        `${mode}="linux"===${runtime}.platform?${native}:${modeValue}`,
+    },
+    {
+      index: builderOwner.start + service.index,
+      length: service[0].length,
+      replacement: `${surfaces}.includes("computer")&&(${service.groups.services}.sky=${pluginFile(builderRoot, "native-service.mjs")})`,
+    },
+    {
+      index: builderOwner.start + banner.index,
+      length: banner[0].length,
+      replacement:
+        banner.groups.environmentPrefix +
+        "CODEX_LINUX_CUA_HOST_SOCKET:process.env.CODEX_LINUX_CUA_HOST_SOCKET," +
+        `NODE_REPL_JS_BANNER:${bannerExpression(builderRoot)},` +
+        banner.groups.audio +
+        `[${banner.groups.constants}.${banner.groups.constant}]:JSON.stringify(${banner.groups.services})`,
+    },
+    {
+      index: builder.index + builder[0].length - 2,
+      length: 1,
+      replacement: `,${builderRoot})`,
+    },
+    {
+      index: builder.index + builder[0].length,
+      length: 0,
+      replacement: rootGuard(builderRoot),
+    },
+    {
+      index: calls[0].index,
+      length: calls[0][0].length,
+      replacement: calls[0][0].slice(0, -2) + `,${pluginRoot}` + calls[0][0].slice(-2),
+    },
+    {
+      index: lifecycle.syncOwner.start + statementEnd + 1,
+      length: 0,
+      replacement: publishRoot,
+    },
+    {
+      index: lifecycle.syncOwner.start + declarationEnd,
+      length: 0,
+      replacement: syncPin,
+    },
+    {
+      index: lifecycle.resume.index,
+      length: lifecycle.resume[0].length,
+      replacement: lifecycle.resume[0].slice(0, -1) + `,${lifecycle.resume.groups.resumeSelection}.${ROOT_KEY})`,
+    },
   ];
-  let result = source;
-  for (const edit of edits.sort((a, b) => b.index - a.index)) {
-    result = result.slice(0, edit.index) + edit.replacement + result.slice(edit.index + edit.length);
+  let patchedSource = source;
+  for (const edit of edits.sort((left, right) => right.index - left.index)) {
+    patchedSource = patchedSource.slice(0, edit.index) + edit.replacement +
+      patchedSource.slice(edit.index + edit.length);
   }
-  return result;
+  recordStrategy("unified-runtime", "upstream");
+  return patchedSource + "\n;" + helperSource + "\n";
 }
 
-module.exports = { applyUnifiedComputerUsePatch };
+module.exports = { applyUnifiedComputerUsePatch, countBindingUses };

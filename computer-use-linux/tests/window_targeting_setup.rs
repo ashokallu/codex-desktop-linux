@@ -210,7 +210,7 @@ fn metadata_with(edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Valu
 }
 
 #[tokio::test]
-async fn reload_is_required_only_for_changes_gnome_shell_runs() {
+async fn setup_quarantines_without_a_proven_extension_activity_state() {
     if IDENTITY_OVERRIDES.iter().any(Option::is_some) {
         eprintln!("skipped: the fixture serves the default extension identity only");
         return;
@@ -220,13 +220,11 @@ async fn reload_is_required_only_for_changes_gnome_shell_runs() {
         .join("metadata.json")
         .is_file()
     {
-        eprintln!("skipped: a system copy of {UUID} replaces the user copy this test installs");
+        eprintln!("skipped: a system copy replaces the user copy this test installs");
         return;
     }
     let bus = test_sockets::PrivateBus::start("cul-setup-bus");
     let address = bus.address();
-    // The server serves the window list only when GNOME Shell owns the
-    // extension's bus name.
     let loaded = Arc::new(Mutex::new(None));
     let _shell = zbus::connection::Builder::address(address)
         .unwrap()
@@ -236,100 +234,41 @@ async fn reload_is_required_only_for_changes_gnome_shell_runs() {
         .unwrap()
         .serve_at(OBJECT_PATH, FakeExtension)
         .unwrap()
-        .serve_at(
-            "/org/gnome/Shell",
-            FakeShellExtensions {
-                loaded: loaded.clone(),
-            },
-        )
+        .serve_at("/org/gnome/Shell", FakeShellExtensions { loaded })
         .unwrap()
         .build()
         .await
         .unwrap();
 
-    // The 0.7.45 upgrade: metadata.json gained url, extension.js did not change.
-    let display_only = Home::with_installed(
-        "display",
-        DataHome::Set,
-        &metadata_with(|fields| {
-            fields.remove("url");
-            fields.insert("description".into(), "An older description.".into());
-        }),
-        EXTENSION_JS,
-    );
-    let report = display_only.setup(address).await;
-    assert_eq!(
-        report["windows_error"],
-        serde_json::Value::Null,
-        "{report:#}"
-    );
-    assert_eq!(report["requires_shell_reload"], false, "{report:#}");
-    assert!(
-        report["message"]
-            .as_str()
-            .unwrap()
-            .ends_with("Only its display metadata changed, which needs no reload."),
-        "{report:#}"
-    );
-    assert_eq!(display_only.installed("metadata.json"), METADATA_JSON);
-
-    for data_home in [DataHome::Set, DataHome::Empty] {
-        let up_to_date = Home::with_installed("current", data_home, METADATA_JSON, EXTENSION_JS);
-        let report = up_to_date.setup(address).await;
-        assert_eq!(report["requires_shell_reload"], false, "{report:#}");
-        assert_eq!(
-            report["message"],
-            "Codex GNOME Shell extension is active and window targeting is available.",
-            "{report:#}"
-        );
-    }
-
-    // Setup updates the copy GNOME Shell reports, not the one its own
-    // environment names.
-    let shell_copy = Home::with_installed(
-        "shell",
-        DataHome::Shell,
-        METADATA_JSON,
-        "// an older extension",
-    );
-    *loaded.lock().unwrap() = Some(shell_copy.installed.clone());
-    let report = shell_copy.setup(address).await;
-    *loaded.lock().unwrap() = None;
-    assert_eq!(report["requires_shell_reload"], true, "{report:#}");
-    assert_eq!(shell_copy.installed("extension.js"), EXTENSION_JS);
-
-    let reload_cases = [
+    let display_metadata = metadata_with(|fields| {
+        fields.remove("url");
+        fields.insert("description".into(), "An older description.".into());
+    });
+    for (label, data_home, metadata, extension) in [
+        (
+            "display",
+            DataHome::Set,
+            display_metadata.as_str(),
+            EXTENSION_JS,
+        ),
+        ("current", DataHome::Empty, METADATA_JSON, EXTENSION_JS),
         (
             "code",
-            METADATA_JSON.to_string(),
-            "// an older extension".to_string(),
+            DataHome::Set,
+            METADATA_JSON,
+            "// an older extension",
         ),
-        (
-            "shell-version",
-            metadata_with(|fields| {
-                fields.insert("shell-version".into(), serde_json::json!(["45"]));
-            }),
-            EXTENSION_JS.to_string(),
-        ),
-        ("broken", "{".to_string(), EXTENSION_JS.to_string()),
-    ];
-    for (label, metadata, extension) in reload_cases {
-        let home = Home::with_installed(label, DataHome::Set, &metadata, &extension);
+    ] {
+        let home = Home::with_installed(label, data_home, metadata, extension);
         let report = home.setup(address).await;
         assert_eq!(
-            report["windows_error"],
-            serde_json::Value::Null,
+            report["enable_command"]["detail"], "activity_state_unavailable",
             "{label}: {report:#}"
         );
+        assert_eq!(report["enable_command"]["ok"], false, "{label}: {report:#}");
+        assert_eq!(report["wrote_files"], false, "{label}: {report:#}");
         assert_eq!(report["requires_shell_reload"], true, "{label}: {report:#}");
-        assert!(
-            report["message"]
-                .as_str()
-                .unwrap()
-                .contains("GNOME Shell must reload"),
-            "{label}: {report:#}"
-        );
-        assert_eq!(home.installed("metadata.json"), METADATA_JSON);
-        assert_eq!(home.installed("extension.js"), EXTENSION_JS);
+        assert_eq!(home.installed("metadata.json"), metadata);
+        assert_eq!(home.installed("extension.js"), extension);
     }
 }

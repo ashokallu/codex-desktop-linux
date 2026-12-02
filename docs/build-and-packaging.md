@@ -1,34 +1,82 @@
 # Build and packaging
 
+On Ubuntu, `make build-app` produces the checkout app in `codex-app/`.
+`make deb` packages it as `dist/rosterloom_<version>_<arch>.deb`. Use
+`make deb PACKAGE_WITH_UPDATER=0` for manual updates. Both variants check
+the staged launcher, desktop entry, AppArmor profile, installed file
+ownership and effective feature configuration before writing the archive. The guarded build workflow repeats
+the layout check on the extracted managed package during verification.
+
 ## Prerequisites
 
-Baseline builds require Bash, curl, `gpgv`, `dpkg-deb`, Node.js 20+, npm,
-Python 3, SHA-256 utilities, tar, make, and a C/C++ toolchain. Rust is needed
-for updater/native helper release builds. Install common dependencies with:
+Baseline builds require Bash, curl, `gpgv`, `dpkg-deb`, Node.js 22.12 or newer, npm,
+Python 3, SHA-256 utilities, tar, make, and a C/C++ toolchain. The release
+profile also requires **Rust 1.99.1** for the source-pinned CLI. Install Rustup
+before running dependency bootstrap if the exact toolchain is absent. Ubuntu
+24.04's distribution compiler does not satisfy the CLI pin. The script
+installs the pinned toolchain with Rustup when needed.
 
 ```bash
 bash scripts/install-deps.sh
 ```
 
-The dependency installer supports apt, dnf/dnf5, zypper, pacman, and Gentoo
-Portage. On
+The Ubuntu 24.04 preview uses APT. Gentoo and Nix/NixOS are unsupported. On
 rpm-ostree systems, build inside Toolbox or Distrobox and copy the resulting
 AppImage or native package out. Debian-derived systems use the pinned
-NodeSource keyring when a newer Node.js is required; the script never pipes a
-remote installer directly to a shell.
+NodeSource repository configured with a separately pinned key fingerprint.
+The script verifies the downloaded key before installing it. On apt systems,
+`NODEJS_MAJOR=22` or `24` selects the NodeSource release line.
 
 If you install dependencies manually, use `scripts/install-deps.sh` as the
 authoritative package list. At minimum, the source verifier needs Bash, curl,
-GnuPG, `dpkg-deb`, Node.js 20+, Python 3, SHA-256 tools, tar, and `xz`; native
+GnuPG, `dpkg-deb`, Node.js 22.12 or newer, Python 3, SHA-256 tools, tar, and `xz`; native
 packaging additionally needs the target format's package builder.
 
 ## Build the application tree
 
-Resolve and verify the latest signed stable package for the host architecture:
+### Prepare the release profile
+
+After installing the prerequisites, select the recorded Rust toolchain in
+a clean checkout. Keep the same shell for preparation and packaging.
 
 ```bash
-./install.sh
+export PATH="$HOME/.cargo/bin:$PATH"
+export RUSTUP_TOOLCHAIN="$(cat linux-features/structured-user-decisions/rust-toolchain-version)"
+rustc --version
 ```
+
+Prepare the source-pinned CLI and ACP
+scope gate required by the default profile. Run these commands from the root of
+a clean checkout. The scope-gate builder refuses to overwrite an existing
+output. Reuse that output only with the digest and source commit you recorded
+when you built it.
+
+```bash
+export TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}/rosterloom-build/tmp"
+mkdir -p "$TMPDIR"
+linux-features/structured-user-decisions/build-source.sh
+linux-features/acp-task-ui/host-scope-gate/build.sh
+git rev-parse HEAD
+sha256sum linux-features/acp-task-ui/host-scope-gate/target/release/codex-acp-scope-gate
+```
+
+Replace the placeholders below with the CLI SHA-256 printed by its builder,
+the gate SHA-256, and the full commit of the clean checkout used to build the
+gate. Keep these exports in the shell you use for the app and package steps.
+Record the values at preparation time and reuse them for verification.
+
+```bash
+export CODEX_STRUCTURED_USER_DECISIONS_EXPECTED_SHA256='<CLI SHA-256>'
+export CODEX_NATIVE_HELPER_SOURCES='{"acp-scope-gate":{"sha256":"<gate SHA-256>","sourceCommit":"<full source commit>"}}'
+make build-app
+```
+
+`make build-app` prepares the remaining enabled native helpers before the
+installer resolves and verifies the latest signed stable package for the host
+architecture. Calling `./install.sh` directly expects the helper inputs to be
+prepared already. For a custom profile, prepare the CLI when
+`structured-user-decisions` or `project-codex-skills-only` is enabled, and the
+scope gate when `acp-task-ui` is enabled.
 
 This is a Linux `.deb`-only source pipeline. Retired source inputs and
 compatibility variables are rejected rather than emulated; the official
@@ -41,32 +89,18 @@ Use an already-downloaded package to avoid downloading the package body again:
 UPSTREAM_DEB=/path/to/chatgpt_<version>_<arch>.deb make build-app
 ```
 
-Local packages are verified against the same signed stable metadata by default:
+Local packages are verified against the same signed stable metadata:
 the pinned key authenticates `InRelease`, its digest authenticates `Packages`,
 and the indexed size/SHA-256 and package control fields must match the local
 file. Only metadata is fetched; the package body is reused.
 
 All builds verify without prompting or reading user input, whether or not a
-terminal is attached. Only this explicit flag selects the local exception for
-this invocation:
-
-```bash
-./install.sh --skip-oai-official-sig-verification /path/to/chatgpt_<version>_<arch>.deb
-```
-
-The flag requires a local path (positional or `UPSTREAM_DEB`). It skips official
-metadata discovery and its signature/version/digest comparison, while retaining
-package-name, version-format, architecture, payload-completeness checks, and
-SHA-256 recording. The caller owns provenance in that mode. A verification
-failure never automatically chooses the exception, and the choice is not saved
-to feature or updater settings. The supported compatibility baseline remains
-the latest signed stable package. `scripts/rebuild-candidate.sh` accepts the
-same flag.
+terminal is attached. The supported compatibility baseline remains the latest
+signed stable package.
 
 Local verification failures distinguish an unavailable or invalid signed index
 from a package that does not match the current signed stable release. They
-retain the technical cause and name the explicit skip flag for an intentional
-unverified local build; the failure still stops the build.
+retain the technical cause; the failure stops the build.
 
 Source package formats from the retired build architecture are rejected with a
 clear error and have no compatibility fallback.
@@ -78,12 +112,36 @@ make inspect-upstream
 ```
 
 Generated metadata under `.codex-linux/build-info.json` uses schema v2 and
-records `upstreamLinuxPackage` version, architecture, repository path, and
-SHA-256.
-`upstreamLinuxPackage.signatureVerification` records `verified` for successful
-signed-repository verification and `skipped` for the explicit local exception;
-metadata without a recorded result is `unknown`. Nix's hash-verified fixed
-input uses the explicit exception during offline builds; see [Nix](nix.md).
+records the upstream package version, architecture, repository path and
+SHA-256, plus the effective feature configuration digest. Before sharing build
+evidence, record the source commit, helper inputs, signed upstream package
+identity and resulting artifact SHA-256. These commands follow signed stable
+at build time. Re-running them after the index advances may use a different
+package, and a saved package body still has to match the current signed index.
+Successful verification records `verified` in
+`upstreamLinuxPackage.signatureVerification`, including when `UPSTREAM_DEB`
+supplies the package body. Missing records have status `unknown`. The inherited
+Nix recipe also uses the signed-metadata verifier. Its fixed hash does not
+replace that check. [Nix status](nix.md)
+
+### Record helper inputs and package
+
+For a clean source build that you just prepared without prebuilt helper
+overrides, record the eight staged helper inputs before managed packaging.
+The command records your source-built attestation and checks the staged app's
+source commit, effective profile digest, and previously recorded CLI and scope
+gate digests. These hashes are comparison data for guarded rebuilds. Keep
+independent per-helper records for prebuilt inputs.
+
+```bash
+helper_sources="$(node scripts/record-release-helpers.mjs --attest-source-built ./codex-app)"
+export CODEX_NATIVE_HELPER_SOURCES="$helper_sources"
+make deb PACKAGE_WITH_UPDATER=1
+```
+
+Use `PACKAGE_WITH_UPDATER=0` for manual updates. Keep the preparation and
+helper exports in this shell. Record the exact package version, updater
+choice, packaging command, and artifact SHA-256 for a candidate.
 
 ## Running the generated app
 
@@ -93,7 +151,7 @@ Run the staged application without installing it:
 make run-app
 ```
 
-This executes `codex-app/start.sh`. The wrapper sets the Community desktop
+This executes `codex-app/start.sh`. The wrapper sets the Rosterloom desktop
 identity, loads enabled feature hooks, and forwards arguments and URIs to the
 official `ChatGPT` executable. It does not provide a second single-instance,
 tray, window, or lifecycle implementation.
@@ -139,46 +197,51 @@ First build `codex-app/`, then choose an output:
 make deb
 make rpm
 make pacman
-make gentoo
 make appimage
 ```
 
 For an installed native build, `make setup-native` is only the optional-feature
 wizard, `make install-native` performs build/package/install, and
 `make bootstrap-native` first installs build dependencies and then performs the
-same installation flow.
+same installation flow. Before either combined installation command,
+[prepare the release profile](#prepare-the-release-profile) and
+[record the required helper inputs](#record-helper-inputs-and-package).
+Both the pinned Codex CLI and ACP scope gate are required for the default
+Rosterloom profile.
 
 Shared payload logic lives in `scripts/lib/package-common.sh`. Native packages
-install to `/opt/codex-desktop`, provide `/usr/bin/codex-desktop`, install a
-separate **ChatGPT Community** desktop entry and community-marked icon, and may
+install to `/opt/rosterloom`, provide `/usr/bin/rosterloom`, install a
+separate **Rosterloom** desktop entry and community-marked icon, and may
 include the updater service/update-builder.
 Their dependency declarations correspond to libraries required by the official
 ELF runtime. They do not install OpenAI's repository configuration.
 
 The deb package uses the upstream dependency baseline. RPM and pacman templates
 map those library capabilities to their distribution names. Native packages
-adapt the upstream AppArmor policy to `/opt/codex-desktop/ChatGPT`.
+adapt the upstream AppArmor policy to `/opt/rosterloom/ChatGPT`.
 
-AppImage uses the official bundled `codex` and does not add `--no-sandbox`.
-Systems that prohibit unprivileged user namespaces receive a diagnostic instead
-of an insecure automatic fallback.
+Initial managed Debian packaging installs `@electron/asar` 4.3.4 and its
+dependencies from the checked-in npm lockfile with lifecycle scripts disabled.
+The packager records the staged file digest and runs the staged launcher with
+the app's bundled Node on PATH. The updater verifies the retained files before
+use. It verifies them again when carrying them into the next package, using
+the new app's bundled Node to probe the launcher. This route works without npm
+or npx on the installed system. Repackage a pre-release builder that predates
+the retained-file digest before using this managed update path.
+
+AppImage carries the staged application's CLI and keeps the launcher sandbox
+checks. The release profile stages a source-pinned CLI. Systems that prohibit
+unprivileged user namespaces receive a diagnostic. On AppArmor-enabled hosts,
+Debian package configuration reports profile load failures and can be retried
+after the parser error is resolved.
 
 ### Package selection and installation
 
-`make package` detects deb, RPM, pacman, or a Gentoo local ebuild from
-`/etc/os-release` and available
-tools. `make install` selects the newest matching artifact from `dist/` and
-uses the distribution package manager. Gentoo defaults to a manual-update local
-ebuild with no enabled features; its payload is independently checked against
-signed stable metadata before Portage installation. See
-[Gentoo local ebuild](native-setup.md#gentoo-local-ebuild) for restrictions and
-validation scope. Build and install can also be split:
-
-```bash
-make build-app
-make package
-make install
-```
+On Ubuntu 24.04, `make package` selects the Debian format and `make install`
+installs the matching local Rosterloom package from `dist/`. Follow the [release preparation](#prepare-the-release-profile) and
+[helper recording and packaging](#record-helper-inputs-and-package) steps
+first. `make install` uses APT to resolve dependencies for the local
+Debian artifact.
 
 For manual-update packages that omit the service and update-builder:
 
@@ -195,8 +258,8 @@ make appimage
 
 The result is written under `dist/`. It is not system-installed and does not
 include the native-package update manager. Delete the AppImage to uninstall it.
-The official runtime libraries and bundled CLI remain inside the payload; the
-launcher still enforces the sandbox policy.
+The official runtime libraries and the CLI selected by the build remain
+inside the payload. The launcher still enforces the sandbox policy.
 
 ## Make target reference
 
@@ -211,7 +274,7 @@ launcher still enforces the sandbox policy.
 | `make install-native` | Build helpers/app/package and install for this distro |
 | `make update-native` | Fast-forward the checkout and perform a native reinstall |
 | `make run-app` | Run the generated app tree |
-| `make deb\|rpm\|pacman\|gentoo\|appimage` | Build a specific artifact |
+| `make deb\|rpm\|pacman\|appimage` | Build a specific artifact |
 | `make clean-dist` | Remove generated package outputs |
 | `make clean-state` | Remove updater config/state/cache; rollback is lost |
 
@@ -219,13 +282,14 @@ launcher still enforces the sandbox policy.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `UPSTREAM_DEB` | signed stable discovery | Reuse a local package body; signed verification remains the default |
+| `UPSTREAM_DEB` | signed stable discovery | Reuse a local package body; signed stable metadata verification is required |
 | `APP_DIR` | `./codex-app` | Generated active app directory |
 | `NEXT_APP_DIR` | `./codex-app-next` | Side-by-side candidate directory |
-| `PACKAGE_WITH_UPDATER` | `1` (`0` on Gentoo) | Include the native updater when supported |
-| `PACKAGE_VERSION` | upstream-derived | Override wrapper package version for release work |
+| `PACKAGE_WITH_UPDATER` | `1` on Ubuntu | Include the native updater when supported |
+| `PACKAGE_VERSION` | UTC build timestamp | Override wrapper package version for release work |
 | `MAX_BUILD_THREADS` | `0` | Limit Cargo and package-compression jobs; `0` uses tool defaults |
-| `CODEX_LINUX_FEATURES_CONFIG` | local or example config | Select the feature configuration |
+| `DEB_COMPRESSION` | `xz` | Use `zstd` for a faster Ubuntu rapid-alpha `.deb`; the default remains xz |
+| `CODEX_LINUX_FEATURES_CONFIG` | `features.json`, then `features.release.json`, then `features.example.json` | Override the configuration path |
 
 Example:
 
@@ -233,16 +297,43 @@ Example:
 MAX_BUILD_THREADS=4 PACKAGE_WITH_UPDATER=0 make install-native
 ```
 
+### Fast Ubuntu `.deb` iteration
+
+For a local rapid-alpha loop, pin the branch/base, enabled-feature snapshot,
+and an official `.deb` whose version, architecture, and SHA-256 were already
+established through signed repository metadata. Recheck that file's hash on
+each iteration. `UPSTREAM_DEB` then reuses those exact bytes instead of
+downloading the package again; a local `.deb` by itself is not a trust root.
+Use `CODEX_LINUX_FEATURES_CONFIG` to point at a separate feature-only config
+without changing the user's `linux-features/features.json`.
+
+Build a non-running generated candidate first. A JavaScript-only feature does
+not require Cargo helpers. Keep the existing `target/`, Cargo registry, and npm
+caches across iterations; do not run `cargo clean`, `make clean-dist`, or cache
+cleaners as a routine build step. Cargo recompiles only invalidated inputs,
+and the ASAR extractor uses a pinned version so npm can reuse its cache.
+Package once the candidate is ready and source provenance is committed clean.
+
+On Ubuntu, `DEB_COMPRESSION=zstd make deb` selects zstd level 3 for a faster
+local alpha package. The default `make deb` remains xz. Keep the updater in the
+package; `PACKAGE_WITH_UPDATER=0` changes installed behavior and is not a build
+speed flag. Neither compression mode skips package verification. Agent-run
+materializing commands still require the guarded build runner and its current
+storage/runtime preflight; a candidate build does not authorize installation
+or app restart.
+
 ## Update-builder payload
 
 `stage_update_builder_bundle()` in
 [`scripts/lib/package-common.sh`](../scripts/lib/package-common.sh) assembles
-the minimal rebuild payload under `/opt/codex-desktop/update-builder/` in native
+the minimal rebuild payload under `/opt/rosterloom/update-builder/` in native
 package staging. It contains only source verification/extraction,
 feature selection/descriptors/resources, the ASAR toolchain, package templates,
-required build helpers, and already staged release executables for enabled
-native features. It excludes the full repository, Cargo workspaces, and
-disabled features, and never contains an app-runtime Node installation.
+required build helpers, already staged release executables for enabled
+native features, and the staged `launcher/sigchld-guard/prebuilt/`
+`libcodex-sigchld-guard.so` so updater rebuilds need no C compiler. It
+excludes the full repository, Cargo workspaces, and disabled features, and
+never contains an app-runtime Node installation.
 
 ## Cross-format validation
 
@@ -260,6 +351,6 @@ contract above, bundled commands, desktop files, AppArmor policy, update-builder
 and absence of upstream package-manager configuration.
 
 Package inspection should also confirm the payload architecture matches the
-builder (`amd64` or `arm64`), the desktop entry says **ChatGPT Community**, and
+builder (`amd64` or `arm64`), the desktop entry says **Rosterloom**, and
 the package neither installs nor depends on OpenAI's APT source or maintainer
 scripts.

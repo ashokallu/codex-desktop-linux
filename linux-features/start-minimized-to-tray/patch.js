@@ -560,7 +560,14 @@ module.exports = {
   codexLinuxStartMinimizedTrayReady, codexLinuxStartMinimizedAutostart, codexLinuxStartMinimizedPreference,
   LABEL_IDS, LABEL_TRANSLATIONS, DESCRIPTION_IDS, DESCRIPTION_TRANSLATIONS,
   descriptors: [
-    { id: "startup", phase: "main-bundle", order: 20970, apply: applyMainPatch },
-    { id: "general-setting", phase: "extracted-app:post-webview", order: 20970, apply: applySettingsPatch },
+    // The attention notification sound owns the same main-bundle order slot and
+    // both write the main bundle, so the slot has to be split. This stays
+    // behind that descriptor, which is where the shared order put it.
+    { id: "startup", phase: "main-bundle", order: 20_971, apply: applyMainPatch },
+    // The attention task outcome status owns the same extracted-app order slot
+    // and both write the extracted app, so the slot has to be split. This
+    // stays between that descriptor and the attention user-input timeout,
+    // which is where the shared order put it.
+    { id: "general-setting", phase: "extracted-app:post-webview", order: 20_970.5, apply: applySettingsPatch },
   ],
 };

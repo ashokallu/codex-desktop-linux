@@ -106,12 +106,19 @@ function modelPickerMenuBundleFixture() {
 
 function modelPickerPowerBundleFixture() {
   return [
-    "function ARe(e,{includeUltraInSlider:t=!1,removeXHigh:n=!1}={}){let r=PRe((t?[...FRe,URe]:FRe).filter(({reasoningEffort:e})=>!n||e!==`xhigh`),e);if(r.length>=3)return r;let i=PRe(IRe.filter(({reasoningEffort:e})=>!n||e!==`xhigh`),e);return i.length>=3?i:[]}",
-    "function MRe(e){return e?.flatMap(({displayName:e,model:t,supportedReasoningEfforts:n})=>{let r=e==null?`Custom`:e,i=n.flatMap(({reasoningEffort:e})=>[e]);return(i.length>0?i:[`medium`]).map(e=>({id:`${t}:${e}`,model:t,modelLabel:r,reasoningEffort:e}))})??[]}",
-    "function PRe(e,t){return e.flatMap((e,n)=>t?.some(t=>t.model===e.model&&t.supportedReasoningEfforts.some(({reasoningEffort:t})=>t===e.reasoningEffort))?[{...e,powerSettingIndex:n}]:[])}",
-    "var FRe=[{id:`gpt-5.6-terra:low`,model:`gpt-5.6-terra`,modelLabel:`5.6 Terra`,reasoningEffort:`low`},{id:`gpt-5.6-sol:low`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`low`},{id:`gpt-5.6-sol:medium`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`medium`},{id:`gpt-5.6-sol:high`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`high`},{id:`gpt-5.6-sol:xhigh`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`xhigh`}];",
-    "var URe={id:`gpt-5.6-sol:ultra`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`ultra`};",
-    "var IRe=[{id:`gpt-5.6-terra:low`,model:`gpt-5.6-terra`,modelLabel:`5.6 Terra`,reasoningEffort:`low`},{id:`gpt-5.6-terra:medium`,model:`gpt-5.6-terra`,modelLabel:`5.6 Terra`,reasoningEffort:`medium`},{id:`gpt-5.6-terra:high`,model:`gpt-5.6-terra`,modelLabel:`5.6 Terra`,reasoningEffort:`high`},{id:`gpt-5.6-terra:xhigh`,model:`gpt-5.6-terra`,modelLabel:`5.6 Terra`,reasoningEffort:`xhigh`}];",
+    "function F1r(e,{removeXHigh:t=!1,sliderModelsConfig:n,stripGptPrefix:r=!0}={}){if(n!=null){let i=R1r(e,{stripGptPrefix:r});for(let a of n.presets){let n=a.filter(({reasoning_effort:e})=>!t||e!==`xhigh`).flatMap(({model:e,reasoning_effort:t})=>{let n=i.find(n=>n.model===e&&n.reasoningEffort===t);return n==null?[]:[n]}),o=(0,U1r.default)(H1r(n,e,r),({id:e})=>e);if(o.length>=3)return o}}let i=H1r(G1r.filter(({reasoningEffort:e})=>!t||e!==`xhigh`),e,r);if(i.length>=3)return i;let a=H1r(K1r.filter(({reasoningEffort:e})=>!t||e!==`xhigh`),e,r);return a.length>=3?a:[]}",
+    "function R1r(e,{stripGptPrefix:t=!0}={}){return e?.flatMap(({displayName:e,model:n,supportedReasoningEfforts:r})=>{let i=e==null?`Custom`:e,a=r.flatMap(({reasoningEffort:e})=>[e]);return(a.length>0?a:[`medium`]).map(e=>({id:`${n}:${e}`,model:n,modelLabel:i,reasoningEffort:e}))})??[]}",
+    "function H1r(e,t,n){return e.flatMap((e,r)=>{let i=t?.find(t=>t.model===e.model&&t.supportedReasoningEfforts.some(({reasoningEffort:t})=>t===e.reasoningEffort));return i==null?[]:[{...e,modelLabel:i.displayName,powerSettingIndex:r}]})}",
+    "var U1r={default:e=>e},G1r=[{id:`gpt-5.6-terra:low`,model:`gpt-5.6-terra`,modelLabel:`5.6 Terra`,reasoningEffort:`low`},{id:`gpt-5.6-sol:low`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`low`},{id:`gpt-5.6-sol:medium`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`medium`},{id:`gpt-5.6-sol:high`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`high`},{id:`gpt-5.6-sol:xhigh`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`xhigh`},{id:`gpt-5.6-sol:ultra`,model:`gpt-5.6-sol`,modelLabel:`5.6 Sol`,reasoningEffort:`ultra`}],K1r=[{id:`gpt-5.6-terra:low`,model:`gpt-5.6-terra`,modelLabel:`5.6 Terra`,reasoningEffort:`low`},{id:`gpt-5.6-terra:medium`,model:`gpt-5.6-terra`,modelLabel:`5.6 Terra`,reasoningEffort:`medium`},{id:`gpt-5.6-terra:high`,model:`gpt-5.6-terra`,modelLabel:`5.6 Terra`,reasoningEffort:`high`}];",
+  ].join("");
+}
+
+function latestModelPickerBundleFixture() {
+  return [
+    modelPickerPowerBundleFixture(),
+    "function Eyr(){let f=`chatgpt-model-picker`,[T,E]=(0,J6.useState)(``),[D,O]=(0,J6.useState)(0),[k,A]=(0,J6.useState)(`simple`);return k}",
+    "function mvr(e){let{modelListConfig:o}=e,Pe=o.options.map(render);return {\"data-model-picker-view\":Pe}}",
+    "function next(){}",
   ].join("");
 }
 
@@ -279,6 +286,14 @@ function copyFeatureTo(featuresRoot) {
     fs.copyFileSync(path.join(__dirname, name), path.join(featureDir, name));
   }
   fs.cpSync(path.join(__dirname, "patches"), path.join(featureDir, "patches"), { recursive: true });
+  // The copied patches import the shared strategy telemetry module by relative
+  // path. Stage it beside the features root so the copy keeps resolving it.
+  const telemetryDir = path.join(featuresRoot, "..", "scripts", "patches");
+  fs.mkdirSync(telemetryDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, "..", "..", "scripts", "patches", "strategy-telemetry.js"),
+    path.join(telemetryDir, "strategy-telemetry.js"),
+  );
 }
 
 function withCapturedWarns(fn) {
@@ -340,6 +355,8 @@ test("ui-tweaks is discoverable and disabled until listed in features.json", () 
         ["feature:ui-tweaks:appearance-custom-font-input", "webview-asset", "optional"],
         ["feature:ui-tweaks:selected-text-more-details", "extracted-app:post-webview", "optional"],
         ["feature:ui-tweaks:selected-text-annotation-submit", "extracted-app:post-webview", "optional"],
+        ["feature:ui-tweaks:files-changed-hover-trigger", "webview-asset", "optional"],
+        ["feature:ui-tweaks:files-changed-hover-scroll", "webview-asset", "optional"],
       ],
     );
     const modelPickerDescriptors = descriptors.filter((descriptor) =>
@@ -691,10 +708,22 @@ test("model picker opens advanced view and renders model choices inline", () => 
   assert.equal(applyInlineModelListPatch(patchedMenu), patchedMenu);
 });
 
+test("model picker accepts the split native inline-list bundle", () => {
+  const source = latestModelPickerBundleFixture();
+  const advanced = applyDefaultAdvancedViewPatch(source);
+  assert.notEqual(advanced, source);
+  assert.match(advanced, /useState\)\(`advanced`\)/u);
+  assert.equal(applyInlineModelListPatch(advanced), advanced);
+  const dynamic = applyDynamicSupportedReasoningEffortsPatch(advanced);
+  assert.notEqual(dynamic, advanced);
+  assert.match(dynamic, new RegExp(DYNAMIC_POWER_EFFORTS_RUNTIME_MARKER, "u"));
+  assert.equal(applyDynamicSupportedReasoningEffortsPatch(dynamic), dynamic);
+});
+
 test("GPT-5.6 Power slider follows reasoning efforts enabled in settings", () => {
   const source = modelPickerPowerBundleFixture();
   const patched = applyDynamicSupportedReasoningEffortsPatch(source);
-  const resolvePowerSelections = Function(`${patched};return ARe;`)();
+  const resolvePowerSelections = Function(`${patched};return F1r;`)();
 
   assert.match(patched, new RegExp(DYNAMIC_POWER_EFFORTS_RUNTIME_MARKER));
   assert.equal(applyDynamicSupportedReasoningEffortsPatch(patched), patched);
@@ -710,6 +739,37 @@ test("GPT-5.6 Power slider follows reasoning efforts enabled in settings", () =>
       "gpt-5.6-sol:max",
     ],
   );
+  const configuredPresets = { presets: [[
+    { model: "gpt-5.6-terra", reasoning_effort: "low" },
+    { model: "gpt-5.6-sol", reasoning_effort: "low" },
+    { model: "gpt-5.6-sol", reasoning_effort: "medium" },
+    { model: "gpt-5.6-sol", reasoning_effort: "high" },
+  ]] };
+  assert.deepEqual(
+    resolvePowerSelections(filteredGpt56Models(["low", "medium", "high", "max"]),
+      { sliderModelsConfig: configuredPresets }).map(({ id }) => id),
+    ["gpt-5.6-terra:low", "gpt-5.6-sol:low", "gpt-5.6-sol:medium",
+      "gpt-5.6-sol:high", "gpt-5.6-sol:max"],
+  );
+  assert.deepEqual(
+    resolvePowerSelections(filteredGpt56Models(["low", "medium", "high"]),
+      { sliderModelsConfig: configuredPresets }).map(({ id }) => id),
+    ["gpt-5.6-terra:low", "gpt-5.6-sol:low", "gpt-5.6-sol:medium",
+      "gpt-5.6-sol:high"],
+  );
+  const interleavedPresets = { presets: [[
+    { model: "gpt-5.6-sol", reasoning_effort: "low" },
+    { model: "gpt-5.6-terra", reasoning_effort: "low" },
+    { model: "gpt-5.6-sol", reasoning_effort: "high" },
+  ]] };
+  assert.deepEqual(
+    resolvePowerSelections(filteredGpt56Models(["low", "medium", "high", "max"]),
+      { sliderModelsConfig: interleavedPresets }).map(({ id, powerSettingIndex }) =>
+      [id, powerSettingIndex]),
+    [["gpt-5.6-sol:low", 0], ["gpt-5.6-terra:low", 1],
+      ["gpt-5.6-sol:high", 2], ["gpt-5.6-sol:medium", 3],
+      ["gpt-5.6-sol:max", 4]],
+  );
   assert.deepEqual(
     resolvePowerSelections(filteredGpt56Models(["low", "medium", "high", "xhigh"]))
       .map(({ id }) => id),
@@ -724,7 +784,7 @@ test("GPT-5.6 Power slider follows reasoning efforts enabled in settings", () =>
   assert.deepEqual(
     resolvePowerSelections(
       filteredGpt56Models(["low", "medium", "high", "xhigh", "ultra"]),
-      { includeUltraInSlider: true },
+      { removeXHigh: false },
     ).map(({ id }) => id),
     [
       "gpt-5.6-terra:low",
@@ -872,6 +932,26 @@ test("reasoning effort descriptor follows the zh-CN locale loader to its rspack 
   }
 });
 
+test("reasoning effort descriptor accepts plural-only Rspack chunk IDs", () => {
+  for (const declaration of ["[216360]", "[12,216360]"]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ui-tweaks-zh-cn-"));
+    try {
+      const zhCn = simplifiedChineseLocaleFixture()
+        .replace("export const __rspack_esm_id=216360;", "")
+        .replace("[216360]", declaration);
+      const assetsDir = writeLocaleApp(root, { zhCn });
+      const result = applyEnglishReasoningLabelsToApp(root, {});
+      assert.equal(result.matched, 1, declaration);
+      assert.equal(result.changed, 1, declaration);
+      assert.equal(applyEnglishReasoningLabelsToApp(root, {}).changed, 0, declaration);
+      assert.ok(fs.readFileSync(path.join(assetsDir, "async", "216360.9384026cfb.js"), "utf8")
+        .includes('"composer.mode.local.reasoning.none.label":"None"'));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test("reasoning effort descriptor rejects missing, duplicate and mismatched locale contracts", () => {
   const cases = [
     ["no loader", { loaders: [["zh-TW", 645427, "nQdE"]] }, /Expected one Simplified Chinese locale loader, found 0/],
@@ -879,6 +959,14 @@ test("reasoning effort descriptor rejects missing, duplicate and mismatched loca
       /Expected one Simplified Chinese locale loader, found 2/],
     ["missing chunk", { loaders: [["zh-CN", 216361, "wrpI"]] }, /Expected one Simplified Chinese locale chunk 216361/],
     ["wrong module", { loaders: [["zh-CN", 216360, "zzzz"]] }, /Expected one Simplified Chinese locale catalog/],
+    ["wrong plural chunk", { zhCn: simplifiedChineseLocaleFixture().replace("[216360]", "[645427]") },
+      /does not declare rspack chunk 216360/],
+    ["wrong singular chunk", { zhCn: simplifiedChineseLocaleFixture().replace("__rspack_esm_id=216360", "__rspack_esm_id=645427") },
+      /does not declare rspack chunk 216360/],
+    ["duplicate plural chunk", { zhCn: simplifiedChineseLocaleFixture().replace("[216360]", "[216360,216360]") },
+      /does not declare rspack chunk 216360/],
+    ["duplicate chunk declaration", { zhCn: simplifiedChineseLocaleFixture().replace("export const __rspack_esm_id=216360;", "export const __rspack_esm_id=216360;export const __rspack_esm_id=216360;") },
+      /does not declare rspack chunk 216360/],
     ["drifted label", { zhCn: simplifiedChineseLocaleFixture().replace(".ultra.label", ".ultra.missing") },
       /composer\.mode\.local\.reasoning\.ultra\.label/],
   ];
@@ -1041,6 +1129,15 @@ test("patch injects sidebar project-name stylesheet runtime once", () => {
     patched.includes(JSON.stringify(sidebarProjectNameCss("font-weight: 800 !important; color: red;"))),
   );
   assert.equal((patched.match(new RegExp(STYLE_ID, "g")) ?? []).length, 1);
+});
+
+test("sidebar style keeps a signed module export as the final statement", () => {
+  const source = `${projectBundleFixture()}\nconst codexFixtureExport=1;export{codexFixtureExport as fixture};\n//# sourceMappingURL=app-shared.js.map`;
+  const patched = applySidebarProjectNameStylePatch(source);
+  assert.notEqual(patched, source);
+  assert.ok(patched.indexOf(RUNTIME_MARKER) < patched.lastIndexOf("export{"));
+  assert.match(patched, /export\{codexFixtureExport as fixture\};\n\/\/# sourceMappingURL=app-shared\.js\.map$/u);
+  assert.equal(applySidebarProjectNameStylePatch(patched), patched);
 });
 
 test("sidebar project name selector follows the semantic project-row marquee contract", () => {

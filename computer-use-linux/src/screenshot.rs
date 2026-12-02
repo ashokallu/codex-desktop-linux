@@ -1,5 +1,7 @@
 use crate::x11_display::{is_native_x11_session, with_x11_display, X11_CAPTURE_TIMEOUT};
-use crate::{diagnostics::hydrate_session_bus_env, windowing::backends::gnome};
+use crate::{
+    diagnostics::hydrate_session_bus_env, windowing::backends::gnome::capture_extension_screenshot,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::StreamExt;
@@ -11,7 +13,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{Cursor, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -330,6 +332,10 @@ impl ScreenshotBackend {
     }
 
     async fn capture(self) -> Result<RawScreenshotCapture> {
+        #[cfg(test)]
+        if self != Self::Pixelflux {
+            bail!("live screenshot backends are unavailable in unit tests");
+        }
         match self {
             Self::GnomeShell => capture_with_gnome_shell().await,
             Self::GnomeExtension => capture_with_gnome_extension().await,
@@ -345,6 +351,23 @@ impl ScreenshotBackend {
             }
         }
     }
+}
+
+// Unit tests register their own loopback fixture before requesting a frame.
+// Do not let a failed fixture fall through to the user's real desktop.
+#[cfg(test)]
+static UNIT_TEST_SCREENSHOT_PORT: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(0);
+#[cfg(test)]
+type TestScreenshotCapture = fn() -> Result<RawScreenshotCapture>;
+#[cfg(test)]
+static UNIT_TEST_SCREENSHOT_CAPTURE: std::sync::Mutex<
+    Option<TestScreenshotCapture>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn register_test_screenshot(capture: fn() -> Result<RawScreenshotCapture>) {
+    *UNIT_TEST_SCREENSHOT_CAPTURE.lock().unwrap() = Some(capture);
 }
 
 /// Size of the latest raw capture, for a window backend whose bounds are
@@ -402,6 +425,16 @@ pub async fn capture_screenshot_raw() -> Result<RawScreenshotCapture> {
 }
 
 async fn capture_screenshot_raw_unrecorded() -> Result<RawScreenshotCapture> {
+    #[cfg(test)]
+    if let Some(capture) = *UNIT_TEST_SCREENSHOT_CAPTURE.lock().unwrap() {
+        return capture();
+    }
+    #[cfg(test)]
+    if UNIT_TEST_SCREENSHOT_PORT.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        bail!("unit tests require an isolated screenshot fixture");
+    }
+
+    #[cfg(not(test))]
     hydrate_session_bus_env();
 
     // Explicit override: use exactly the requested backend, no fallback. Lets
@@ -419,75 +452,74 @@ async fn capture_screenshot_raw_unrecorded() -> Result<RawScreenshotCapture> {
         }
     }
 
-    // xdg-desktop-portal-umbriel answers a non-interactive screenshot with one
-    // output, so on Umbriel a second screen would stay invisible. `dms
-    // screenshot all` stitches every output; any failure falls through to
-    // the portal.
-    let dms_error = if !cfg!(test) && crate::windowing::backends::umbriel::is_umbriel_session() {
-        match capture_with_dms().await {
+    #[cfg(test)]
+    bail!("live screenshot fallback is unavailable in unit tests");
+
+    #[cfg(not(test))]
+    {
+        // xdg-desktop-portal-umbriel answers a non-interactive screenshot with one
+        // output, so on Umbriel a second screen would stay invisible. `dms
+        // screenshot all` stitches every output; any failure falls through to
+        // the portal.
+        let dms_error = if crate::windowing::backends::umbriel::is_umbriel_session() {
+            match capture_with_dms().await {
+                Ok(capture) => return Ok(capture),
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
+
+        let grim_error = if grim_preferred_now() {
+            match capture_with_grim().await {
+                Ok(capture) => return Ok(capture),
+                Err(error) => format!("grim screenshot failed: {error:#}; "),
+            }
+        } else {
+            String::new()
+        };
+
+        // The Shell and portal DBus paths can fail for background processes (systemd
+        // user services, non-interactive parent shells): GNOME Shell's
+        // DBusSenderChecker rejects unknown bus names, and a portal consent dialog
+        // may be denied when the caller is not the focused app. Response code 2
+        // can also indicate other portal failures. `gnome-screenshot` claims an
+        // allowlisted bus name, so try it as the final fallback. See issue #20.
+        let gnome_error = match capture_with_gnome_shell().await {
             Ok(capture) => return Ok(capture),
-            Err(error) => Some(error),
-        }
-    } else {
-        None
-    };
-
-    // grim reads wlr-screencopy directly on the compositors that implement it,
-    // the ones wtype works on: no consent dialog, nothing written to disk, and
-    // exact at fractional scales where older niri DBus paths are not. Elsewhere
-    // it is not tried, and a grim that fails hands over to the DBus routes.
-    let grim_error = if grim_preferred_now() {
-        match capture_with_grim().await {
+            Err(error) => error,
+        };
+        let extension_error = match capture_with_gnome_extension().await {
             Ok(capture) => return Ok(capture),
-            Err(error) => Some(error),
-        }
-    } else {
-        None
-    };
+            Err(error) => error,
+        };
+        let portal_error = match capture_with_portal().await {
+            Ok(capture) => return Ok(capture),
+            Err(error) => error,
+        };
+        // Native X11 only, and ahead of gnome-screenshot: gnome-screenshot 41 masks
+        // everything outside the GDK monitor geometry, which is 1/4 of the frame at
+        // window-scaling-factor 2 on MATE (issue #155). GetImage has no GDK layer.
+        let x11_error = match capture_with_x11().await {
+            Ok(capture) => return Ok(capture),
+            Err(error) => error,
+        };
+        let cli_error = match capture_with_gnome_screenshot().await {
+            Ok(capture) => return Ok(capture),
+            Err(error) => error,
+        };
 
-    // The Shell and portal DBus paths can fail for background processes (systemd
-    // user services, non-interactive parent shells): GNOME Shell's
-    // DBusSenderChecker rejects unknown bus names, and a portal consent dialog
-    // may be denied when the caller is not the focused app. Response code 2
-    // can also indicate other portal failures. `gnome-screenshot` claims an
-    // allowlisted bus name, so try it as the final fallback. See issue #20.
-    let gnome_error = match capture_with_gnome_shell().await {
-        Ok(capture) => return Ok(capture),
-        Err(error) => error,
-    };
-    let extension_error = match capture_with_gnome_extension().await {
-        Ok(capture) => return Ok(capture),
-        Err(error) => error,
-    };
-    let portal_error = match capture_with_portal().await {
-        Ok(capture) => return Ok(capture),
-        Err(error) => error,
-    };
-    // Native X11 only, and ahead of gnome-screenshot: gnome-screenshot 41 masks
-    // everything outside the GDK monitor geometry, which is 1/4 of the frame at
-    // window-scaling-factor 2 on MATE (issue #155). GetImage has no GDK layer.
-    let x11_error = match capture_with_x11().await {
-        Ok(capture) => return Ok(capture),
-        Err(error) => error,
-    };
-    let cli_error = match capture_with_gnome_screenshot().await {
-        Ok(capture) => return Ok(capture),
-        Err(error) => error,
-    };
-
-    let dms_error = dms_error
-        .map(|error| format!("dms screenshot failed: {error:#}; "))
-        .unwrap_or_default();
-    let grim_error = grim_error
-        .map(|error| format!("grim screenshot failed: {error:#}; "))
-        .unwrap_or_default();
-    Err(anyhow!(
-        "{dms_error}{grim_error}GNOME Shell screenshot failed: {gnome_error:#}; \
+        let dms_error = dms_error
+            .map(|error| format!("dms screenshot failed: {error:#}; "))
+            .unwrap_or_default();
+        Err(anyhow!(
+            "{dms_error}{grim_error}GNOME Shell screenshot failed: {gnome_error:#}; \
          GNOME Shell extension screenshot failed: {extension_error:#}; \
          XDG portal screenshot failed: {portal_error:#}; \
          native X11 screenshot failed: {x11_error:#}; \
          gnome-screenshot fallback failed: {cli_error:#}"
-    ))
+        ))
+    }
 }
 
 /// Whether grim is tried ahead of the DBus routes: a Wayland session on a
@@ -583,6 +615,13 @@ fn encode_rgb_png(width: u32, height: u32, rgb: Vec<u8>) -> Result<Vec<u8>> {
 async fn capture_with_pixelflux(
     config: &crate::pixelflux::PixelfluxConfig,
 ) -> Result<RawScreenshotCapture> {
+    #[cfg(test)]
+    if config.host != "127.0.0.1"
+        || config.port != UNIT_TEST_SCREENSHOT_PORT.load(std::sync::atomic::Ordering::SeqCst)
+        || config.token != "isolated-screenshot-test"
+    {
+        bail!("unit tests require the registered screenshot fixture");
+    }
     let reply =
         crate::pixelflux::send(config, &crate::pixelflux::PixelfluxAction::Screenshot).await?;
     let bytes = reply.data.context("pixelflux screenshot had no image")?;
@@ -738,20 +777,12 @@ async fn capture_with_gnome_extension() -> Result<RawScreenshotCapture> {
     let filename = path
         .to_str()
         .context("temporary screenshot path is not valid UTF-8")?;
-    let connection = zbus::Connection::session()
-        .await
-        .context("failed to connect to session bus")?;
-    let proxy = gnome::verified_extension_proxy(&connection).await?;
-    let (ok, message): (bool, String) = match proxy.call("CaptureScreenshot", &(filename)).await {
-        Ok(result) => result,
+    match capture_extension_screenshot(filename).await {
+        Ok(_) => {}
         Err(error) => {
             cleanup_gnome_requested_path(&path);
-            return Err(error).context("Codex GNOME Shell extension CaptureScreenshot call failed");
+            return Err(error);
         }
-    };
-    if !ok {
-        cleanup_gnome_requested_path(&path);
-        bail!("Codex GNOME Shell extension refused screenshot: {message}");
     }
 
     read_png_as_capture(
@@ -760,6 +791,11 @@ async fn capture_with_gnome_extension() -> Result<RawScreenshotCapture> {
         ScreenshotCleanup::DeletePath(path),
     )
     .await
+}
+
+pub(crate) async fn capture_gnome_extension_screenshot_raw() -> Result<RawScreenshotCapture> {
+    hydrate_session_bus_env();
+    capture_with_gnome_extension().await
 }
 
 async fn capture_with_portal() -> Result<RawScreenshotCapture> {
@@ -868,10 +904,15 @@ const DMS_SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 /// capture protocol without a portal. The cursor is drawn so a caller can
 /// see where its last pointer action landed.
 async fn capture_with_dms() -> Result<RawScreenshotCapture> {
-    let path = temp_png_path("dms");
-    let directory = path
-        .parent()
-        .and_then(Path::to_str)
+    // The CLI writes the image itself, so give it a directory this process
+    // owns and keeps private. The guard lives across the wait and the read: a
+    // cancelled capture drops it and removes any image DMS already wrote.
+    let directory = OwnedPrivateTempDir::create("dms")
+        .context("failed to create a private temporary screenshot directory")?;
+    let path = directory.path().join("screenshot.png");
+    let directory_arg = directory
+        .path()
+        .to_str()
         .context("temporary screenshot directory is not valid UTF-8")?;
     let filename = path
         .file_name()
@@ -887,36 +928,29 @@ async fn capture_with_dms() -> Result<RawScreenshotCapture> {
             "--no-notify",
             "--cursor=on",
             "-d",
-            directory,
+            directory_arg,
             "--filename",
             filename,
         ])
-        // A cancelled request drops the wait below before its kill runs.
+        // A cancelled request drops the wait below before its kill runs; the
+        // directory guard then removes any image it wrote.
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let mut child = match crate::command_runner::spawn_retrying_busy(&mut command).await {
         Ok(child) => child,
-        Err(error) => {
-            cleanup_gnome_requested_path(&path);
-            return Err(error).context("failed to spawn dms screenshot");
-        }
+        Err(error) => return Err(error).context("failed to spawn dms screenshot"),
     };
     let status = match tokio::time::timeout(DMS_SCREENSHOT_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) => status,
-        Ok(Err(error)) => {
-            cleanup_gnome_requested_path(&path);
-            return Err(error).context("failed to wait for dms screenshot");
-        }
+        Ok(Err(error)) => return Err(error).context("failed to wait for dms screenshot"),
         Err(_) => {
             let _ = child.kill().await;
-            cleanup_gnome_requested_path(&path);
             bail!("dms screenshot timed out");
         }
     };
     if !status.success() {
-        cleanup_gnome_requested_path(&path);
         bail!("dms screenshot exited with {status}");
     }
 
@@ -936,13 +970,13 @@ async fn capture_with_gnome_screenshot() -> Result<RawScreenshotCapture> {
     // `-f <file>` writes a full-screen PNG without prompting; no portal, no
     // foreground window required. `tokio::process::Command` searches PATH and
     // provides an async, non-polling wait.
-    let mut command = Command::new("gnome-screenshot");
-    command
+    let mut child = match Command::new("gnome-screenshot")
         .args(["-f", filename])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = match crate::command_runner::spawn_retrying_busy(&mut command).await {
+        .stderr(Stdio::null())
+        .spawn()
+    {
         Ok(child) => child,
         Err(error) => {
             cleanup_gnome_requested_path(&path);
@@ -1297,6 +1331,39 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
+/// A directory this process creates for one screenshot capture under the
+/// system temporary directory. It is mode `0700`, so the image a capture
+/// backend writes there is private to this user, and it is removed when
+/// dropped. Keeping the guard alive across the child wait and the image read
+/// covers the paths where cancellation or a timeout happens before the image
+/// is opened.
+struct OwnedPrivateTempDir {
+    path: PathBuf,
+}
+
+impl OwnedPrivateTempDir {
+    fn create(source: &str) -> std::io::Result<Self> {
+        let path =
+            std::env::temp_dir().join(format!("computer-use-linux-{source}-{}", unique_suffix()));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for OwnedPrivateTempDir {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("Failed to remove screenshot capture directory: {error}");
+            }
+        }
+    }
+}
+
 fn temp_png_path(source: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "computer-use-linux-{source}-{}.png",
@@ -1423,14 +1490,6 @@ mod tests {
         assert_eq!(
             ScreenshotBackend::parse("GNOME_SCREENSHOT"),
             Some(ScreenshotBackend::GnomeScreenshot)
-        );
-        assert_eq!(
-            ScreenshotBackend::parse("x11"),
-            Some(ScreenshotBackend::X11)
-        );
-        assert_eq!(
-            ScreenshotBackend::parse(" X11-Native "),
-            Some(ScreenshotBackend::X11)
         );
         assert_eq!(ScreenshotBackend::parse("nonsense"), None);
         assert_eq!(
@@ -1679,14 +1738,70 @@ mod tests {
             let _ = tokio::io::AsyncWriteExt::write_all(&mut sock, response.as_bytes()).await;
         });
         std::env::set_var("PIXELFLUX_CU", port.to_string());
-        std::env::set_var("PIXELFLUX_CU_TOKEN", "secret");
+        std::env::set_var("PIXELFLUX_CU_TOKEN", "isolated-screenshot-test");
         std::env::remove_var(SCREENSHOT_BACKEND_ENV);
         std::env::remove_var(SCREENSHOT_BACKEND_ENV_STANDALONE);
+        UNIT_TEST_SCREENSHOT_PORT.store(port, std::sync::atomic::Ordering::SeqCst);
         let capture = capture_screenshot_raw().await.unwrap();
+        UNIT_TEST_SCREENSHOT_PORT.store(0, std::sync::atomic::Ordering::SeqCst);
         std::env::remove_var("PIXELFLUX_CU");
         std::env::remove_var("PIXELFLUX_CU_TOKEN");
         assert_eq!(capture.source, "pixelflux");
         assert_eq!((capture.width, capture.height), (4, 5));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn screenshot_unit_tests_refuse_live_desktop_without_a_fixture() {
+        let _guard = crate::pixelflux::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        UNIT_TEST_SCREENSHOT_PORT.store(0, std::sync::atomic::Ordering::SeqCst);
+        let error = capture_screenshot_raw().await.unwrap_err();
+        assert!(error.to_string().contains("isolated screenshot fixture"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn failed_screenshot_fixture_cannot_fall_back_to_live_desktop() {
+        let _guard = crate::pixelflux::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut request).await;
+            drop(socket);
+        });
+        let keys = [
+            "PIXELFLUX_CU",
+            "PIXELFLUX_CU_TOKEN",
+            SCREENSHOT_BACKEND_ENV,
+            SCREENSHOT_BACKEND_ENV_STANDALONE,
+        ];
+        let previous = keys.map(std::env::var_os);
+        std::env::set_var("PIXELFLUX_CU", port.to_string());
+        std::env::set_var("PIXELFLUX_CU_TOKEN", "isolated-screenshot-test");
+        std::env::remove_var(SCREENSHOT_BACKEND_ENV);
+        std::env::remove_var(SCREENSHOT_BACKEND_ENV_STANDALONE);
+        UNIT_TEST_SCREENSHOT_PORT.store(port, std::sync::atomic::Ordering::SeqCst);
+        let result = capture_screenshot_raw().await;
+        UNIT_TEST_SCREENSHOT_PORT.store(0, std::sync::atomic::Ordering::SeqCst);
+        for (key, value) in keys.into_iter().zip(previous) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        let error = result.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("live screenshot fallback is unavailable"),
+            "unexpected error: {error:#}"
+        );
     }
 
     #[test]

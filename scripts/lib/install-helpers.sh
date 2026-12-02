@@ -43,7 +43,6 @@ trap 'error "Failed at line $LINENO (exit code $?)"' ERR
 
 FRESH_INSTALL=0
 PROVIDED_UPSTREAM_DEB_PATH="${UPSTREAM_DEB:-}"
-SKIP_OAI_OFFICIAL_SIG_VERIFICATION=0
 INSPECT_ONLY=0
 REPORT_DIR=""
 
@@ -54,7 +53,6 @@ Usage: ./install.sh [OPTIONS] [path/to/chatgpt_*.deb]
 Builds the custom distribution from OpenAI's official Linux package. With no
 path, the package is resolved through signed stable APT metadata. Local packages
 are verified against that metadata too, without prompting or reading user input.
-Only the explicit skip flag selects an unverified local build.
 
 Options:
   -h, --help     Show this help message and exit
@@ -62,15 +60,12 @@ Options:
   --inspect      Inspect the package and write reports without installing
   --report-dir DIR
                  Directory for --inspect reports (default: ./dist-next/rebuild)
-  --skip-oai-official-sig-verification
-                 Skip signed repository verification for a supplied local .deb
-                 for this invocation only; structural checks still apply
 
 Environment variables:
   CODEX_INSTALL_DIR   Override the install directory (default: ./codex-app)
   CODEX_INSTALL_ALLOW_RUNNING=1
                       Allow overwriting INSTALL_DIR while Codex is running
-  CODEX_APP_ID        Override Linux app id/bin identity (default: codex-desktop)
+  CODEX_APP_ID        Override Linux app id/bin identity (default: rosterloom)
   CODEX_APP_DISPLAY_NAME
                       Override display name (default: ChatGPT Community)
   UPSTREAM_DEB        Equivalent to the optional positional .deb path
@@ -98,9 +93,6 @@ parse_args() {
             --inspect)
                 INSPECT_ONLY=1
                 ;;
-            --skip-oai-official-sig-verification)
-                SKIP_OAI_OFFICIAL_SIG_VERIFICATION=1
-                ;;
             --report-dir)
                 shift
                 [ $# -gt 0 ] || error "--report-dir requires a directory"
@@ -127,9 +119,6 @@ parse_args() {
         esac
         shift
     done
-    if [ "${SKIP_OAI_OFFICIAL_SIG_VERIFICATION:-0}" -eq 1 ] && [ -z "$PROVIDED_UPSTREAM_DEB_PATH" ]; then
-        error "--skip-oai-official-sig-verification requires a local .deb path or UPSTREAM_DEB"
-    fi
 }
 
 validate_app_identity() {
@@ -175,6 +164,8 @@ $(dependency_help)"
             "Install npm (Debian/Ubuntu: sudo apt install npm) or ensure the version-manager" \
             "Node bin directory is on PATH for this shell/service."
     fi
+
+    sigchld_guard_dependency_warning
 
     info "All system dependencies found"
 }

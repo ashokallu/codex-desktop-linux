@@ -1,0 +1,422 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const test = require("node:test");
+const {
+  enabledLinuxFeatureInstallPlan,
+  loadEnabledLinuxFeatures,
+} = require("../../scripts/lib/linux-features.js");
+
+const featureDir = __dirname;
+const repoDir = path.resolve(featureDir, "../..");
+const patchPath = path.join(featureDir, "codex-0.171.0.patch");
+const candidateVersion = "codex-cli 0.171.0";
+const upstreamVersion = "codex-cli 0.173.0-alpha.4.1";
+
+function run(command, args, options = {}) {
+  return spawnSync(command, args, { encoding: "utf8", ...options });
+}
+
+function writeFakeCodex(filePath, marker, version = candidateVersion) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `#!/usr/bin/env bash\nif [ "\${1:-}" = "--version" ]; then printf '%s\\n' '${version}'; else printf '%s\\n' '${marker}'; fi\n`, { mode: 0o755 });
+}
+
+function writeSourceProvenance(binaryPath) {
+  const sha256 = candidateSha256(binaryPath);
+  fs.writeFileSync(
+    path.join(path.dirname(binaryPath), "source-provenance.json"),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      tag: "rust-v0.171.0",
+      commit: "ccf9be8cc458bd6b8336fe84d68d8893f2691a5e",
+      patchSha256: require("node:crypto")
+        .createHash("sha256")
+        .update(fs.readFileSync(patchPath))
+        .update(fs.readFileSync(path.join(featureDir, "../project-codex-skills-only/codex-0.171.0.patch")))
+        .digest("hex"),
+      sha256,
+    })}\n`,
+    { mode: 0o600 },
+  );
+}
+
+function candidateSha256(binaryPath) {
+  return require("node:crypto")
+    .createHash("sha256")
+    .update(fs.readFileSync(binaryPath))
+    .digest("hex");
+}
+
+test("manifest is opt-in, depends on attention alerts, and owns only staging plus one launcher hook", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(featureDir, "feature.json"), "utf8"));
+  assert.equal(manifest.id, "structured-user-decisions");
+  assert.equal(manifest.defaultEnabled, false);
+  assert.deepEqual(manifest.requires, ["attention-alerts"]);
+  assert.deepEqual(manifest.entrypoints, { stageHook: "./stage.sh" });
+  assert.deepEqual(manifest.runtimeHooks, {
+    launcher: { source: "launcher-hook.sh", name: "enable.sh", mode: "0755" },
+  });
+});
+
+test("feature composition expands attention alerts before the decision feature", () => {
+  const options = {
+    featuresRoot: path.join(repoDir, "linux-features"),
+    enabledFeatureIds: ["structured-user-decisions"],
+  };
+  assert.deepEqual(
+    loadEnabledLinuxFeatures(options).map((feature) => feature.id),
+    ["attention-alerts", "structured-user-decisions"],
+  );
+  assert.deepEqual(
+    enabledLinuxFeatureInstallPlan(options).runtimeHooks.map((hook) => [hook.id, hook.key]),
+    [["structured-user-decisions", "launcher"]],
+  );
+});
+
+test("source build is pinned and staging never invokes Cargo", () => {
+  const build = fs.readFileSync(path.join(featureDir, "build-source.sh"), "utf8");
+  const stage = fs.readFileSync(path.join(featureDir, "stage.sh"), "utf8");
+  const patch = fs.readFileSync(patchPath, "utf8");
+  assert.match(build, /rust-v0\.171\.0/);
+  assert.match(build, /ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/);
+  assert.equal(fs.readFileSync(path.join(featureDir, "rust-toolchain-version"), "utf8").trim(), "1.99.1");
+  assert.match(build, /rustc \$required_rust/);
+  assert.match(build, /git -C "\$source_dir" apply --check/);
+  assert.match(build, /cargo build/);
+  assert.match(build, /--release/);
+  assert.match(build, /source-provenance\.json/);
+  assert.doesNotMatch(stage, /cargo\s+(?:build|install)/);
+  assert.match(stage, /codex\.upstream/);
+  assert.match(stage, /mv -f "\$temporary" "\$target_binary"/);
+  assert.match(patch, /const GIVE_FEEDBACK_LABEL: &str = "Give feedback"/);
+  assert.match(patch, /InitialResponse::RequestFeedback/);
+  assert.match(patch, /DecisionDisposition::Feedback/);
+  assert.match(patch, /if should_record_guardian_evidence\(&resolution\)/);
+  assert.match(patch, /resolution\.disposition != DecisionDisposition::Feedback/);
+  assert.match(patch, /schema_version: JOURNAL_SCHEMA_VERSION/);
+  assert.match(patch, /let question = decision_question_text\(args\);/);
+  assert.match(
+    patch,
+    /What would you like changed about the action described above\?/,
+  );
+  assert.doesNotMatch(patch, /Decision: \{\}\\nVersion: \{\}/);
+  assert.doesNotMatch(patch, /Authorize only the exact decision/);
+});
+
+test("launcher enables only the explicit runtime gate", () => {
+  const result = run("bash", [path.join(featureDir, "launcher-hook.sh")]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "env CODEX_STRUCTURED_USER_DECISIONS_ENABLED=1\n");
+});
+
+test("stage fails closed without the prebuilt binary", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "structured-decisions-missing-"));
+  try {
+    const result = run("bash", [path.join(featureDir, "stage.sh")], {
+      env: {
+        ...process.env,
+        SCRIPT_DIR: repoDir,
+        INSTALL_DIR: path.join(root, "install"),
+        CODEX_STRUCTURED_USER_DECISIONS_SOURCE: path.join(root, "missing"),
+      },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /require a prebuilt source-pinned CLI/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const stageIds of [["structured-user-decisions"], ["project-codex-skills-only"], ["structured-user-decisions", "project-codex-skills-only"], ["project-codex-skills-only", "structured-user-decisions"]]) {
+test(`composed staging preserves upstream and provenance: ${stageIds.join(",")}`, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "structured-decisions-stage-"));
+  const installDir = path.join(root, "install");
+  const upstream = path.join(installDir, "resources", "codex");
+  const source = path.join(root, "patched-codex");
+  try {
+    writeFakeCodex(upstream, "upstream", upstreamVersion);
+    const upstreamSha256 = candidateSha256(upstream);
+    writeFakeCodex(source, "patched");
+    writeSourceProvenance(source);
+    for (const stageId of stageIds) {
+    const result = run("bash", [path.join(repoDir, "linux-features", stageId, "stage.sh")], {
+      env: {
+        ...process.env,
+        SCRIPT_DIR: repoDir,
+        INSTALL_DIR: installDir,
+        CODEX_STRUCTURED_USER_DECISIONS_SOURCE: source,
+        CODEX_STRUCTURED_USER_DECISIONS_EXPECTED_SHA256: candidateSha256(source),
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    }
+    const stateDir = path.join(installDir, ".codex-linux", "features", "structured-user-decisions");
+    assert.equal(run(upstream, []).stdout, "patched\n");
+    assert.equal(run(path.join(stateDir, "codex.upstream"), []).stdout, "upstream\n");
+    assert.equal(run(path.join(stateDir, "codex.upstream"), ["--version"]).stdout, `${upstreamVersion}\n`);
+    assert.equal(run(upstream, ["--version"]).stdout, `${candidateVersion}\n`);
+    assert.equal(candidateSha256(path.join(stateDir, "codex.upstream")), upstreamSha256);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(stateDir, "upstream-provenance.json"), "utf8")),
+      { schemaVersion: 1, version: upstreamVersion, sha256: upstreamSha256 });
+    assert.equal(fs.statSync(upstream).mode & 0o777, 0o755);
+    assert.equal(fs.statSync(stateDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(stateDir, "source-provenance.json")).mode & 0o777, 0o600);
+    const provenance = JSON.parse(fs.readFileSync(path.join(stateDir, "source-provenance.json"), "utf8"));
+    assert.equal(provenance.schemaVersion, 1);
+    assert.equal(provenance.tag, "rust-v0.171.0");
+    assert.equal(provenance.commit, "ccf9be8cc458bd6b8336fe84d68d8893f2691a5e");
+    assert.match(provenance.patchSha256, /^[0-9a-f]{64}$/);
+    assert.match(provenance.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(fs.readdirSync(path.join(installDir, "resources")).some((name) => name.includes(".tmp.")), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+}
+
+test("stage rejects a source binary without exact build provenance", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "structured-decisions-provenance-"));
+  const installDir = path.join(root, "install");
+  const upstream = path.join(installDir, "resources", "codex");
+  const source = path.join(root, "patched-codex");
+  try {
+    writeFakeCodex(upstream, "upstream", upstreamVersion);
+    writeFakeCodex(source, "patched");
+    writeSourceProvenance(source);
+    const provenance = path.join(root, "source-provenance.json");
+    const parsed = JSON.parse(fs.readFileSync(provenance, "utf8"));
+    parsed.commit = "0".repeat(40);
+    fs.writeFileSync(provenance, `${JSON.stringify(parsed)}\n`);
+    const result = run("bash", [path.join(featureDir, "stage.sh")], {
+      env: {
+        ...process.env,
+        SCRIPT_DIR: repoDir,
+        INSTALL_DIR: installDir,
+        CODEX_STRUCTURED_USER_DECISIONS_SOURCE: source,
+        CODEX_STRUCTURED_USER_DECISIONS_EXPECTED_SHA256: candidateSha256(source),
+      },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /source provenance mismatch/);
+    assert.equal(run(upstream, []).stdout, "upstream\n");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stage rejects a forged self-consistent receipt before executing the candidate", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "structured-decisions-forged-"));
+  const installDir = path.join(root, "install");
+  const upstream = path.join(installDir, "resources", "codex");
+  const trusted = path.join(root, "trusted", "codex");
+  const forged = path.join(root, "forged", "codex");
+  const executed = path.join(root, "forged-executed");
+  try {
+    writeFakeCodex(upstream, "upstream", upstreamVersion);
+    writeFakeCodex(trusted, "trusted");
+    fs.mkdirSync(path.dirname(forged), { recursive: true });
+    fs.writeFileSync(
+      forged,
+      `#!/usr/bin/env bash\nprintf x >${JSON.stringify(executed)}\nprintf '%s\\n' 'codex-cli 0.171.0'\n`,
+      { mode: 0o755 },
+    );
+    writeSourceProvenance(forged);
+    const result = run("bash", [path.join(featureDir, "stage.sh")], {
+      env: {
+        ...process.env,
+        SCRIPT_DIR: repoDir,
+        INSTALL_DIR: installDir,
+        CODEX_STRUCTURED_USER_DECISIONS_SOURCE: forged,
+        CODEX_STRUCTURED_USER_DECISIONS_PROVENANCE: path.join(
+          path.dirname(forged),
+          "source-provenance.json",
+        ),
+        CODEX_STRUCTURED_USER_DECISIONS_EXPECTED_SHA256: candidateSha256(trusted),
+      },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /candidate digest mismatch/);
+    assert.equal(fs.existsSync(executed), false);
+    assert.equal(run(upstream, []).stdout, "upstream\n");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stage executes and installs the same digest-bound immutable copy", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "structured-decisions-swap-"));
+  const installDir = path.join(root, "install");
+  const upstream = path.join(installDir, "resources", "codex");
+  const source = path.join(root, "candidate", "codex");
+  try {
+    writeFakeCodex(upstream, "upstream", upstreamVersion);
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    fs.writeFileSync(
+      source,
+      `#!/usr/bin/env bash\nif [ "\${1:-}" = "--version" ]; then printf '%s\\n' changed >${JSON.stringify(source)}; chmod 0755 ${JSON.stringify(source)}; printf '%s\\n' 'codex-cli 0.171.0'; fi\n`,
+      { mode: 0o755 },
+    );
+    writeSourceProvenance(source);
+    const expectedSha256 = candidateSha256(source);
+    const result = run("bash", [path.join(featureDir, "stage.sh")], {
+      env: {
+        ...process.env,
+        SCRIPT_DIR: repoDir,
+        INSTALL_DIR: installDir,
+        CODEX_STRUCTURED_USER_DECISIONS_SOURCE: source,
+        CODEX_STRUCTURED_USER_DECISIONS_EXPECTED_SHA256: expectedSha256,
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.notEqual(candidateSha256(source), expectedSha256);
+    assert.equal(candidateSha256(upstream), expectedSha256);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("tracked patch applies to the exact clean source when supplied", { skip: !process.env.CODEX_STRUCTURED_USER_DECISIONS_TEST_SOURCE }, () => {
+  assert.equal(fs.existsSync(patchPath), true);
+  const source = process.env.CODEX_STRUCTURED_USER_DECISIONS_TEST_SOURCE;
+  assert.equal(run("git", ["-C", source, "rev-parse", "HEAD"]).stdout.trim(), "ccf9be8cc458bd6b8336fe84d68d8893f2691a5e");
+  const result = run("git", ["-C", source, "apply", "--check", patchPath]);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+for (const [name,fixtureUpstreamVersion,fixtureCandidateVersion] of [
+  ["superseded patch upstream", "codex-cli 0.160.0", "codex-cli 0.171.0"],
+  ["superseded upstream", "codex-cli 0.159.2", "codex-cli 0.171.0"],
+  ["prior signed stable upstream", "codex-cli 0.159.0-alpha.12.1", "codex-cli 0.171.0"],
+  ["superseded signed stable upstream", "codex-cli 0.162.0-alpha.2", "codex-cli 0.171.0"],
+  ["previous signed stable upstream", "codex-cli 0.162.0-alpha.17.2", "codex-cli 0.171.0"],
+  ["superseded 26.1013 upstream", "codex-cli 0.163.0-alpha.10.2", "codex-cli 0.171.0"],
+  ["superseded 26.1016 upstream", "codex-cli 0.163.0-alpha.11", "codex-cli 0.171.0"],
+  ["superseded 26.1021 upstream", "codex-cli 0.164.0-alpha.11.1", "codex-cli 0.171.0"],
+  ["previous signed upstream", "codex-cli 0.166.0-alpha.6", "codex-cli 0.171.0"],
+  ["superseded signed upstream", "codex-cli 0.167.0-alpha.4.1", candidateVersion],
+  ["previous candidate", upstreamVersion, "codex-cli 0.166.0-alpha.6"],
+  ["wrong candidate", upstreamVersion, "codex-cli 0.159.2"],
+  ["prior structured candidate", upstreamVersion, "codex-cli 0.167.0-alpha.3.2"],
+]) {
+  test(`staging rejects ${name} without replacing upstream`, () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "structured-decisions-versions-"));
+    try {
+      const installDir = path.join(root, "install");
+      const upstream = path.join(installDir, "resources", "codex");
+      const source = path.join(root, "candidate", "codex");
+      writeFakeCodex(upstream, "upstream", fixtureUpstreamVersion);
+      writeFakeCodex(source, "candidate", fixtureCandidateVersion);
+      writeSourceProvenance(source);
+      const original = fs.readFileSync(upstream);
+      const result = run("bash", [path.join(featureDir, "stage.sh")], {
+        env: { ...process.env, SCRIPT_DIR: repoDir, INSTALL_DIR: installDir,
+          CODEX_STRUCTURED_USER_DECISIONS_SOURCE: source,
+          CODEX_STRUCTURED_USER_DECISIONS_EXPECTED_SHA256: candidateSha256(source) },
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /CLI version mismatch/);
+      assert.deepEqual(fs.readFileSync(upstream), original);
+      assert.equal(fs.existsSync(path.join(installDir, ".codex-linux", "features", "structured-user-decisions", "codex.upstream")), false);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+for (const target of ["backup", "candidate"]) {
+  test(`repeated staging rejects a changed ${target}`, () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "structured-decisions-repeat-"));
+    try {
+      const installDir = path.join(root, "install");
+      const upstream = path.join(installDir, "resources", "codex");
+      const source = path.join(root, "candidate", "codex");
+      writeFakeCodex(upstream, "upstream", upstreamVersion);
+      writeFakeCodex(source, "candidate");
+      writeSourceProvenance(source);
+      const options = { env: { ...process.env, SCRIPT_DIR: repoDir, INSTALL_DIR: installDir,
+        CODEX_STRUCTURED_USER_DECISIONS_SOURCE: source,
+        CODEX_STRUCTURED_USER_DECISIONS_EXPECTED_SHA256: candidateSha256(source) } };
+      assert.equal(run("bash", [path.join(featureDir, "stage.sh")], options).status, 0);
+      const backup = path.join(installDir, ".codex-linux", "features", "structured-user-decisions", "codex.upstream");
+      writeFakeCodex(target === "backup" ? backup : upstream, "changed", target === "backup" ? upstreamVersion : candidateVersion);
+      const before = [fs.readFileSync(upstream), fs.readFileSync(backup)];
+      const result = run("bash", [path.join(featureDir, "stage.sh")], options);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, target === "backup" ? /upstream backup is invalid/ : /not the exact digest-bound CLI/);
+      assert.deepEqual([fs.readFileSync(upstream), fs.readFileSync(backup)], before);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+for (const [name, mutate] of [
+  ["version", value => { value.version = "codex-cli 0.167.0-alpha.3.2"; }],
+  ["digest", value => { value.sha256 = "0".repeat(64); }],
+  ["extra field", value => { value.extra = true; }],
+]) {
+  test(`repeated staging rejects changed upstream provenance ${name}`, () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "structured-decisions-upstream-receipt-"));
+    try {
+      const installDir = path.join(root, "install");
+      const upstream = path.join(installDir, "resources", "codex");
+      const source = path.join(root, "candidate", "codex");
+      writeFakeCodex(upstream, "upstream", upstreamVersion);
+      writeFakeCodex(source, "candidate");
+      writeSourceProvenance(source);
+      const options = { env: { ...process.env, SCRIPT_DIR: repoDir, INSTALL_DIR: installDir,
+        CODEX_STRUCTURED_USER_DECISIONS_SOURCE: source,
+        CODEX_STRUCTURED_USER_DECISIONS_EXPECTED_SHA256: candidateSha256(source) } };
+      assert.equal(run("bash", [path.join(featureDir, "stage.sh")], options).status, 0);
+      const stateDir = path.join(installDir, ".codex-linux", "features", "structured-user-decisions");
+      const backup = path.join(stateDir, "codex.upstream");
+      const receipt = path.join(stateDir, "upstream-provenance.json");
+      const value = JSON.parse(fs.readFileSync(receipt, "utf8"));
+      mutate(value);
+      fs.writeFileSync(receipt, JSON.stringify(value));
+      const before = [fs.readFileSync(upstream), fs.readFileSync(backup), fs.readFileSync(receipt)];
+      const result = run("bash", [path.join(featureDir, "stage.sh")], options);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /upstream backup is invalid/);
+      assert.deepEqual([fs.readFileSync(upstream), fs.readFileSync(backup), fs.readFileSync(receipt)], before);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+test("bundled CLI readiness stops a mismatched signed input before app extraction", (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "bundled-cli-readiness-"));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const payload = path.join(scratch, "payload");
+  const bundledCli = path.join(payload, "usr/lib/chatgpt/resources/codex");
+  fs.mkdirSync(path.dirname(bundledCli), { recursive: true });
+  const archive = path.join(scratch, "data.tar");
+  const config = path.join(scratch, "features.json");
+  fs.writeFileSync(config, JSON.stringify({ enabled: ["attention-alerts", "structured-user-decisions"] }));
+
+  const check = (version) => {
+    fs.writeFileSync(bundledCli, "#!/bin/sh\nprintf '%s\\n' '" + version + "'\n", { mode: 0o755 });
+    assert.equal(spawnSync("tar", ["-cf", archive, "-C", payload, "."]).status, 0);
+    return spawnSync("bash", ["-c", [
+      'source "$1/install.sh"',
+      'fixture_archive="$2"',
+      'resolve_upstream_linux_package() { UPSTREAM_DEB_PATH="$fixture_archive"; }',
+      'dpkg-deb() { [ "$1" = --fsys-tarfile ] && cat "$2"; }',
+      'extract_upstream_linux_package() { printf "full extraction reached\\n"; exit 0; }',
+      'if build_from_upstream_package; then exit 0; else exit 1; fi',
+    ].join("\n"), "bundled-cli-readiness", repoDir, archive], {
+      encoding: "utf8",
+      env: { ...process.env, TMPDIR: scratch, CODEX_INSTALLER_SOURCE_ONLY: "1", CODEX_LINUX_FEATURES_CONFIG: config },
+    });
+  };
+
+  const mismatch = check("codex-cli 0.0.0");
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /version mismatch; expected .*found codex-cli 0\.0\.0/);
+  assert.doesNotMatch(mismatch.stdout, /full extraction reached/);
+
+  const compatible = check(upstreamVersion);
+  assert.equal(compatible.status, 0);
+  assert.match(compatible.stdout, /full extraction reached/);
+});

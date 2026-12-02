@@ -210,6 +210,7 @@ test("record-and-replay patch descriptor loads only when feature is enabled", ()
   withTempFeatureConfig(["chronicle-skysight", "record-and-replay"], (root) => {
     const loaded = loadLinuxFeaturePatchDescriptors({ featuresRoot: root });
     assert.deepEqual(loaded.map((descriptor) => descriptor.id), [
+      "feature:chronicle-skysight:linux-chronicle-skysight-plugin-gate",
       "feature:chronicle-skysight:linux-chronicle-skysight-main-bridge",
       "feature:record-and-replay:record-and-replay-plugin-gate",
       "feature:record-and-replay:linux-record-replay-main-bridge",

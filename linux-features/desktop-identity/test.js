@@ -78,22 +78,22 @@ test("feature is disabled until selected", () => {
 });
 
 test("desktop name follows CODEX_APP_ID and rejects unsafe ids", () => {
-  assert.equal(resolveDesktopName({}), "codex-desktop.desktop");
+  assert.equal(resolveDesktopName({}), "rosterloom.desktop");
   assert.equal(resolveDesktopName({ CODEX_APP_ID: "codex-cua-lab" }), "codex-cua-lab.desktop");
   assert.throws(() => resolveDesktopName({ CODEX_APP_ID: "bad/app" }), /CODEX_APP_ID must contain only/);
 });
 
 test("only the upstream desktopName value changes", () => {
-  const result = patchDesktopNameSource(OFFICIAL_PACKAGE_JSON, "codex-desktop.desktop");
+  const result = patchDesktopNameSource(OFFICIAL_PACKAGE_JSON, "rosterloom.desktop");
   assert.equal(result.matched, 1);
   assert.equal(result.changed, 1);
   assert.equal(
     result.source,
-    OFFICIAL_PACKAGE_JSON.replace(`"desktopName": "${UPSTREAM_DESKTOP_NAME}"`, `"desktopName": "codex-desktop.desktop"`),
+    OFFICIAL_PACKAGE_JSON.replace(`"desktopName": "${UPSTREAM_DESKTOP_NAME}"`, `"desktopName": "rosterloom.desktop"`),
   );
-  assert.equal(JSON.parse(result.source).desktopName, "codex-desktop.desktop");
+  assert.equal(JSON.parse(result.source).desktopName, "rosterloom.desktop");
 
-  const again = patchDesktopNameSource(result.source, "codex-desktop.desktop");
+  const again = patchDesktopNameSource(result.source, "rosterloom.desktop");
   assert.deepEqual(again, { source: result.source, matched: 1, changed: 0 });
 });
 
@@ -109,7 +109,7 @@ test("unexpected package metadata fails closed", () => {
     ],
   ];
   for (const [source, reason] of cases) {
-    const result = patchDesktopNameSource(source, "codex-desktop.desktop");
+    const result = patchDesktopNameSource(source, "rosterloom.desktop");
     assert.equal(result.matched, 0, source);
     assert.equal(result.changed, 0, source);
     assert.equal(result.source, source);

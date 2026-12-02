@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-SERVICE_NAME="codex-update-manager.service"
+SERVICE_NAME="rosterloom-update-manager.service"
 
-# A managed package upgrade can be launched by codex-update-manager.service
+# A managed package upgrade can be launched by rosterloom-update-manager.service
 # itself. Stopping that service from this prerm would terminate the privileged
 # apt/dpkg transaction that is replacing the package, leaving root-owned
 # installer processes behind in the user-service cgroup. Keep the running

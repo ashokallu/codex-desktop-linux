@@ -1,6 +1,8 @@
 "use strict";
 
 const fs = require("node:fs");
+
+const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.js");
 const path = require("node:path");
 
 const DEFAULT_MAX_UI_FONT_SIZE = 24;
@@ -130,9 +132,14 @@ function applyUiFontSizePatch(source, context = {}) {
   try {
     if (typeof source !== "string") {
       warn("Asset source is not a string");
+      recordStrategy("extended-ui-font-size", "none");
       return source;
     }
-    if (!enabled(context) || source.includes(RUNTIME_MARKER)) {
+    if (!enabled(context)) {
+      return source;
+    }
+    if (source.includes(RUNTIME_MARKER)) {
+      recordStrategy("extended-ui-font-size", "already-applied");
       return source;
     }
 
@@ -143,25 +150,35 @@ function applyUiFontSizePatch(source, context = {}) {
       if (context.warnOnMissingMarkers === true) {
         warn("Could not find the unique current UI and code font size limits");
       }
+      recordStrategy("extended-ui-font-size", "none");
       return source;
     }
 
     const max = normalizedMaxUiFontSize(context);
+    let patched;
     if (constants.length === 1) {
       const [original, sansMin, sansMax, , codeMin, codeMax] = constants[0];
       const replacement =
         `${sansMin}=11,${sansMax}=${max}/*${RUNTIME_MARKER}*/,${codeMin}=8,${codeMax}=24`;
-      return source.slice(0, constants[0].index) + replacement +
+      patched = source.slice(0, constants[0].index) + replacement +
         source.slice(constants[0].index + original.length);
+    } else {
+      const [original, registry, sansMin, _sansMax, codeMin, codeMax] = objects[0];
+      const replacement =
+        `${registry}={sans:{min:${sansMin},max:${max}/*${RUNTIME_MARKER}*/},` +
+        `code:{min:${codeMin},max:${codeMax}}}`;
+      patched = source.slice(0, objects[0].index) + replacement +
+        source.slice(objects[0].index + original.length);
     }
-    const [original, registry, sansMin, _sansMax, codeMin, codeMax] = objects[0];
-    const replacement =
-      `${registry}={sans:{min:${sansMin},max:${max}/*${RUNTIME_MARKER}*/},` +
-      `code:{min:${codeMin},max:${codeMax}}}`;
-    return source.slice(0, objects[0].index) + replacement +
-      source.slice(objects[0].index + original.length);
+    if (!patched.includes(RUNTIME_MARKER)) {
+      recordStrategy("extended-ui-font-size", "none");
+      return source;
+    }
+    recordStrategy("extended-ui-font-size", "upstream");
+    return patched;
   } catch (error) {
     warn(`Unexpected error: ${error instanceof Error ? error.message : String(error)}`);
+    recordStrategy("extended-ui-font-size", "none");
     return source;
   }
 }
@@ -237,6 +254,7 @@ function applyUiFontSizeAppPatch(extractedDir, context = {}) {
   if (discovery.candidates.length !== EXPECTED_FONT_SIZE_BUNDLE_COUNT) {
     const reason = discovery.reason ?? "Current UI font-size contracts not found";
     warn(reason);
+    recordStrategy("extended-ui-font-size", "none");
     return { matched: 0, changed: 0, reason };
   }
   if (discovery.candidates[0].state === "applied") {
@@ -246,8 +264,10 @@ function applyUiFontSizeAppPatch(extractedDir, context = {}) {
         `Applied UI font-size maximum ${discovery.candidates[0].appliedMax} ` +
         `does not match configured maximum ${configuredMax}`;
       warn(reason);
+      recordStrategy("extended-ui-font-size", "none");
       return { matched: 0, changed: 0, reason };
     }
+    recordStrategy("extended-ui-font-size", "already-applied");
     return {
       matched: EXPECTED_FONT_SIZE_BUNDLE_COUNT,
       changed: 0,
@@ -263,11 +283,13 @@ function applyUiFontSizeAppPatch(extractedDir, context = {}) {
   if (results.some(({ patchedSource, source }) => patchedSource === source)) {
     const reason = "Could not patch every current UI font-size contract";
     warn(reason);
+    recordStrategy("extended-ui-font-size", "none");
     return { matched: 0, changed: 0, reason };
   }
   for (const { filePath, patchedSource } of results) {
     fs.writeFileSync(filePath, patchedSource, "utf8");
   }
+  recordStrategy("extended-ui-font-size", "upstream");
   return {
     matched: EXPECTED_FONT_SIZE_BUNDLE_COUNT,
     changed: EXPECTED_FONT_SIZE_BUNDLE_COUNT,

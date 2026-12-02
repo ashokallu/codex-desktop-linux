@@ -158,7 +158,7 @@ function applyUi(source) {
 }
 
 const descriptors = [
-  { id: "account-switcher-main", phase: "main-bundle", order: 20_970, ciPolicy: "optional", apply: applyMain },
+  { id: "account-switcher-main", phase: "main-bundle", order: 20_969, ciPolicy: "optional", apply: applyMain },
   {
     id: "account-switcher-profile-menu", phase: "webview-asset", order: 20_970, ciPolicy: "optional",
     assetNeedles: ['id:"codex.profileDropdown.settingsPage"', 'id:"codex.profileDropdown.copyUserIdForEmail"', '"avatar-overlay-open"', "onCloseMenu:"],

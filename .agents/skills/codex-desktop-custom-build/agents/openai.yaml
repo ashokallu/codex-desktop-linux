@@ -1,0 +1,4 @@
+interface:
+  display_name: "Custom Codex Desktop Build"
+  short_description: "Maintain and validate ChatGPT Community builds"
+  default_prompt: "Use $codex-desktop-custom-build to inspect or maintain the custom ChatGPT Community build safely."

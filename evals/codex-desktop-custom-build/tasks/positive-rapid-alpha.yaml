@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-rapid-alpha
+name: Positive - rapid alpha repair loop
+description: Pinned fix-build-affected-acceptance iteration belongs to the custom build skill.
+tags: [trigger, positive]
+inputs:
+  prompt: "Keep the current custom Desktop upstream pin, fix the next alpha defect, rebuild, and rerun only the affected acceptance rows. We will add tests and rebase at the final stable build."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_rapid_alpha
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

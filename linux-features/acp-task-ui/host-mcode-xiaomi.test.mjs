@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { request } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { mcodeModelValue } from './host-mcode-adapter.mjs';
+import { startMcodeBroker } from './host-mcode-broker.mjs';
+import { MCODE_XIAOMI_BASE, MCODE_XIAOMI_MODEL_IDS, MCODE_XIAOMI_URL,
+  mcodeXiaomiGuestProvider, parseMcodeXiaomiProfile } from './host-mcode-xiaomi.mjs';
+
+const fixtureKey = 'synthetic-credential-for-test';
+const models = Object.keys(MCODE_XIAOMI_MODEL_IDS);
+const config = [
+  'custom_provider:',
+  '  provider-example:',
+  '    kind: custom',
+  '    enabled: true',
+  '    api: openai-completions',
+  '    options:',
+  '      baseURL: ' + MCODE_XIAOMI_BASE,
+  '      authMode: api-key',
+  '      apiKey: ' + fixtureKey,
+  '    models:',
+  ...models.flatMap(model => ['      ' + model + ':', '        name: Test model']),
+].join('\n');
+
+test('mcode Xiaomi config projects only the approved models into the guest', () => {
+  const profile = parseMcodeXiaomiProfile(config);
+  assert.deepEqual(profile?.models, models);
+  const guest = mcodeXiaomiGuestProvider(profile, 38131);
+  assert.equal(JSON.stringify(guest).includes(fixtureKey), false);
+  assert.deepEqual(Object.keys(guest[profile.id].models), models);
+  for (const slug of models) {
+    const wire = `m:custom_provider%3Aprovider-example:${slug}:v:thinking`;
+    assert.equal(mcodeModelValue(wire, profile), `xiaomi-token-plan-sgp/${slug}`);
+    assert.equal(mcodeModelValue(wire.replace('provider-example', 'provider-other'), profile), null);
+  }
+  assert.equal(parseMcodeXiaomiProfile(config.replace(MCODE_XIAOMI_BASE, 'https://example.invalid/v1')), null);
+  assert.equal(parseMcodeXiaomiProfile(config.replace('enabled: true', 'enabled: false')), null);
+  assert.equal(parseMcodeXiaomiProfile(config.replace('    options:', '    options: {}')), null);
+  assert.equal(parseMcodeXiaomiProfile(config + '\n' + config), null);
+});
+
+function post(socketPath, route, body) {
+  return new Promise((resolve, reject) => {
+    const req = request({ method: 'POST', socketPath, path: route }, res => {
+      res.resume();
+      res.once('end', () => resolve(res.statusCode));
+      res.once('error', reject);
+    });
+    req.once('error', reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+test('mcode Xiaomi broker pins URL, selected model, streaming and output limit', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mcode-xiaomi-'));
+  const socketPath = path.join(root, 'b');
+  let broker;
+  const forwarded = [];
+  const model = models[2];
+  try {
+    broker = await startMcodeBroker({ socketPath, xiaomiModel: model, key: fixtureKey, maxOutputTokens: 512,
+      fetchUpstream: async (url, options) => {
+        forwarded.push({ url, usedHostKey: options.headers.authorization === 'Bearer ' + fixtureKey,
+          usedMiniMaxHeaders: 'anthropic-version' in options.headers, body: JSON.parse(options.body) });
+        return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+      } });
+    const body = { model, stream: true, max_tokens: 2048 };
+    assert.equal(await post(socketPath, '/v1/messages', body), 403);
+    assert.equal(await post(socketPath, '/v1/chat/completions', { ...body, model: models[0] }), 403);
+    assert.equal(await post(socketPath, '/v1/chat/completions', { ...body, stream: false }), 403);
+    assert.equal(await post(socketPath, '/v1/chat/completions', { ...body, n: 2 }), 403);
+    assert.equal(forwarded.length, 0);
+    assert.equal(await post(socketPath, '/v1/chat/completions', body), 200);
+    assert.deepEqual(forwarded, [{ url: MCODE_XIAOMI_URL, usedHostKey: true,
+      usedMiniMaxHeaders: false, body: { ...body, max_tokens: 512 } }]);
+  } finally {
+    await broker?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

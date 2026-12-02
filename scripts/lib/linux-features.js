@@ -2,7 +2,9 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { createHash, randomUUID } = require("node:crypto");
 const { validateGentooAtom } = require("./gentoo-dependencies.js");
+const { assertPatchOrder } = require("../patches/descriptor.js");
 
 const FEATURE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const LOCAL_FEATURES_DIR = "local";
@@ -66,6 +68,10 @@ function linuxFeaturesConfigPath(featuresRoot, options = {}) {
   const localConfig = path.join(featuresRoot, "features.json");
   if (fs.existsSync(localConfig)) {
     return localConfig;
+  }
+  const releaseConfig = path.join(featuresRoot, "features.release.json");
+  if (fs.existsSync(releaseConfig)) {
+    return releaseConfig;
   }
   return path.join(featuresRoot, "features.example.json");
 }
@@ -273,6 +279,14 @@ function enabledLinuxFeaturesConfig(options = {}) {
     return { enabled };
   }
   return { enabled, settings: filteredSettings };
+}
+
+function linuxFeaturesConfigDigest(config) {
+  const canonical = JSON.stringify(config, (_key, value) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+  });
+  return createHash("sha256").update(canonical).digest("hex");
 }
 
 function isDirectory(filePath) {
@@ -625,6 +639,8 @@ function wrapFeaturePatchDescriptor(feature, descriptor, sourcePath, index, feat
   if (typeof descriptorId !== "string" || descriptorId.length === 0) {
     throw new Error(`${label} must have id or name`);
   }
+  // The order positions the descriptor, so it is checked on this path too.
+  assertPatchOrder(descriptor.order, label);
 
   const wrappedId = prefixedFeaturePatchId(feature, descriptorId);
   const wrapped = {
@@ -771,6 +787,7 @@ function modeString(mode) {
 function enabledLinuxFeatureInstallPlan(options = {}) {
   const resources = [];
   const runtimeHooks = [];
+  const stageOutputs = [];
   const installTargetOwners = new Map([
     [STAGED_FEATURE_MANIFEST_RELATIVE_PATH, "Linux feature staging framework"],
   ]);
@@ -800,6 +817,31 @@ function enabledLinuxFeatureInstallPlan(options = {}) {
       });
     }
 
+    const outputs = Object.hasOwn(feature.manifest, "stageOutputs") ? feature.manifest.stageOutputs : [];
+    if (!Array.isArray(outputs) || outputs.length > 128) {
+      throw new Error(`Linux feature '${feature.id}' stageOutputs must be a bounded array`);
+    }
+    if (outputs.length > 0 && resolveFeatureEntrypoint(feature, "stageHook") == null) {
+      throw new Error(`Linux feature '${feature.id}' stage outputs require a stage hook`);
+    }
+    for (const [index, output] of outputs.entries()) {
+      if (output == null || typeof output !== "object" || Array.isArray(output) ||
+          Object.keys(output).some((key) => !["target", "mode"].includes(key)) ||
+          typeof output.mode !== "string") {
+        throw new Error(`Linux feature '${feature.id}' stage output ${index + 1} is invalid`);
+      }
+      const target = normalizeInstallTarget(output.target, feature.id);
+      if (!target.startsWith(`.codex-linux/features/${feature.id}/`)) {
+        throw new Error(`Linux feature '${feature.id}' stage output must stay inside its feature directory`);
+      }
+      const mode = parsePackageResourceMode(output.mode);
+      if ((mode & 0o400) === 0 || (mode & 0o022) !== 0) {
+        throw new Error(`Linux feature '${feature.id}' stage output mode must be owner-readable and not group/other-writable`);
+      }
+      claimInstallTarget(target, `stage output ${index + 1} for feature '${feature.id}'`);
+      stageOutputs.push({ id: feature.id, target, mode, index });
+    }
+
     const hooks = feature.manifest.runtimeHooks ?? {};
     if (hooks != null && (typeof hooks !== "object" || Array.isArray(hooks))) {
       throw new Error(`Linux feature '${feature.id}' runtimeHooks must be an object`);
@@ -826,7 +868,7 @@ function enabledLinuxFeatureInstallPlan(options = {}) {
       }
     }
   }
-  return { resources, runtimeHooks };
+  return { resources, runtimeHooks, stageOutputs };
 }
 
 function chmodRecursive(target, mode) {
@@ -969,7 +1011,8 @@ function stagedArtifactEntries(manifest) {
   }
   const resources = Array.isArray(manifest.resources) ? manifest.resources : [];
   const runtimeHooks = Array.isArray(manifest.runtimeHooks) ? manifest.runtimeHooks : [];
-  return [...resources, ...runtimeHooks].filter((entry) => entry != null && typeof entry === "object");
+  const stageOutputs = Array.isArray(manifest.stageOutputs) ? manifest.stageOutputs : [];
+  return [...resources, ...runtimeHooks, ...stageOutputs].filter((entry) => entry != null && typeof entry === "object");
 }
 
 function readStagedFeatureManifest(installDir) {
@@ -1003,9 +1046,70 @@ function writeStagedFeatureManifest(installDir, plan) {
       mode: modeString(hook.mode),
     })),
   };
+  if (plan.stageOutputs.length > 0) {
+    manifest.pendingStageOutputs = stageOutputEntries(plan.stageOutputs);
+  }
   fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
+}
+
+function stageOutputEntries(outputs) {
+  return outputs.map((output) => ({ id: output.id, type: "stageOutput",
+    target: output.target, mode: modeString(output.mode) }));
+}
+
+// Hook-produced files become managed artifacts only after all hooks succeed
+// and every declared output is present with the expected identity and mode.
+// This records staging metadata; it does not establish executable provenance.
+function registerLinuxFeatureStageOutputs(appDir, options = {}) {
+  const installDir = path.resolve(appDir);
+  const manifestPath = stagedManifestPath(installDir);
+  assertInstallPathInsideIfPresent(installDir, STAGED_FEATURE_MANIFEST_RELATIVE_PATH,
+    "Linux feature staged manifest");
+  const manifest = readStagedFeatureManifest(installDir);
+  if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.resources) ||
+      !Array.isArray(manifest.runtimeHooks)) throw new Error("Linux feature staged manifest is invalid");
+  if ((Object.hasOwn(manifest, "pendingStageOutputs") && !Array.isArray(manifest.pendingStageOutputs)) ||
+      (Object.hasOwn(manifest, "stageOutputs") && !Array.isArray(manifest.stageOutputs))) {
+    throw new Error("Linux feature stage output manifest is invalid");
+  }
+  const expected = stageOutputEntries(enabledLinuxFeatureInstallPlan(options).stageOutputs);
+  const pending = manifest.pendingStageOutputs ?? [];
+  const registered = manifest.stageOutputs ?? [];
+  if (!Array.isArray(pending) || !Array.isArray(registered) ||
+      (pending.length && registered.length) ||
+      JSON.stringify(pending.length ? pending : registered) !== JSON.stringify(expected)) {
+    throw new Error("Linux feature stage output declaration changed during staging");
+  }
+  for (const output of expected) {
+    const { normalized, resolved } = resolveInstallRelativePath(installDir, output.target, "Linux feature stage output");
+    assertInstallPathInsideIfPresent(installDir, normalized, "Linux feature stage output");
+    let info;
+    try { info = fs.lstatSync(resolved); }
+    catch (error) {
+      if (error.code === "ENOENT") throw new Error(`Linux feature stage output is missing: ${normalized}`);
+      throw error;
+    }
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.uid !== process.getuid()) {
+      throw new Error(`Linux feature stage output is not an owned single-link regular file: ${normalized}`);
+    }
+    if ((info.mode & 0o7777) !== Number.parseInt(output.mode, 8)) {
+      throw new Error(`Linux feature stage output mode differs from its declaration: ${normalized}`);
+    }
+  }
+  if (pending.length === 0) return;
+  manifest.stageOutputs = expected;
+  delete manifest.pendingStageOutputs;
+  const temporary = path.join(path.dirname(manifestPath), `.staged-outputs-${randomUUID()}.tmp`);
+  const mode = fs.lstatSync(manifestPath).mode & 0o777;
+  const fd = fs.openSync(temporary, "wx", mode);
+  try {
+    fs.fchmodSync(fd, mode);
+    fs.writeFileSync(fd, `${JSON.stringify(manifest, null, 2)}\n`);
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+  fs.renameSync(temporary, manifestPath);
 }
 
 function removeInstallRelativePath(installDir, relativePath) {
@@ -1026,7 +1130,30 @@ function removeInstallRelativePath(installDir, relativePath) {
 }
 
 function removePreviouslyStagedArtifacts(installDir, manifest) {
-  for (const entry of stagedArtifactEntries(manifest)) {
+  const outputs = [];
+  for (const key of ["stageOutputs", "pendingStageOutputs"]) {
+    if (!Object.hasOwn(manifest, key)) continue;
+    if (!Array.isArray(manifest[key])) throw new Error("Linux feature stage output manifest is invalid");
+    outputs.push(...manifest[key]);
+  }
+  // A hook output can have been replaced after registration. The existing
+  // manifest records a path, not an atomic right to unlink that name. Refuse
+  // in-place restaging while any such entry exists; a fresh candidate avoids
+  // deleting a file whose current ownership cannot be established here.
+  for (const entry of outputs) {
+    if (!entry || entry.type !== "stageOutput" || typeof entry.target !== "string") {
+      throw new Error("Linux feature stage output manifest is invalid");
+    }
+    const { normalized, resolved } = resolveInstallRelativePath(installDir, entry.target, "Linux feature stage output");
+    assertInstallPathInsideIfPresent(installDir, normalized, "Linux feature stage output");
+    try {
+      fs.lstatSync(resolved);
+      throw new Error(`Linux feature stage output requires a clean candidate: ${normalized}`);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  for (const entry of stagedArtifactEntries({ resources: manifest.resources, runtimeHooks: manifest.runtimeHooks })) {
     if (typeof entry.target !== "string") {
       continue;
     }
@@ -1055,7 +1182,15 @@ function removeLegacyDeclarativeRuntimeHooks(installDir, options = {}) {
 
 function stagedLinuxFeatureFiles(appDir) {
   const installDir = path.resolve(appDir);
-  return stagedArtifactEntries(readStagedFeatureManifest(installDir))
+  const manifest = readStagedFeatureManifest(installDir);
+  if (manifest && Object.hasOwn(manifest, "pendingStageOutputs") &&
+      (!Array.isArray(manifest.pendingStageOutputs) || manifest.pendingStageOutputs.length > 0)) {
+    throw new Error("Linux feature stage output registration is pending");
+  }
+  if (manifest && Object.hasOwn(manifest, "stageOutputs") && !Array.isArray(manifest.stageOutputs)) {
+    throw new Error("Linux feature stage output manifest is invalid");
+  }
+  return stagedArtifactEntries(manifest)
     .filter((entry) => typeof entry.target === "string" && typeof entry.mode === "string")
     .map((entry) => ({
       id: entry.id ?? null,
@@ -1074,6 +1209,16 @@ function stageEnabledLinuxFeatureInstall(appDir, options = {}) {
     removeLegacyDeclarativeRuntimeHooks(installDir, options);
   } else {
     removePreviouslyStagedArtifacts(installDir, previousManifest);
+  }
+  for (const output of plan.stageOutputs) {
+    const { normalized, resolved } = resolveInstallRelativePath(installDir, output.target, "Linux feature stage output");
+    assertInstallPathInsideIfPresent(installDir, normalized, "Linux feature stage output");
+    try {
+      fs.lstatSync(resolved);
+      throw new Error(`Linux feature stage output already exists: ${normalized}`);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
   }
   for (const resource of plan.resources) {
     copyInstallFile(installDir, resource.source, path.join(installDir, resource.target), resource.mode);
@@ -1524,6 +1669,15 @@ function main() {
     stageEnabledLinuxFeatureInstall(appDir);
     return;
   }
+  if (command === "--register-stage-outputs") {
+    const appDir = process.argv[3] ?? process.env.INSTALL_DIR;
+    if (!appDir) {
+      console.error("Usage: linux-features.js --register-stage-outputs <install-dir>");
+      process.exit(1);
+    }
+    registerLinuxFeatureStageOutputs(appDir);
+    return;
+  }
   if (command === "--staged-files-json") {
     const appDir = process.argv[3] ?? process.env.INSTALL_DIR;
     if (!appDir) {
@@ -1557,7 +1711,7 @@ function main() {
     process.stdout.write(`${linuxFeaturesRoot()}\n`);
     return;
   }
-  console.error("Usage: linux-features.js --enabled | --enabled-feature-dirs0 | --patch-descriptor-count | --features-json | --features-root | --stage-install <install-dir> | --staged-files-json <install-dir> | --stage-hooks | --cleanup-hooks | --package-hooks <format> <app-dir> | --stage-package-resources <format> <package-root> <app-dir> | --restore-package-resource-permissions <format> <package-root> <app-dir> | --package-dependencies <format> <app-dir> | --package-files <format> <app-dir>");
+  console.error("Usage: linux-features.js --enabled | --enabled-feature-dirs0 | --patch-descriptor-count | --features-json | --features-root | --stage-install <install-dir> | --register-stage-outputs <install-dir> | --staged-files-json <install-dir> | --stage-hooks | --cleanup-hooks | --package-hooks <format> <app-dir> | --stage-package-resources <format> <package-root> <app-dir> | --restore-package-resource-permissions <format> <package-root> <app-dir> | --package-dependencies <format> <app-dir> | --package-files <format> <app-dir>");
   process.exit(1);
 }
 
@@ -1588,10 +1742,12 @@ module.exports = {
   loadLinuxFeaturePatchDescriptors,
   linuxFeatureManifestMap,
   linuxFeaturesConfig,
+  linuxFeaturesConfigDigest,
   linuxFeaturesConfigPath,
   linuxFeaturesRoot,
   resolveFeatureEntrypoint,
   RETIRED_FEATURE_IDS,
+  registerLinuxFeatureStageOutputs,
   restoreEnabledLinuxFeaturePackageResourcePermissions,
   stageEnabledLinuxFeatureInstall,
   stageEnabledLinuxFeaturePackageResources,

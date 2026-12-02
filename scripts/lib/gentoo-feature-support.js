@@ -85,14 +85,21 @@ function validateGentooFeatureSnapshot(appDir, options = {}, checkModes = true) 
   if (staged.version !== 1 || !Array.isArray(staged.resources) || !Array.isArray(staged.runtimeHooks) || !Array.isArray(report.patches)) {
     throw new Error("Invalid Gentoo staged feature snapshot; rebuild the app");
   }
+  if (Object.hasOwn(staged, "pendingStageOutputs") &&
+      (!Array.isArray(staged.pendingStageOutputs) || staged.pendingStageOutputs.length > 0)) {
+    throw new Error("Gentoo stage output registration is pending; rebuild the app");
+  }
+  if (Object.hasOwn(staged, "stageOutputs") && !Array.isArray(staged.stageOutputs)) {
+    throw new Error("Invalid Gentoo staged feature outputs; rebuild the app");
+  }
   const installPlan = enabledLinuxFeatureInstallPlan({ ...options, strictConfig: true });
-  for (const kind of ["resources", "runtimeHooks"]) {
+  for (const kind of ["resources", "runtimeHooks", "stageOutputs"]) {
     const expected = installPlan[kind].map(entry => ({
       id: entry.id, target: entry.target, mode: entry.mode == null ? null : entry.mode.toString(8).padStart(4, "0"),
     }));
-    const actual = staged[kind].map(entry => ({ id: entry?.id, target: entry?.target, mode: entry?.mode }));
+    const actual = (staged[kind] ?? []).map(entry => ({ id: entry?.id, target: entry?.target, mode: entry?.mode }));
     if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-      throw new Error("Gentoo staged feature snapshot does not match enabled resources/hooks; rebuild the app");
+      throw new Error("Gentoo staged feature snapshot does not match enabled resources, hooks or stage outputs; rebuild the app");
     }
     for (const entry of actual) {
       const target = path.resolve(root, entry.target);
@@ -122,7 +129,7 @@ function restoreGentooFeaturePayloadPermissions(appDir, options = {}) {
   validateGentooFeatureSnapshot(appDir, options, false);
   const root = path.resolve(appDir);
   const plan = enabledLinuxFeatureInstallPlan({ ...options, strictConfig: true });
-  for (const entry of [...plan.resources, ...plan.runtimeHooks]) {
+  for (const entry of [...plan.resources, ...plan.runtimeHooks, ...plan.stageOutputs]) {
     if (entry.mode == null) continue;
     const target = path.resolve(root, entry.target);
     safePath(target, root);

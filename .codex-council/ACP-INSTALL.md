@@ -1,0 +1,249 @@
+# Install ACP agents
+
+Rosterloom ships its own integration code. It does not install any
+provider's CLI or separately distributed adapter. Install only the agents this
+project needs. A new council lists all 13 kinds as `disabled` in `agents.json`,
+so no provider loads until you enable one. Reading this file grants no authority
+to install software, sign in or call a provider.
+
+## How these instructions were checked
+
+Checked on 2026-11-27 against the package registries, publisher releases, and
+ACP registry. A published version does not establish that your installation
+can sign in or start a session. Review vendor scripts before running them.
+
+Where this file lists no public command, use the linked official vendor or host
+route. Do not substitute a package with a similar name.
+
+## Before you start
+
+The `npm` commands need Node.js and `npm`. Confined routes also use
+`bubblewrap` and `socat`. Commands must be on the desktop session's `PATH`.
+Common locations are `~/.local/bin`, the global npm bin directory,
+`~/.grok/bin`, `~/.mimocode/bin` and `~/.minimax-code/bin`.
+
+## Tested versions
+
+Use the exact versions below when setting up an agent for this build. When a
+vendor only offers a rolling installer, check the installed version against
+the listed value before checking eligibility.
+
+After updating Desktop, run this from the project root to replace this guide
+with the version shipped by the installed build. Your council settings, role
+briefs and model catalog stay intact. If you track the guide in Git, review the
+resulting diff.
+
+```bash
+/opt/rosterloom/resources/cua_node/bin/node \
+  /opt/rosterloom/resources/plugins/openai-bundled/plugins/acp-client/skills/acp-client-orchestration/scripts/council-config.mjs \
+  --init --refresh-docs "$PWD"
+```
+
+Add `--refresh-briefs` to update role briefs, principles, and references that
+still match their recorded packaged baseline. A customized file stays in place.
+If both copies changed or the project has no recorded baseline for a differing
+file, the command names the conflict and exits with status 1 after applying
+safe updates. Compare those files with the packaged templates and carry over
+the changes you want. Keep `.codex-council/.brief-baselines.json` with the
+project so subsequent checkouts can identify the packaged baseline.
+For a read-only report of installed versions and, where known, npm releases:
+
+```bash
+/opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp updates
+```
+
+## Agents
+
+Each heading gives the `agents.json` kind.
+
+### Antigravity: `agy`
+
+- Uses the installed `agy` CLI when it supports ACP over stdio. Otherwise it
+  uses `agy_acp_server.par` with `localharness_external` in the same directory.
+- Tested: server `1.5.2`, CLI `1.5.21`.
+- Download server `1.5.2` for [Linux x86-64](https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-x86_64.zip)
+  or [Linux arm64](https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-arm64.zip).
+  Verify the published SHA-256 for your archive, extract both files into one
+  directory, make them executable and link `agy_acp_server.par` onto `PATH`.
+  - x86-64: `99dd8612450805011619d7b8447ce374c289e00549d8557f36790e1dd6256852`
+  - arm64: `e729e05ef54ef0763e48900032466b47fa7c9939cde257f93ba49410ab577acb`
+- Optional CLI ([vendor](https://github.com/google-antigravity/antigravity-cli)):
+
+```bash
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+```
+
+Sandboxed Antigravity has a dedicated writable profile. Run the owner sign-in
+command in a terminal and open the URL it prints. The official runtime saves
+its login directly in that profile:
+
+```bash
+/opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp agy-connect
+```
+
+From a source checkout, run `node scripts/acp/agy-owner-connect.mjs`. A normal
+`agy` sign-in is separate and supplies native model listing and CLI Trusted
+full host. For the standalone ACP server on Trusted full host, add
+`--trusted-host` to the owner sign-in command to use the separate host profile.
+
+### Claude Code: `claude-code`
+
+- Needs both `claude` and the `claude-agent-acp` adapter.
+- Tested: CLI `2.1.333`, adapter `0.113.0`.
+- Vendors: [Claude Code](https://code.claude.com/docs/en/setup),
+  [adapter](https://github.com/agentclientprotocol/claude-agent-acp).
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash -s 2.1.333
+npm install --global @agentclientprotocol/claude-agent-acp@0.113.0
+```
+
+### Codex CLI: `codex-acp`
+
+- Needs both `codex` and the `codex-acp` adapter.
+- Tested: CLI `0.172.0`, adapter `2.12.1`.
+- Vendors: [Codex CLI](https://developers.openai.com/codex/cli),
+  [adapter](https://github.com/agentclientprotocol/codex-acp).
+
+```bash
+npm install --global @openai/codex@0.172.0 @agentclientprotocol/codex-acp@2.12.1
+```
+
+### DeepSeek Harness: `deepseek`
+
+- Needs `dsh`. ACP support is part of the CLI.
+- Tested: CLI `0.2.2-rc.5`.
+- Vendor: [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
+
+```bash
+npm install --global @deepseek-ai/dsh@0.2.2-rc.5
+```
+
+### Grok Build: `grok-build`
+
+- Needs `grok`. No separate adapter.
+- Tested: CLI `1.0.98`.
+- Vendor: [Grok Build](https://github.com/xai-org/grok-build).
+
+```bash
+npm install --global @xai-official/grok@1.0.98
+```
+
+### MiniMax Code: `mcode`
+
+- Needs `mcode`. ACP support is part of the CLI. The integration also needs
+  Node.js when the CLI comes from the vendor script.
+- Tested: CLI `0.8.1`.
+- Vendor: [MiniMax Code](https://github.com/MiniMax-AI/minimax-code).
+
+```bash
+npm install --global @minimax-ai/code@0.8.1
+```
+
+If the vendor installer manages the existing CLI, rerun the vendor installer
+for upgrades so it retains the release launcher and its rollback target.
+
+### MiMo Code: `mimo`
+
+- Needs `mimo`. No separate adapter. An installed command alone does not make
+  this route ready; the agent card reports what else is missing.
+- Tested: CLI `0.1.18`.
+- Vendor: [MiMo guide](https://github.com/XiaomiMiMo/awesome-mimo-agent/blob/main/docs/mimo_code.md),
+  [MiMo Code](https://mimo.mi.com/docs/en-US/tokenplan/integration/mimo-code).
+
+```bash
+npm install --global @mimo-ai/cli@0.1.18
+```
+
+For the native executable, use the Linux archive and published SHA-256 from
+the [MiMo Code 0.1.18 release](https://github.com/XiaomiMiMo/MiMo-Code/releases/tag/v0.1.18).
+
+### Muse: `muse`
+
+- Needs `muse` and the globally installed Node.js SDK, which the app's ACP
+  bridge uses. Use an SDK version compatible with the CLI. `council-agents`
+  detects only the `muse` command, so check the SDK yourself.
+- Tested: CLI `1.4.25`, SDK `1.4.25`.
+- Vendors: [Muse Code CLI](https://dev.meta.ai/docs/muse-code),
+  [SDK](https://github.com/meta-models/muse-code-sdk).
+
+```bash
+curl -fsSL https://dev.meta.ai/install.sh | bash
+npm install --global @muse-code/sdk@1.4.25
+```
+
+### OpenCode: `opencode`
+
+- Needs `opencode`. No separate adapter. Model discovery runs the installed
+  `opencode models` command as your desktop user.
+- Tested: CLI `2.4.3`.
+- Vendor: [OpenCode](https://opencode.ai/docs/).
+
+```bash
+npm install --global @opencode/cli@2.4.3
+```
+
+### Pi: `pi`
+
+- Needs both `pi` and the `pi-acp` adapter.
+- Tested: CLI `1.7.0`, adapter `0.0.35`.
+- Vendors: [Pi](https://github.com/earendil-works/pi),
+  [adapter](https://github.com/svkozak/pi-acp).
+
+```bash
+npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.7.0
+npm install --global pi-acp@0.0.35
+```
+
+### Qwen Code: `qwen-code`
+
+- Needs `qwen`. ACP support is part of the CLI.
+- Tested: CLI `0.29.1`.
+- Vendor: [Qwen Code](https://github.com/QwenLM/qwen-code).
+
+```bash
+npm install --global @qwen-code/qwen-code@0.29.1
+```
+
+### Mistral Vibe: `vibe`
+
+- Needs `vibe-acp`. The Vibe package supplies both `vibe` and `vibe-acp`.
+- Tested: CLI `3.1.5`.
+- Vendor: [Mistral Vibe](https://github.com/mistralai/mistral-vibe).
+
+```bash
+uv tool install 'mistral-vibe==3.1.5'
+```
+
+## Retry eligibility
+
+Installing a command does not enable an agent or prove that it is ready. After
+installing or repairing one:
+
+1. Sign in or configure credentials using the provider's own instructions.
+2. Confirm that the command is on the desktop session's `PATH`, for example
+   with `command -v <executable>`. If you changed `PATH`, the running app may
+   keep the old value until you next start it.
+3. In a project, set the agent's entry to `enabled` in
+   `.codex-council/agents.json`. In a chat without a project, use
+   **Check eligibility** on that agent's card.
+4. Refresh the local model reference. This checks enabled agents only. It may
+   query provider metadata and sends no inference prompt:
+
+   ```bash
+   /opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp \
+     council-catalog --project-root "$PWD"
+   ```
+
+5. In the ACP control panel, choose **Refresh council** to check readiness
+   again. Use **Refresh models** or the agent's sign-in recheck when its card
+   offers one. The card's reason is the current eligibility result.
+6. If the agent is still unavailable, fix the reason shown, then repeat the
+   affected steps. For a read-only host diagnosis:
+
+   ```bash
+   /opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp doctor
+   ```
+
+A `paused` agent stays unchecked until you set it to `enabled`. A catalog entry
+or an eligible card is not a turn grant.

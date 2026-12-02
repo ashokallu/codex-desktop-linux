@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=ChatGPT Community
-Comment=Community Linux distribution based on OpenAI ChatGPT
+Comment=Rosterloom for OpenAI ChatGPT on Linux
 Exec=env BAMF_DESKTOP_FILE_HINT=/usr/share/applications/codex-desktop.desktop CHROME_DESKTOP=codex-desktop.desktop /usr/bin/codex-desktop %u
 Icon=codex-desktop
 Terminal=false
@@ -19,8 +19,8 @@ Exec=env BAMF_DESKTOP_FILE_HINT=/usr/share/applications/codex-desktop.desktop CH
 
 [Desktop Action CheckForUpdates]
 Name=Check for Updates
-Exec=/usr/bin/codex-update-manager check-now
+Exec=/usr/bin/rosterloom-update-manager check-now
 
 [Desktop Action InstallReadyUpdate]
 Name=Install Ready Update
-Exec=/usr/bin/codex-update-manager install-ready
+Exec=/usr/bin/rosterloom-update-manager install-ready

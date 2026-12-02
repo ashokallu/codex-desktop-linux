@@ -9,10 +9,15 @@ workflow on top. Enabling Record & Replay therefore enables Chronicle /
 Skysight automatically; disabling Chronicle / Skysight also disables Record &
 Replay through the feature dependency contract.
 
-The standalone bundled plugin runs `codex-record-replay-linux skysight mcp`
-and exposes only Skysight activity-memory tools. It does not register the
-Record & Replay composer plugin, recording HUD, bundle compiler, or skill
-import tools.
+The standalone bundled plugin uses the upstream `computer-history` plugin ID,
+keeps the user-facing name **Chronicle / Skysight**, runs
+`codex-record-replay-linux skysight mcp`, and exposes only Skysight
+activity-memory tools. It does not register the Record & Replay composer
+plugin, recording HUD, bundle compiler, or skill import tools.
+
+The feature also enables the existing `computerHistory` bundled-plugin
+descriptor on Linux. The official materializer then owns the temporary
+marketplace snapshot, plugin versioning, and normal install path.
 
 See [Linux Chronicle / Skysight](../../docs/linux-chronicle-skysight.md) for the
 capture lifecycle, privacy boundaries, runtime paths, and OCR configuration.

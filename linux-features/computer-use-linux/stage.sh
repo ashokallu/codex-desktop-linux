@@ -23,3 +23,6 @@ mkdir -p "$target/bin"
 install -m 0755 "$backend" "$target/bin/codex-computer-use-linux"
 install -m 0755 "$cosmic" "$target/bin/codex-computer-use-cosmic"
 install -m 0755 "$indicator" "$target/bin/codex-computer-use-indicator"
+# The runtime caches by manifest version. Stamp the complete payload after
+# installing the binaries so any shipped code change gets a fresh cache key.
+node "$SCRIPT_DIR/scripts/lib/stamp-plugin-cache-version.js" --linux-native "$target"

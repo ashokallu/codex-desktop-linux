@@ -99,7 +99,7 @@ mod tests {
     fn workspace(root: &Path, version: &str) -> PathBuf {
         let dist = root.join("workspaces").join(version).join("dist");
         fs::create_dir_all(&dist).expect("workspace");
-        let package = dist.join(format!("codex-desktop-{version}.rpm"));
+        let package = dist.join(format!("rosterloom-{version}.rpm"));
         fs::write(&package, b"rpm").expect("package");
         package
     }
@@ -174,7 +174,7 @@ mod tests {
         workspace(&root, "1.0");
         let mut state = PersistedState::default();
         state.artifact_paths.rollback_package_path =
-            Some(root.join("workspaces/gone/dist/codex-desktop-gone.rpm"));
+            Some(root.join("workspaces/gone/dist/rosterloom-gone.rpm"));
 
         prune(&root, &root, &state).expect("prune");
 
@@ -271,7 +271,7 @@ mod tests {
         // A missing descendant still protects the lexical workspace path.
         state.artifact_paths.workspace_dir =
             Some(custom.join("workspaces/lexical/not-yet-created"));
-        state.artifact_paths.package_path = Some(alias.join("dist/codex-desktop-canonical.rpm"));
+        state.artifact_paths.package_path = Some(alias.join("dist/rosterloom-canonical.rpm"));
 
         assert_eq!(prune(&cache, &custom, &state)?, 1);
         assert!(lexical.is_file());

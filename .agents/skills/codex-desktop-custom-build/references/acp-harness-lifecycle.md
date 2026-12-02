@@ -1,0 +1,85 @@
+# ACP Harness Lifecycle
+
+Use this guide when adding, upgrading or diagnosing an ACP adapter. Keep the
+user-selected access mode and the operating-system boundary independent of the
+model and reasoning effort. There are no per-model read/write qualification
+campaigns, signed ACP admission records or compatibility-transition gates.
+
+## System runtime
+
+- Discover the current official adapter and CLI releases and check their actual
+  protocol and package requirements. Record the source version and verified
+  package or executable digest; do not invent hashes.
+- Resolve the user's installed adapter and CLI. Do not stage a separate
+  Desktop-owned copy. Observe the executable identity for each launch and
+  recheck it when the installation changes; a tested-version mismatch is an
+  advisory, not an admission gate.
+- Keep credential handling in the existing owner-controlled route. Never print
+  or commit credentials, and do not require a new login without a real failure.
+- For the maintained ACP runtimes, check the official stable release and the
+  executable Desktop resolves on this host before changing the tested versions.
+  Update the shared `TESTED_ACP_VERSIONS` in `host-system-runtime.mjs`.
+  The guarded maintainer build compares council discovery versions with this
+  baseline and the installed runtimes before staging and again from the
+  extracted package. Review the report before handing off the build.
+
+## Mandatory pre-build refresh
+
+Complete this workflow before every authorized maintainer build. It applies
+to the user's installed ACP adapters and CLIs, including SDKs used as
+adapters. On clean CI hosts with no owner-installed runtimes, record an
+empty inventory.
+
+1. Resolve the executable and installation channel for every installed route
+   from Desktop's runtime inventory. Record the installed and current
+   compatible official versions, owner exclusions, and absent components.
+2. Let active sessions using a runtime settle before replacing it. Upgrade
+   each installed component through its existing package manager or vendor
+   updater. Preserve its auth profile and release channel.
+3. Verify the exact CLI and adapter Desktop resolves after the update. Run
+   prompt-free capability and version checks for changed routes. Reconcile
+   every changed version with the owning source pin and install guide.
+   Record the before and after versions, channel, and verification result.
+   Provider prompts require separate authorization.
+4. Start build preflight after verification and pin sync. If an updater
+   changes an executable after inventory, refresh its evidence and verify
+   the source pin before retrying. Resolve failed updates or verification
+   before building, or record the owner's explicit exclusion.
+
+## Adapter behavior
+
+- Check startup, ACP initialization, model discovery, session creation,
+  follow-up, cancellation and cleanup for the affected adapter. Use the
+  adapter's advertised models and efforts; model choice is not a qualification
+  gate.
+- Honor the owner's selected read-only, isolated-worktree, current-checkout or
+  trusted full-host access mode. Enforce the corresponding host and OS boundary;
+  trusted full-host access is an explicit choice and runs as the user's account.
+- For isolated checkouts, require an ignored local configuration file in the
+  agent's checkout only when the assigned work actually needs that file. A
+  configuration already consumed by the host is not automatically an agent
+  input. Apply the same rule across models using the same adapter; do not treat
+  a model name or a missing optional staging mechanism as a provider failure.
+  If the work does need the file, use a supported staging route and verify it.
+- Test the ordinary affected paths with provider-free fixtures when possible.
+  A source test does not prove a built package, installed behavior or a live
+  provider session. Report any of those separately when not exercised.
+- Package the integration code and check that it can find the installed CLI,
+  adapter, and needed helpers. An adapter that cannot start must be reported
+  unavailable, not presented as ready.
+
+## Provider failure diagnosis
+
+- When provider calls are authorized, compare a remote ACP failure with one
+  small headless request using the same installed CLI, model, effort, account
+  and configuration. Use a disposable workspace and no task content. Keep
+  credentials, session identifiers and raw provider responses out of reports.
+- Compare the two results at their actual times. A headless success shows that
+  the provider answered that request; it does not prove later requests will
+  succeed. Authentication, configuration, local network and unclassified
+  errors do not establish a provider outage. Preserve their specific evidence.
+- During the existing five-attempt automatic resume, use an available
+  tool-free provider probe to inform backoff. A confirmed outage or rate limit
+  delays the next attempt, authentication holds it, and an inconclusive probe
+  remains unknown. Never replay the failed task prompt or bypass cleanup,
+  current-grant or workspace checks.

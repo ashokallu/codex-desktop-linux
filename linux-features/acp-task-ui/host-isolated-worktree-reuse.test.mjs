@@ -1,0 +1,909 @@
+// Provider-free host lifecycle and confinement tests for P0 same-checkout isolated worktree reuse
+// and read-only main checkout reviewer window stability.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chmod, mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink, truncate } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { createAcpChildTaskHost } from './host-child-task-service.mjs';
+import { createTrustedHostRoutes } from './host-trusted-host-access.mjs';
+import { createChildTaskStore } from './child-task-store-v2.mjs';
+import { loadProjectCouncilDefaults } from './host-council-defaults.mjs';
+import { createChildTransferLedger } from './host-child-transfer-ledger.mjs';
+import { removeRecordedIsolatedWorktree } from './host-isolated-worktree.mjs';
+import { captureRetainedWorktreeStateDigest, createReviewWindowTracker } from './host-checkout-reuse.mjs';
+import { captureBaseline, inventoryCheckout } from './host-output-inventory.mjs';
+import { DISPATCH_CAPABILITIES } from './host-release-contracts.mjs';
+import { createProcReader, writerBindingFingerprint } from './host-writer-release-producer.mjs';
+import { createWriterJobRegistry, writerScopeGenerationDigest } from './host-writer-scope.mjs';
+import { assertReusedMountBeforeSpawn } from '../../scripts/acp/stdio-transport.mjs';
+
+const { coreIngress } = createRequire(import.meta.url)('./host-native-origin.js');
+const transferPending = DISPATCH_CAPABILITIES.targetTransfer === true ? false
+  : 'same-checkout transfer awaits release, scope and stability proof';
+const testWithTransfer = (name, fn) => test(name, { skip: transferPending }, fn);
+
+import { createReuseFixture, fixtureWriterSession } from './host-isolated-worktree-reuse.fixture.mjs';
+
+test('a released isolated writer cannot receive a follow-up prompt', async (t) => {
+  const fx = await createReuseFixture(t);
+  fx.sessionHooks.museSend = async () => ({ turnComplete: true, sessionClosed: false,
+    cleanupComplete: true, nextJobId: 'idle-job',
+    messages: [{ actor: 'agent', messageId: 'idle-message', text: 'ready' }] });
+  const first = await fx.invokeNativeSend({ agentKind: 'muse', modelId: fx.museSeat.model,
+    message: 'Create the prior isolated writer' });
+  assert.equal(first.ok, true, first.body.error);
+  await fx.recordFixtureRelease(first.body.childId);
+  const callsBefore = fx.observedSessions.length;
+  const followUp = await fx.invokeNativeSend({ childId: first.body.childId,
+    agentKind: 'muse', modelId: fx.museSeat.model, message: 'Attempt a follow-up after release' });
+  assert.equal(followUp.ok, false);
+  assert.match(followUp.body.error, /released ownership and is fenced/u);
+  assert.equal(fx.observedSessions.length, callsBefore, 'the released writer must not receive another prompt');
+});
+
+test('an idle workhorse refreshes its workspace before a follow-up without creating a session', async t => {
+  const fx = await createReuseFixture(t);
+  let sends = 0;
+  fx.sessionHooks.museSend = async ({ target }) => {
+    sends++;
+    if (sends === 1) {
+      await writeFile(path.join(target, 'src/app.js'), 'export const step = 1;\n');
+      await writeFile(path.join(target, 'src/feature.js'), 'export const feature = true;\n');
+      await writeFile(path.join(target, 'local-note.txt'), 'keep this file\n');
+    } else {
+      assert.equal(await readFile(path.join(target, 'src/app.js'), 'utf8'), 'export const step = 1;\n');
+      assert.equal(await readFile(path.join(target, 'src/feature.js'), 'utf8'), 'export const feature = true;\n');
+      assert.equal(await readFile(path.join(target, 'README.md'), 'utf8'), '# Updated fixture\n');
+      assert.equal(await readFile(path.join(target, 'local-note.txt'), 'utf8'), 'keep this file\n');
+    }
+    return { turnComplete: true, sessionClosed: false, cleanupComplete: true, nextJobId: 'idle-job',
+      messages: [{ actor: 'agent', messageId: 'refresh-reply-' + sends, text: 'ready' }] };
+  };
+  const first = await fx.invokeNativeSend({ agentKind: 'muse', modelId: fx.museSeat.model,
+    message: 'Do the first assignment' });
+  assert.equal(first.ok, true, first.body.error);
+  const before = (await fx.host.read({ conversationId: 'parent', childId: first.body.childId })).json.child;
+  await writeFile(path.join(fx.source, 'src/app.js'), 'export const step = 1;\n');
+  await writeFile(path.join(fx.source, 'src/feature.js'), 'export const feature = true;\n');
+  await writeFile(path.join(fx.source, 'README.md'), '# Updated fixture\n');
+  fx.git('add', 'src/app.js', 'src/feature.js', 'README.md');
+  fx.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'integrate');
+  const nextHead = fx.git('rev-parse', 'HEAD');
+  const follow = await fx.invokeNativeSend({ childId: first.body.childId, agentKind: 'muse', modelId: fx.museSeat.model,
+    originHead: nextHead, sourceRevision: nextHead, refreshWorkspace: true,
+    intentId: 'refresh-follow-up', writeScope: { prefixes: ['src/app.js'] },
+    message: 'Continue on the integrated project revision' });
+  assert.equal(follow.ok, true, follow.body.error);
+  const after = (await fx.host.read({ conversationId: 'parent', childId: first.body.childId })).json.child;
+  assert.equal(after.binding.sessionId, before.binding.sessionId);
+  assert.equal(after.target, before.target);
+  const refreshLock = await createChildTransferLedger({ rootDir: fx.rootDir }).readCheckoutOwnership({
+    parentTaskId: 'parent', creatorChildId: before.worktree.creatorChildId ?? before.childId, worktreePath: before.target });
+  assert.equal(refreshLock.baseHead, before.worktree.baseHead, 'the original checkout identity remains unchanged');
+  assert.equal(refreshLock.inventoryBaseHead, nextHead, 'recovery compares changes against the authorized refreshed snapshot');
+  assert.equal(fx.observedSessions.filter(row => row.phase === 'createSession').length, 1);
+  assert.equal(sends, 2);
+
+  let started, release;
+  const running = new Promise(resolve => { started = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  fx.sessionHooks.museSend = async () => {
+    sends++;
+    started(); await gate;
+    return { turnComplete: true, sessionClosed: false, cleanupComplete: true, nextJobId: 'idle-job',
+      messages: [{ actor: 'agent', messageId: 'busy-reply', text: 'ready' }] };
+  };
+  const pending = fx.invokeNativeSend({ childId: first.body.childId, agentKind: 'muse', modelId: fx.museSeat.model,
+    originHead: nextHead, sourceRevision: nextHead, intentId: 'busy-follow-up',
+    writeScope: { prefixes: ['src/app.js'] }, message: 'Keep working' });
+  const admission = await Promise.race([running.then(() => ({ started: true })),
+    pending.then(result => ({ started: false, code: result.body.code, error: result.body.error }))]);
+  assert.equal(admission.started, true, JSON.stringify(admission));
+  try {
+    const replay = await fx.invokeNativeSend({ childId: first.body.childId, agentKind: 'muse', modelId: fx.museSeat.model,
+      originHead: nextHead, sourceRevision: nextHead, refreshWorkspace: true,
+      intentId: 'refresh-follow-up', writeScope: { prefixes: ['src/app.js'] },
+      message: 'Continue on the integrated project revision' });
+    assert.equal(replay.ok, true, replay.body.error);
+    const busyRefresh = await fx.invokeNativeSend({ childId: first.body.childId, agentKind: 'muse', modelId: fx.museSeat.model,
+      originHead: nextHead, sourceRevision: nextHead, refreshWorkspace: true,
+      intentId: 'different-refresh', writeScope: { prefixes: ['src/app.js'] }, message: 'Wait to refresh' });
+    assert.equal(busyRefresh.ok, false);
+    assert.match(busyRefresh.body.error, /healthy idle session|requires an idle session/);
+    assert.equal(sends, 3);
+  } finally { release(); }
+  assert.equal((await pending).ok, true);
+});
+
+test('a project revision changing after refresh is reported without sending the follow-up', async t => {
+  const fx = await createReuseFixture(t);
+  let sends = 0;
+  fx.sessionHooks.museSend = async () => {
+    sends++;
+    return { turnComplete: true, sessionClosed: false, cleanupComplete: true, nextJobId: 'idle-job',
+      messages: [{ actor: 'agent', messageId: 'source-drift-' + sends, text: 'ready' }] };
+  };
+  const first = await fx.invokeNativeSend({ agentKind: 'muse', modelId: fx.museSeat.model });
+  assert.equal(first.ok, true, first.body.error);
+  const child = (await fx.host.read({ conversationId: 'parent', childId: first.body.childId })).json.child;
+  await writeFile(path.join(fx.source, 'README.md'), '# Revision one\n');
+  fx.git('add', 'README.md');
+  fx.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'first revision');
+  const nextHead = fx.git('rev-parse', 'HEAD');
+  let drifted = false;
+  const follow = await fx.invokeNativeSend({ childId: first.body.childId, agentKind: 'muse', modelId: fx.museSeat.model,
+    originHead: nextHead, sourceRevision: nextHead, refreshWorkspace: true,
+    intentId: 'refresh-before-drift', writeScope: { prefixes: ['src/app.js'] }, message: 'Continue',
+    assertCheckoutHook: async () => {
+      if (drifted || fx.git('-C', child.target, 'rev-parse', 'HEAD') !== nextHead) return;
+      drifted = true;
+      await writeFile(path.join(fx.source, 'README.md'), '# Revision two\n');
+      fx.git('add', 'README.md');
+      fx.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'second revision');
+    } });
+  assert.equal(drifted, true);
+  assert.equal(follow.ok, false);
+  assert.match(follow.body.error, /workspace was refreshed, but the project changed/);
+  assert.equal(follow.body.delivery, 'not-dispatched');
+  assert.equal(fx.git('-C', child.target, 'rev-parse', 'HEAD'), nextHead);
+  assert.equal(sends, 1);
+  const latest = fx.git('rev-parse', 'HEAD');
+  const retry = await fx.invokeNativeSend({ childId: first.body.childId, agentKind: 'muse', modelId: fx.museSeat.model,
+    originHead: latest, sourceRevision: latest, refreshWorkspace: true,
+    intentId: 'refresh-after-drift', writeScope: { prefixes: ['src/app.js'] }, message: 'Continue' });
+  assert.equal(retry.ok, true, retry.body.error);
+  assert.equal(sends, 2);
+});
+
+test('an owner-panel writer failure with confirmed cleanup remains failed and keeps its checkout', async (t) => {
+  const fx = await createReuseFixture(t);
+  const bootId = await createProcReader().bootId();
+  fx.sessionHooks.codexCreate = async req => fixtureWriterSession(req, bootId, 'wg_owner_failed_fixture');
+  fx.sessionHooks.codexSend = async ({ target }) => {
+    await writeFile(path.join(target, 'src/app.js'), 'export const step = 1;\n');
+    return { turnComplete: false, sessionClosed: true, cleanupComplete: true,
+      messages: [{ actor: 'agent', messageId: 'partial-owner-writer', text: 'partial work' }],
+      terminalSummary: { outcome: 'FAILED', completeness: 'INCOMPLETE', reason: 'REMOTE_ERROR' } };
+  };
+  const request = { conversationId: 'parent', agentKind: 'codex-acp', agentConfig: fx.codexTuple,
+    targetMode: 'isolated-worktree', sourceCheckout: fx.source, message: 'Work in the checkout' };
+  const grant = await fx.host.commitOwnerDirectSend(request);
+  assert.equal(grant.ok, true, grant.error);
+  const result = await fx.host.send({ ...request, ownerDirectToken: grant.json.ownerDirectToken });
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'failed', result.error);
+  const read = await fx.host.read({ conversationId: 'parent', childId: result.childId });
+  assert.equal(read.ok, true, read.error);
+  assert.equal(read.json.child.status, 'failed');
+  assert.equal(await readFile(path.join(read.json.child.worktree.path, 'src/app.js'), 'utf8'), 'export const step = 1;\n');
+});
+
+test('an ordinary isolated writer binds provider identity and reports the exact release hold', async (t) => {
+  const fx = await createReuseFixture(t);
+  const grant = await fx.host.codexGrant({ conversationId:'parent', sourceThreadId:'parent',
+    sourceTurnId:'turn', sourceHostId:'local', sourceCallId:'fresh-writer-grant' });
+  assert.equal(grant.ok, true, grant.error);
+  assert.ok(grant.json.dispatchCapabilities.dispatchTargets.includes('isolated-worktree'));
+  assert.equal(grant.json.dispatchCapabilities.releaseCommit, false);
+  assert.equal(grant.json.dispatchCapabilities.targetTransfer, false);
+  const first = await fx.invokeNativeSend({ agentKind: 'muse', modelId: fx.museSeat.model,
+    message: 'Create an ordinary release-bound writer' });
+  assert.equal(first.ok, true, first.body.error);
+  const child = (await fx.host.read({ conversationId: 'parent', childId: first.body.childId,
+    complete: true })).json.child;
+  const ledger = createChildTransferLedger({ rootDir: fx.rootDir });
+  const lock = await ledger.readCheckoutOwnership({ parentTaskId: 'parent',
+    creatorChildId: child.worktree.creatorChildId ?? child.childId,
+    worktreePath: child.worktree.path });
+  assert.equal(lock.writerBinding.provider.sessionId, child.binding.sessionId);
+  assert.equal(lock.writerBinding.provider.connectionId, child.binding.connectionId);
+  assert.match(lock.writerBinding.controllerGeneration, /^[a-f0-9]{16}$/u);
+  assert.equal(lock.writerBinding.hostScope, null);
+
+  const held = await fx.host.reconcileCheckout({
+    conversationId: 'parent',
+    childId: child.childId,
+    reason: 'Attempt release after the writer settled',
+  });
+  assert.equal(held.ok, false);
+  assert.equal(held.code, 'checkout_reconciliation_evidence_required');
+  assert.ok(held.missingHostInputs.includes('writer-scope'));
+  assert.ok(held.missingHostInputs.includes('source:provider'));
+  assert.ok(held.missingHostInputs.includes('release-commit-authorization'));
+  assert.match(held.releaseReason, /missing host inputs/u);
+});
+
+test('an ordinary Codex writer binds a real pre-exec scope generation before prompts', async (t) => {
+  const fx = await createReuseFixture(t);
+  let authority = null;
+  fx.sessionHooks.codexCreate = async req => {
+    authority = req.writerScopeAuthority;
+    const generation = {
+      schema: 1,
+      scopeId: `scope_${'1'.repeat(32)}`,
+      scopeDigest: '2'.repeat(64),
+      childId: req.childId,
+      creatorChildId: req.worktree.creatorChildId,
+      parentTaskId: 'parent',
+      ownerEpoch: req.worktree.ownerEpoch,
+      targetMode: 'isolated-worktree',
+      targetPath: req.worktree.path,
+      targetRootIdentity: req.worktree.rootIdentity,
+      targetGitIdentity: req.worktree.gitIdentity,
+      targetObjectsIdentity: req.worktree.objectsIdentity,
+      gateId: 'wg_fixture',
+      grantGenerationId: req.writerScopeAuthority.generationId,
+      controllerGeneration: req.writerScopeAuthority.generationId,
+      helperSha256: '3'.repeat(64),
+      helperPid: 4242,
+      helperStartTicks: 900,
+      helperNamespacePid: 3,
+      namespaceDevice: '4',
+      namespaceInode: '5',
+      namespaceInitPid: 4243,
+      namespaceInitStartTicks: 901,
+      leaderPid: 4244,
+      leaderStartTicks: 902,
+      leaderSessionId: 4245,
+      leaderProcessGroupId: 4246,
+      bootId: 'b007-7f3a',
+      observedAt: '2026-11-05T00:00:00.000Z',
+    };
+    const scopeDigest = writerScopeGenerationDigest(generation);
+    generation.scopeId = `scope_${scopeDigest.slice(0, 32)}`;
+    generation.scopeDigest = scopeDigest;
+    return {
+      writerScopeGeneration: generation,
+      observeWriterScope: async () => ({ schema: 1, scopeId: generation.scopeId,
+        scopeDigest: generation.scopeDigest, closed: true, completeScope: false,
+        authoritative: false }),
+      releaseWriterScopeObservation: async () => ({ ok: false,
+        blockers: ["job-effect-inventory-incomplete", "release-authority-unqualified"],
+        lifecycle: { closed: true, completeScope: false, authoritative: false },
+        jobDecision: { ok: false, reason: "job-effect-inventory-incomplete" } }),
+    };
+  };
+  const sent = await fx.invokeNativeSend({
+    agentKind: 'codex-acp',
+    modelId: fx.codexSeat.model,
+    message: 'Create an ordinary scoped Codex writer',
+  });
+  assert.equal(sent.ok, true, sent.body.error);
+  assert.equal(authority.schema, 1);
+  assert.match(authority.generationId, /^grant_[a-f0-9]{32}$/u);
+  assert.equal(authority.isCurrent(), true);
+  const child = (await fx.host.read({ conversationId: 'parent', childId: sent.body.childId,
+    complete: true })).json.child;
+  const lock = await createChildTransferLedger({ rootDir: fx.rootDir }).readCheckoutOwnership({
+    parentTaskId: 'parent',
+    creatorChildId: child.worktree.creatorChildId,
+    worktreePath: child.worktree.path,
+  });
+  assert.equal(lock.writerScopeGeneration.childId, child.childId);
+  assert.equal(lock.writerScopeGeneration.ownerEpoch, child.worktree.ownerEpoch);
+  assert.equal(lock.writerScopeGeneration.targetPath, child.worktree.path);
+  assert.equal(lock.writerScopeGeneration.targetRootIdentity, child.worktree.rootIdentity);
+  assert.equal(lock.writerScopeGeneration.grantGenerationId, authority.generationId);
+  const held = await fx.host.reconcileCheckout({
+    conversationId: "parent",
+    childId: child.childId,
+    reason: "Inspect scoped writer release observation",
+  });
+  assert.equal(held.ok, false);
+  assert.ok(held.missingHostInputs.includes("writer-scope:job-effect-inventory-incomplete"));
+  assert.equal(held.writerScopeObservation.ok, false);
+  assert.equal(held.writerScopeObservation.lifecycle.authoritative, false);
+  const restarted = createAcpChildTaskHost({
+    rootDir: fx.rootDir,
+    storeFactory: createChildTaskStore,
+  });
+  try {
+    const replayed = await restarted.reconcileCheckout({
+      conversationId: "parent",
+      childId: child.childId,
+      reason: "Inspect replayed writer jobs after restart",
+    });
+    assert.equal(replayed.ok, false);
+    assert.equal(replayed.writerScopeObservation.restartReplay, true);
+    assert.ok(replayed.writerScopeObservation.blockers.includes("live-writer-scope-unobserved"));
+    assert.ok(replayed.missingHostInputs.includes("writer-scope:job-effect-inventory-incomplete"));
+  } finally {
+    await restarted.shutdown();
+  }
+});
+
+test('a completed Codex writer dynamically hands preserved checkout state to a cross-agent successor', async (t) => {
+  const bootId = await createProcReader().bootId();
+  const proc = {
+    async bootId() { return bootId; },
+    async list() { return []; },
+    async cgroupProcs() { return new Set(); },
+    async cgroup() { return '/fixture/acp-writer-release'; },
+  };
+  const fx = await createReuseFixture(t, { writerReleaseProc: proc });
+  fx.sessionHooks.codexSend = async ({ target }) => {
+    await writeFile(path.join(target, 'src/app.js'), 'export const step = 1;\n');
+    await writeFile(path.join(target, 'src/staged.js'), 'export const staged = true;\n');
+    execFileSync('/usr/bin/git', ['-C', target, 'add', 'src/staged.js']);
+    await writeFile(path.join(target, 'src/untracked.txt'), 'created-by-codex\n');
+    await mkdir(path.join(target, 'node_modules'), { recursive: true });
+    await writeFile(path.join(target, 'node_modules/cache.txt'), 'ignored-cache-codex\n');
+    return null;
+  };
+  let generation = null;
+  fx.sessionHooks.codexCreate = async req => {
+    generation = {
+      schema: 1,
+      scopeId: `scope_${'1'.repeat(32)}`,
+      scopeDigest: '2'.repeat(64),
+      childId: req.childId,
+      creatorChildId: req.worktree.creatorChildId,
+      parentTaskId: 'parent',
+      ownerEpoch: req.worktree.ownerEpoch,
+      targetMode: 'isolated-worktree',
+      targetPath: req.worktree.path,
+      targetRootIdentity: req.worktree.rootIdentity,
+      targetGitIdentity: req.worktree.gitIdentity,
+      targetObjectsIdentity: req.worktree.objectsIdentity,
+      gateId: 'wg_fixture',
+      grantGenerationId: req.writerScopeAuthority.generationId,
+      controllerGeneration: req.writerScopeAuthority.generationId,
+      helperSha256: '3'.repeat(64),
+      helperPid: 4242,
+      helperStartTicks: 900,
+      helperNamespacePid: 3,
+      namespaceDevice: '4',
+      namespaceInode: '5',
+      namespaceInitPid: 4243,
+      namespaceInitStartTicks: 901,
+      leaderPid: 4244,
+      leaderStartTicks: 902,
+      leaderSessionId: 4245,
+      leaderProcessGroupId: 4246,
+      bootId,
+      observedAt: '2026-11-05T00:00:00.000Z',
+    };
+    const scopeDigest = writerScopeGenerationDigest(generation);
+    generation.scopeId = `scope_${scopeDigest.slice(0, 32)}`;
+    generation.scopeDigest = scopeDigest;
+    return {
+      writerScopeGeneration: generation,
+      observeWriterScope: async () => ({
+        schema: 1,
+        scopeId: generation.scopeId,
+        scopeDigest: generation.scopeDigest,
+        closed: true,
+        members: [],
+        membershipComplete: true,
+        namespaceInitPresent: false,
+        scopeContinuityProven: true,
+        completeScope: false,
+        authoritative: false,
+      }),
+      releaseWriterScopeObservation: async () => ({
+        ok: false,
+        blockers: ["release-observation-fixture"],
+        lifecycle: { closed: true, completeScope: false, authoritative: false },
+      }),
+    };
+  };
+  const first = await fx.invokeNativeSend({
+    agentKind: 'codex-acp', modelId: fx.codexSeat.model,
+    writeScope: { prefixes: ['src'] }, message: 'Complete the prior Codex writer',
+  });
+  assert.equal(first.ok, true, first.body.error);
+  const prior = (await fx.host.read({
+    conversationId: 'parent', childId: first.body.childId, complete: true,
+  })).json.child;
+  assert.equal(await readFile(path.join(prior.worktree.path, 'src/app.js'), 'utf8'),
+    'export const step = 1;\n');
+  assert.equal(await readFile(path.join(prior.worktree.path, 'src/untracked.txt'), 'utf8'),
+    'created-by-codex\n');
+  assert.equal(await readFile(path.join(prior.worktree.path, 'node_modules/cache.txt'), 'utf8'),
+    'ignored-cache-codex\n');
+  const settledJobs = createWriterJobRegistry({
+    rootDir: fx.rootDir, childId: first.body.childId, parentTaskId: 'parent',
+    proc: createProcReader(),
+  });
+  settledJobs.bind(generation);
+  await settledJobs.replay();
+  const jobChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
+    { stdio: 'ignore' });
+  const jobClosed = new Promise(resolve => jobChild.once('close', resolve));
+  t.after(async () => {
+    if (jobChild.exitCode === null && jobChild.signalCode === null) jobChild.kill('SIGKILL');
+    await jobClosed;
+    settledJobs.close();
+  });
+  const jobRegistration = await settledJobs.intent({
+    jobKind: 'shell', jobId: 'settled_job', callerSessionId: 'session_settled',
+    callerCallId: 'call_settled', commandDigest: '7'.repeat(64), timeoutMs: 5000,
+  });
+  await settledJobs.started(jobRegistration, jobChild, {
+    childPid: jobChild.pid, mountNamespace: 21, networkNamespace: 22, pidNamespace: 23,
+  });
+  jobChild.kill('SIGKILL');
+  await jobClosed;
+  await settledJobs.settled(jobRegistration, { exitCode: null, terminationSignal: 'SIGKILL' });
+  const replayedJobs = createWriterJobRegistry({
+    rootDir: fx.rootDir, childId: first.body.childId, parentTaskId: 'parent',
+    proc: createProcReader(),
+  });
+  replayedJobs.bind(generation);
+  await replayedJobs.replay();
+  const replayedJob = replayedJobs.snapshot().jobs[0];
+  assert.equal(replayedJob.sandbox.namespaceClosed, true);
+  replayedJobs.close();
+  const granted = await fx.host.codexGrant({
+    conversationId: 'parent', sourceThreadId: 'parent', sourceTurnId: 'turn',
+    sourceHostId: 'local', sourceCallId: 'release-route-grant',
+  });
+  assert.equal(granted.ok, true, granted.error);
+  assert.equal(DISPATCH_CAPABILITIES.targetTransfer, false);
+  assert.equal(granted.json.dispatchCapabilities.releaseCommit, true);
+  assert.equal(granted.json.dispatchCapabilities.targetTransfer, true);
+  assert.ok(granted.json.dispatchCapabilities.dispatchTargets.includes('isolated-worktree'));
+  const priorLock = await createChildTransferLedger({ rootDir: fx.rootDir })
+    .readCheckoutOwnership({ parentTaskId: 'parent',
+      creatorChildId: prior.worktree.creatorChildId, worktreePath: prior.worktree.path });
+  assert.equal(priorLock.state, 'released');
+  assert.match(priorLock.releaseEvidenceDigest, /^[a-f0-9]{64}$/);
+  assert.equal(priorLock.writerBinding.bootId, bootId);
+  assert.equal(priorLock.writerBinding.hostScope.confinement, 'pid-namespace');
+  assert.equal(priorLock.writerBinding.hostScope.namespaceDevice, '4');
+  assert.equal(priorLock.writerBinding.hostScope.namespaceInode, '5');
+  let successorSawState = false;
+  fx.sessionHooks.piSend = async ({ target }) => {
+    assert.equal(target, prior.worktree.path);
+    assert.equal(await readFile(path.join(target, 'src/app.js'), 'utf8'), 'export const step = 1;\n');
+    assert.equal(await readFile(path.join(target, 'src/staged.js'), 'utf8'),
+      'export const staged = true;\n');
+    assert.equal(await readFile(path.join(target, 'src/untracked.txt'), 'utf8'),
+      'created-by-codex\n');
+    assert.equal(await readFile(path.join(target, 'node_modules/cache.txt'), 'utf8'),
+      'ignored-cache-codex\n');
+    assert.equal(execFileSync('/usr/bin/git', ['-C', target, 'diff', '--cached', '--name-only'], {
+      encoding: 'utf8',
+    }).trim(), 'src/staged.js');
+    successorSawState = true;
+    return null;
+  };
+  const successor = await fx.invokeNativeSend({
+    reopenChildId: first.body.childId,
+    agentKind: 'pi', modelId: fx.piSeat.model,
+    writeScope: { prefixes: ['src'] }, message: 'Reuse the released checkout',
+    preRecordRelease: false,
+  });
+  assert.equal(successor.ok, true, JSON.stringify(successor.body));
+  assert.equal(successorSawState, true);
+  assert.equal(successor.body.reusedFromChildId, first.body.childId);
+  const lock = await createChildTransferLedger({ rootDir: fx.rootDir })
+    .readCheckoutOwnership({ parentTaskId: 'parent',
+      creatorChildId: prior.worktree.creatorChildId, worktreePath: prior.worktree.path });
+  assert.equal(lock.state, 'active');
+  assert.equal(lock.activeChildId, successor.body.childId);
+  assert.equal(lock.ownerEpoch, 2);
+});
+
+test('a completed DeepSeek writer dynamically hands preserved checkout state to a cross-agent successor', async (t) => {
+  const bootId = await createProcReader().bootId();
+  const proc = {
+    async bootId() { return bootId; },
+    async list() { return []; },
+    async cgroupProcs() { return new Set(); },
+    async cgroup() { return null; },
+  };
+  const fx = await createReuseFixture(t, { writerReleaseProc: proc }, { includeDeepSeek: true });
+  fx.sessionHooks.deepseekSend = async ({ target }) => {
+    await writeFile(path.join(target, 'src/app.js'), 'export const deepseek = true;\n');
+    await writeFile(path.join(target, 'src/staged.js'), 'export const deepseekStaged = true;\n');
+    execFileSync('/usr/bin/git', ['-C', target, 'add', 'src/staged.js']);
+    await writeFile(path.join(target, 'src/untracked.txt'), 'created-by-deepseek\n');
+    await mkdir(path.join(target, 'node_modules'), { recursive: true });
+    await writeFile(path.join(target, 'node_modules/cache.txt'), 'ignored-cache-deepseek\n');
+    return null;
+  };
+  fx.sessionHooks.deepseekCreate = async req => {
+    assert.match(req.writerScopeAuthority.generationId, /^grant_[a-f0-9]{32}$/u);
+    return fixtureWriterSession(req, bootId, 'wg_deepseek_fixture');
+  };
+  const first = await fx.invokeNativeSend({
+    agentKind: 'deepseek',
+    modelId: fx.deepSeekSeat.model,
+    effortId: 'max',
+    writeScope: { prefixes: ['src'] },
+    message: 'Complete the prior DeepSeek writer',
+  });
+  assert.equal(first.ok, true, first.body.error);
+  const prior = (await fx.host.read({
+    conversationId: 'parent', childId: first.body.childId, complete: true,
+  })).json.child;
+  assert.equal(await readFile(path.join(prior.worktree.path, 'src/app.js'), 'utf8'),
+    'export const deepseek = true;\n');
+  assert.equal(await readFile(path.join(prior.worktree.path, 'src/untracked.txt'), 'utf8'),
+    'created-by-deepseek\n');
+  const granted = await fx.host.codexGrant({
+    conversationId: 'parent', sourceThreadId: 'parent', sourceTurnId: 'turn',
+    sourceHostId: 'local', sourceCallId: 'deepseek-release-route-grant',
+  });
+  assert.equal(granted.ok, true, granted.error);
+  assert.equal(DISPATCH_CAPABILITIES.targetTransfer, false);
+  assert.equal(granted.json.dispatchCapabilities.releaseCommit, true);
+  assert.equal(granted.json.dispatchCapabilities.targetTransfer, true);
+  assert.ok(granted.json.dispatchCapabilities.dispatchTargets.includes('isolated-worktree'));
+  const priorLock = await createChildTransferLedger({ rootDir: fx.rootDir })
+    .readCheckoutOwnership({ parentTaskId: 'parent',
+      creatorChildId: prior.worktree.creatorChildId, worktreePath: prior.worktree.path });
+  assert.equal(priorLock.state, 'released');
+  assert.match(priorLock.releaseEvidenceDigest, /^[a-f0-9]{64}$/);
+  assert.equal(priorLock.writerBinding.hostScope.confinement, 'pid-namespace');
+  let successorSawState = false;
+  fx.sessionHooks.piSend = async ({ target }) => {
+    assert.equal(target, prior.worktree.path);
+    assert.equal(await readFile(path.join(target, 'src/app.js'), 'utf8'),
+      'export const deepseek = true;\n');
+    assert.equal(await readFile(path.join(target, 'src/staged.js'), 'utf8'),
+      'export const deepseekStaged = true;\n');
+    assert.equal(await readFile(path.join(target, 'src/untracked.txt'), 'utf8'),
+      'created-by-deepseek\n');
+    assert.equal(await readFile(path.join(target, 'node_modules/cache.txt'), 'utf8'),
+      'ignored-cache-deepseek\n');
+    assert.equal(execFileSync('/usr/bin/git', ['-C', target, 'diff', '--cached', '--name-only'], {
+      encoding: 'utf8',
+    }).trim(), 'src/staged.js');
+    successorSawState = true;
+    return null;
+  };
+  const successor = await fx.invokeNativeSend({
+    reopenChildId: first.body.childId,
+    agentKind: 'pi',
+    modelId: fx.piSeat.model,
+    writeScope: { prefixes: ['src'] },
+    message: 'Reuse the released DeepSeek checkout',
+    preRecordRelease: false,
+  });
+  assert.equal(successor.ok, true, JSON.stringify(successor.body));
+  assert.equal(successorSawState, true);
+  assert.equal(successor.body.reusedFromChildId, first.body.childId);
+  const lock = await createChildTransferLedger({ rootDir: fx.rootDir })
+    .readCheckoutOwnership({ parentTaskId: 'parent',
+      creatorChildId: prior.worktree.creatorChildId, worktreePath: prior.worktree.path });
+  assert.equal(lock.state, 'active');
+  assert.equal(lock.activeChildId, successor.body.childId);
+  assert.equal(lock.ownerEpoch, 2);
+});
+
+test('a completed Pi writer dynamically hands preserved checkout state to a cross-agent successor', async (t) => {
+  const bootId = await createProcReader().bootId();
+  const proc = {
+    async bootId() { return bootId; },
+    async list() { return []; },
+    async cgroupProcs() { return new Set(); },
+    async cgroup() { return null; },
+  };
+  const fx = await createReuseFixture(t, { writerReleaseProc: proc });
+  fx.sessionHooks.piSend = async ({ target }) => {
+    await writeFile(path.join(target, 'src/app.js'), 'export const pi = true;\n');
+    await writeFile(path.join(target, 'src/staged.js'), 'export const piStaged = true;\n');
+    execFileSync('/usr/bin/git', ['-C', target, 'add', 'src/staged.js']);
+    await writeFile(path.join(target, 'src/untracked.txt'), 'created-by-pi\n');
+    await mkdir(path.join(target, 'node_modules'), { recursive: true });
+    await writeFile(path.join(target, 'node_modules/cache.txt'), 'ignored-cache-pi\n');
+    return null;
+  };
+  fx.sessionHooks.piCreate = async req => {
+    assert.match(req.writerScopeAuthority.generationId, /^grant_[a-f0-9]{32}$/u);
+    return fixtureWriterSession(req, bootId, 'wg_pi_fixture');
+  };
+  const first = await fx.invokeNativeSend({
+    agentKind: 'pi',
+    modelId: fx.piSeat.model,
+    writeScope: { prefixes: ['src'] },
+    message: 'Complete the prior Pi writer',
+  });
+  assert.equal(first.ok, true, first.body.error);
+  const prior = (await fx.host.read({
+    conversationId: 'parent', childId: first.body.childId, complete: true,
+  })).json.child;
+  const granted = await fx.host.codexGrant({
+    conversationId: 'parent', sourceThreadId: 'parent', sourceTurnId: 'turn',
+    sourceHostId: 'local', sourceCallId: 'pi-release-route-grant',
+  });
+  assert.equal(granted.ok, true, granted.error);
+  assert.equal(DISPATCH_CAPABILITIES.targetTransfer, false);
+  assert.equal(granted.json.dispatchCapabilities.releaseCommit, true);
+  assert.equal(granted.json.dispatchCapabilities.targetTransfer, true);
+  const priorLock = await createChildTransferLedger({ rootDir: fx.rootDir })
+    .readCheckoutOwnership({ parentTaskId: 'parent',
+      creatorChildId: prior.worktree.creatorChildId, worktreePath: prior.worktree.path });
+  assert.equal(priorLock.state, 'released');
+  assert.match(priorLock.releaseEvidenceDigest, /^[a-f0-9]{64}$/);
+  assert.equal(priorLock.writerBinding.hostScope.confinement, 'pid-namespace');
+  let successorSawState = false;
+  fx.sessionHooks.museSend = async ({ target }) => {
+    assert.equal(target, prior.worktree.path);
+    assert.equal(await readFile(path.join(target, 'src/app.js'), 'utf8'),
+      'export const pi = true;\n');
+    assert.equal(await readFile(path.join(target, 'src/staged.js'), 'utf8'),
+      'export const piStaged = true;\n');
+    assert.equal(await readFile(path.join(target, 'src/untracked.txt'), 'utf8'),
+      'created-by-pi\n');
+    assert.equal(await readFile(path.join(target, 'node_modules/cache.txt'), 'utf8'),
+      'ignored-cache-pi\n');
+    assert.equal(execFileSync('/usr/bin/git', ['-C', target, 'diff', '--cached', '--name-only'], {
+      encoding: 'utf8',
+    }).trim(), 'src/staged.js');
+    successorSawState = true;
+    return null;
+  };
+  const successor = await fx.invokeNativeSend({
+    reopenChildId: first.body.childId,
+    agentKind: 'muse',
+    modelId: fx.museSeat.model,
+    writeScope: { prefixes: ['src'] },
+    message: 'Reuse the released Pi checkout',
+    preRecordRelease: false,
+  });
+  assert.equal(successor.ok, true, JSON.stringify(successor.body));
+  assert.equal(successorSawState, true);
+  assert.equal(successor.body.reusedFromChildId, first.body.childId);
+  const lock = await createChildTransferLedger({ rootDir: fx.rootDir })
+    .readCheckoutOwnership({ parentTaskId: 'parent',
+      creatorChildId: prior.worktree.creatorChildId, worktreePath: prior.worktree.path });
+  assert.equal(lock.state, 'active');
+  assert.equal(lock.activeChildId, successor.body.childId);
+  assert.equal(lock.ownerEpoch, 2);
+});
+
+for (const cleanupComplete of [true, false]) test(
+  `a failed MiniMax writer hands the same checkout to DeepSeek (${cleanupComplete ? 'closed' : 'reconciliation required'})`, async (t) => {
+  const bootId = await createProcReader().bootId();
+  const proc = {
+    async bootId() { return bootId; }, async list() { return []; },
+    async cgroupProcs() { return new Set(); }, async cgroup() { return null; },
+  };
+  const fx = await createReuseFixture(t, { writerReleaseProc: proc }, { includeMcode: true, includeDeepSeek: true });
+  fx.sessionHooks.mcodeCreate = async req => fixtureWriterSession(req, bootId, 'wg_mcode_fixture');
+  fx.sessionHooks.mcodeSend = async ({ target }) => {
+    await writeFile(path.join(target, 'src/app.js'), 'modified by minimax\n');
+    await writeFile(path.join(target, 'src/staged.js'), 'staged by minimax\n');
+    execFileSync('/usr/bin/git', ['-C', target, 'add', 'src/staged.js']);
+    await writeFile(path.join(target, 'src/untracked.txt'), 'untracked by minimax\n');
+    await mkdir(path.join(target, 'node_modules'), { recursive: true });
+    await writeFile(path.join(target, 'node_modules/kept.txt'), 'ignored by git\n');
+    return { turnComplete: false, sessionClosed: true, cleanupComplete, sessionRetained: false,
+      terminalSummary: { outcome: 'FAILED', completeness: 'INCOMPLETE', reason: 'EVIDENCE_BOUND_EXCEEDED' } };
+  };
+  const failed = await fx.invokeNativeSend({ agentKind: 'mcode', modelId: fx.mcodeSeat.model,
+    writeScope: { prefixes: ['src'] }, message: 'Work before an interrupted session' });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.body.status, cleanupComplete ? 'failed' : 'reconciliation-required', JSON.stringify(failed.body));
+  const prior = (await fx.host.read({ conversationId: 'parent', childId: failed.body.childId })).json.child;
+  if (!cleanupComplete)
+    assert.equal(prior.recoveryFence?.reason, 'IN_PROCESS_RECONCILIATION',
+      'the interrupted session retains a protocol-resume hold');
+  const target = prior.worktree.path;
+  let observed = false;
+  fx.sessionHooks.deepseekSend = async request => {
+    assert.equal(request.target, target);
+    assert.equal(await readFile(path.join(target, 'src/app.js'), 'utf8'), 'modified by minimax\n');
+    assert.equal(await readFile(path.join(target, 'src/staged.js'), 'utf8'), 'staged by minimax\n');
+    assert.equal(await readFile(path.join(target, 'src/untracked.txt'), 'utf8'), 'untracked by minimax\n');
+    assert.equal(await readFile(path.join(target, 'node_modules/kept.txt'), 'utf8'), 'ignored by git\n');
+    assert.equal(execFileSync('/usr/bin/git', ['-C', target, 'diff', '--cached', '--name-only'],
+      { encoding: 'utf8' }).trim(), 'src/staged.js');
+    observed = true;
+    return null;
+  };
+  const successor = await fx.invokeNativeSend({ reopenChildId: failed.body.childId,
+    agentKind: 'deepseek', modelId: fx.deepSeekSeat.model, effortId: 'max',
+    writeScope: { prefixes: ['src'] }, message: 'Continue the retained MiniMax work', preRecordRelease: false });
+  assert.equal(successor.ok, true, JSON.stringify(successor.body));
+  assert.equal(successor.body.reusedFromChildId, failed.body.childId);
+  assert.equal(observed, true);
+  if (!cleanupComplete) {
+    const released = (await fx.host.read({ conversationId: 'parent', childId: failed.body.childId })).json.child;
+    assert.equal(released.recoveryFence?.reason, 'IN_PROCESS_RECONCILIATION',
+      'verified checkout transfer must not erase the independent resume hold');
+  }
+});
+
+test('a normal ACP end turn without text records an observed failed reply', async t => {
+  const fx = await createReuseFixture(t);
+  fx.sessionHooks.museSend = async () => ({
+    messages: [], turnComplete: false, sessionClosed: false, sessionRetained: true, nextJobId: "after-empty",
+    terminalSummary: {
+      outcome: "FAILED", completeness: "COMPLETE", reason: "EMPTY_RESULT", stopReason: "NORMAL_COMPLETION",
+    },
+  });
+  const sent = await fx.invokeNativeSend({ message: "Review the project", writeScope: { prefixes: ["src"] } });
+  assert.equal(sent.ok, false);
+  assert.equal(sent.body.delivery, "response-observed");
+  const child = (await fx.host.read({ conversationId: "parent", childId: sent.body.childId })).json.child;
+  assert.ok(child.activity.some(event => event.stage === "failed-after-response"));
+  assert.equal(child.messages.some(message => message.actor === "agent"), false);
+});
+
+test('a closed failed Workhorse hands its retained checkout and missing-intent effects to a successor', async (t) => {
+  const bootId = await createProcReader().bootId();
+  const proc = {
+    async bootId() { return bootId; },
+    async list() { return []; },
+    async cgroupProcs() { return new Set(); },
+    async cgroup() { return null; },
+  };
+  const fx = await createReuseFixture(t, { writerReleaseProc: proc });
+  fx.sessionHooks.piCreate = async req => fixtureWriterSession(req, bootId, 'wg_pi_failed_fixture');
+  fx.sessionHooks.piSend = async ({ target }) => {
+    await writeFile(path.join(target, 'src/app.js'), 'export const recovered = true;\n');
+    await writeFile(path.join(target, 'src/first.js'), 'export const first = true;\n');
+    await writeFile(path.join(target, 'src/second.js'), 'export const second = true;\n');
+    return {
+      turnComplete: false,
+      sessionClosed: true,
+      cleanupComplete: true,
+      sessionRetained: false,
+      terminalSummary: { outcome: 'FAILED', completeness: 'INCOMPLETE', reason: 'EVIDENCE_BOUND_EXCEEDED' },
+    };
+  };
+
+  // A scoped council Writer need not invent optional intent bookkeeping. The
+  // native call identity gives the host a stable durable intent instead.
+  const failed = await fx.invokeNativeSend({
+    agentKind: 'pi', modelId: fx.piSeat.model,
+    writeScope: { prefixes: ['src'] }, message: 'Produce retained changes before the bound failure',
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.body.status, 'failed', JSON.stringify(failed.body));
+  assert.match(failed.body.intentId, /^native_[a-f0-9]{64}$/u);
+  const failedId = failed.body.childId;
+  const failedRead = await fx.host.read({ conversationId: 'parent', childId: failedId });
+  assert.equal(failedRead.json.child.status, 'failed');
+  assert.equal(failedRead.json.child.lastFailure.diagnostic.sessionClosed, true);
+  assert.equal(failedRead.json.child.lastFailure.diagnostic.cleanupComplete, true);
+  const worktreePath = failedRead.json.child.worktree.path;
+
+  // There is no live job left to cancel. That refusal is terminal evidence,
+  // not a reason to fence the already closed writer again.
+  const noLiveJob = await fx.host.cancel({ conversationId: 'parent', childId: failedId });
+  assert.equal(noLiveJob.ok, false);
+  assert.match(noLiveJob.error, /already ended/);
+  assert.equal((await fx.host.read({ conversationId: 'parent', childId: failedId })).json.child.status, 'failed');
+
+  const inventory = await fx.host.read({ conversationId: 'parent', childId: failedId,
+    intentId: failed.body.intentId, inventory: true });
+  assert.equal(inventory.ok, true, inventory.error);
+  assert.equal(inventory.json.inventory.acceptanceSnapshot, true);
+  assert.equal(inventory.json.inventory.changedFiles, 3);
+
+  const transferParams = {
+    conversationId: 'parent', sourceThreadId: 'parent', sourceTurnId: 'turn',
+    sourceHostId: 'local', sourceCallId: 'failed-writer-recovery', sourceChildId: failedId,
+    expectedHistoryHead: failedRead.json.child.historyHead, councilRole: 'workhorse',
+    phaseId: 'source', sourceRevision: fx.head, objective: 'Recover the failed writer responsibility',
+    acceptance: 'Preserve and inspect all retained source changes', writeScope: { prefixes: ['src'] },
+  };
+  const staleScope = await fx.host.codexPrepareTransfer({ ...transferParams,
+    sourceCallId: 'failed-writer-stale-scope', idempotencyKey: 'failed-writer-stale-scope',
+    writeScope: { prefixes: ['docs'] } });
+  assert.equal(staleScope.ok, false);
+  assert.equal(staleScope.code, 'scope_changed');
+
+  const prepared = await fx.host.codexPrepareTransfer({ ...transferParams,
+    idempotencyKey: 'failed-writer-recovery' });
+  assert.equal(prepared.ok, true, prepared.error);
+  assert.equal(prepared.json.destination.agentKind, 'muse');
+  const released = await createChildTransferLedger({ rootDir: fx.rootDir }).readCheckoutOwnership({
+    parentTaskId: 'parent', creatorChildId: failedRead.json.child.worktree.creatorChildId,
+    worktreePath,
+  });
+  assert.equal(released.state, 'released');
+  assert.equal(released.reconciledByChildId, failedId);
+
+  let successorSawRetainedWork = false;
+  fx.sessionHooks.museSend = async ({ target }) => {
+    assert.equal(target, worktreePath);
+    assert.equal(await readFile(path.join(target, 'src/app.js'), 'utf8'), 'export const recovered = true;\n');
+    assert.equal(await readFile(path.join(target, 'src/first.js'), 'utf8'), 'export const first = true;\n');
+    assert.equal(await readFile(path.join(target, 'src/second.js'), 'utf8'), 'export const second = true;\n');
+    successorSawRetainedWork = true;
+    return null;
+  };
+  const dispatched = await fx.invokeNativeTransfer(prepared.json.transferId, {
+    intentId: 'failed-writer-successor', preRecordRelease: false,
+  });
+  assert.equal(dispatched.ok, true, dispatched.body.error);
+  assert.equal(dispatched.body.worktreeReused, true);
+  assert.equal(dispatched.body.worktreePath, worktreePath);
+  assert.equal(successorSawRetainedWork, true);
+
+  const sessions = fx.observedSessions.length;
+  const replay = await fx.invokeNativeTransfer(prepared.json.transferId, {
+    intentId: 'failed-writer-successor', preRecordRelease: false,
+  });
+  assert.equal(replay.ok, true, replay.body.error);
+  assert.equal(replay.body.destinationChildId, dispatched.body.childId);
+  assert.equal(fx.observedSessions.length, sessions, 'an exact transfer replay must not contact another writer');
+});
+
+test('a thrown, cleanly closed writer preserves partial output and hands its checkout to a successor', async (t) => {
+  const bootId = await createProcReader().bootId();
+  const proc = { async bootId() { return bootId; }, async list() { return []; },
+    async cgroupProcs() { return new Set(); }, async cgroup() { return null; } };
+  const fx = await createReuseFixture(t, { writerReleaseProc: proc });
+  let emitChunk;
+  fx.sessionHooks.piCreate = async req => {
+    emitChunk = req.onOutputChunk;
+    return fixtureWriterSession(req, bootId, 'wg_throw_fixture');
+  };
+  fx.sessionHooks.piSend = async ({ target, jobId }) => {
+    await writeFile(path.join(target, 'src/app.js'), 'export const partialWork = true;\n');
+    await emitChunk('Retained partial reply', jobId);
+    throw Object.assign(new Error('fixture adapter failure'), {
+      code: 'REMOTE_ERROR', sessionClosed: true, cleanupComplete: true,
+    });
+  };
+  const first = await fx.invokeNativeSend({ agentKind: 'pi', modelId: fx.piSeat.model,
+    writeScope: { prefixes: ['src'] }, message: 'Write before a clean adapter failure' });
+  assert.equal(first.ok, false);
+  const prior = (await fx.host.read({ conversationId: 'parent', childId: first.body.childId })).json.child;
+  assert.equal(prior.lastFailure.diagnostic.sessionClosed, true);
+  assert.equal(prior.lastFailure.diagnostic.cleanupComplete, true);
+  assert.equal(prior.durableOutput.partial, true);
+  let successorSawWork = false;
+  fx.sessionHooks.museSend = async ({ target }) => {
+    assert.equal(target, prior.worktree.path);
+    assert.equal(await readFile(path.join(target, 'src/app.js'), 'utf8'), 'export const partialWork = true;\n');
+    successorSawWork = true;
+  };
+  const successor = await fx.invokeNativeSend({ reopenChildId: first.body.childId,
+    agentKind: 'muse', modelId: fx.museSeat.model, writeScope: { prefixes: ['src'] },
+    message: 'Continue the retained work', preRecordRelease: false });
+  assert.equal(successor.ok, true, successor.body.error);
+  assert.equal(successor.body.worktreeReused, true);
+  assert.equal(successorSawWork, true);
+});
+
+test('late output during a failed writer handoff keeps its checkout held', async (t) => {
+  const bootId = await createProcReader().bootId();
+  const proc = { async bootId() { return bootId; }, async list() { return []; },
+    async cgroupProcs() { return new Set(); }, async cgroup() { return null; } };
+  const fx = await createReuseFixture(t, { writerReleaseProc: proc });
+  let emitChunk, writerJobId;
+  fx.sessionHooks.piCreate = async req => {
+    emitChunk = req.onOutputChunk;
+    return fixtureWriterSession(req, bootId, 'wg_late_fixture');
+  };
+  fx.sessionHooks.piSend = async ({ jobId }) => {
+    writerJobId = jobId;
+    await emitChunk('Partial reply', jobId);
+    throw Object.assign(new Error('fixture adapter failure'), {
+      code: 'REMOTE_ERROR', sessionClosed: true, cleanupComplete: true,
+    });
+  };
+  const first = await fx.invokeNativeSend({ agentKind: 'pi', modelId: fx.piSeat.model,
+    writeScope: { prefixes: ['src'] }, message: 'Fail after output' });
+  assert.equal(first.ok, false);
+  let lateObserved = false;
+  fx.inventoryHooks.before = async () => {
+    fx.inventoryHooks.before = null;
+    await assert.rejects(() => emitChunk('Late reply', writerJobId),
+      error => ['OUTPUT_LATE', 'OUTPUT_IDENTITY_MISMATCH'].includes(error.code));
+    lateObserved = true;
+  };
+  const sessions = fx.observedSessions.length;
+  const successor = await fx.invokeNativeSend({ reopenChildId: first.body.childId,
+    agentKind: 'muse', modelId: fx.museSeat.model, writeScope: { prefixes: ['src'] },
+    message: 'Attempt to continue', preRecordRelease: false });
+  assert.equal(successor.ok, false);
+  assert.equal(lateObserved, true, 'the output must arrive while the handoff is being inspected');
+  const prior = (await fx.host.read({ conversationId: 'parent', childId: first.body.childId })).json.child;
+  assert.ok(prior.outputReconciliation || prior.durableOutput?.invalidated,
+    'late output must leave a durable output hold');
+  assert.equal(fx.observedSessions.length, sessions, 'no successor may start while output is unresolved');
+});

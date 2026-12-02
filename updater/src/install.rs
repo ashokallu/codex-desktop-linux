@@ -16,8 +16,8 @@ use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-const PACKAGE_NAME: &str = "codex-desktop";
-const INSTALLED_UPDATER_BINARY: &str = "/usr/bin/codex-update-manager";
+pub(crate) const PACKAGE_NAME: &str = "rosterloom";
+const INSTALLED_UPDATER_BINARY: &str = "/usr/bin/rosterloom-update-manager";
 const DELETED_PATH_SUFFIX: &[u8] = b" (deleted)";
 const APT_CANDIDATES: &[&str] = &["/usr/bin/apt", "/bin/apt"];
 const DNF_CANDIDATES: &[&str] = &["/usr/bin/dnf", "/bin/dnf", "/usr/bin/dnf5", "/bin/dnf5"];
@@ -538,7 +538,7 @@ fn create_private_temp_dir() -> Result<PathBuf> {
 
     for attempt in 0..100 {
         let dir = base.join(format!(
-            "codex-update-manager-{}-{nonce}-{attempt}",
+            "rosterloom-update-manager-{}-{nonce}-{attempt}",
             std::process::id()
         ));
         match create_private_dir(&dir) {
@@ -582,8 +582,8 @@ fn set_private_file_permissions(_path: &Path) -> Result<()> {
 
 fn stable_file_name(kind: PackageKind, path: &Path) -> Result<String> {
     match kind {
-        PackageKind::Deb => Ok("codex-desktop.deb".to_string()),
-        PackageKind::Rpm => Ok("codex-desktop.rpm".to_string()),
+        PackageKind::Deb => Ok("rosterloom.deb".to_string()),
+        PackageKind::Rpm => Ok("rosterloom.rpm".to_string()),
         PackageKind::Pacman => path
             .file_name()
             .with_context(|| format!("Pacman package path has no file name: {}", path.display()))
@@ -674,7 +674,7 @@ fn ensure_upgrade_path_rpm(path: &Path) -> Result<()> {
 }
 
 fn apt_install_command(path: &Path) -> Result<Command> {
-    install_command_in_parent(&program_path(APT_CANDIDATES, "apt"), path)
+    install_command_in_parent(&program_path(APT_CANDIDATES, "apt"), path, &["--no-remove"])
 }
 
 fn dpkg_install_command(path: &Path) -> Command {
@@ -684,7 +684,7 @@ fn dpkg_install_command(path: &Path) -> Command {
 }
 
 fn dnf_install_command(path: &Path) -> Result<Command> {
-    install_command_in_parent(&program_path(DNF_CANDIDATES, "dnf"), path)
+    install_command_in_parent(&program_path(DNF_CANDIDATES, "dnf"), path, &[])
 }
 
 fn zypper_install_command(path: &Path) -> Result<Command> {
@@ -706,7 +706,7 @@ fn zypper_install_command(path: &Path) -> Result<Command> {
     Ok(command)
 }
 
-fn install_command_in_parent(program: &Path, path: &Path) -> Result<Command> {
+fn install_command_in_parent(program: &Path, path: &Path, extra_args: &[&str]) -> Result<Command> {
     let program_name = program
         .file_name()
         .and_then(|name| name.to_str())
@@ -725,6 +725,7 @@ fn install_command_in_parent(program: &Path, path: &Path) -> Result<Command> {
         .current_dir(parent)
         .arg("install")
         .arg("-y")
+        .args(extra_args)
         .arg(format!("./{file_name}"));
     Ok(command)
 }
@@ -1112,7 +1113,7 @@ mod tests {
     #[test]
     fn builds_pkexec_command_for_privileged_deb_install() {
         let command = pkexec_command(
-            Path::new("/usr/bin/codex-update-manager"),
+            Path::new("/usr/bin/rosterloom-update-manager"),
             Path::new("/tmp/update.deb"),
         );
         let args: Vec<_> = command
@@ -1123,7 +1124,7 @@ mod tests {
             args,
             vec![
                 "--disable-internal-agent",
-                "/usr/bin/codex-update-manager",
+                "/usr/bin/rosterloom-update-manager",
                 "install-deb",
                 "--path",
                 "/tmp/update.deb"
@@ -1134,7 +1135,7 @@ mod tests {
     #[test]
     fn builds_pkexec_command_for_privileged_rpm_install() {
         let command = pkexec_command(
-            Path::new("/usr/bin/codex-update-manager"),
+            Path::new("/usr/bin/rosterloom-update-manager"),
             Path::new("/tmp/update.rpm"),
         );
         let args: Vec<_> = command
@@ -1145,7 +1146,7 @@ mod tests {
             args,
             vec![
                 "--disable-internal-agent",
-                "/usr/bin/codex-update-manager",
+                "/usr/bin/rosterloom-update-manager",
                 "install-rpm",
                 "--path",
                 "/tmp/update.rpm"
@@ -1168,9 +1169,9 @@ mod tests {
     #[test]
     fn updater_binary_recovers_deleted_current_exe_via_installed_copy() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let installed = temp.path().join("codex-update-manager");
+        let installed = temp.path().join("rosterloom-update-manager");
         fs::write(&installed, b"installed")?;
-        let deleted = temp.path().join("codex-update-manager (deleted)");
+        let deleted = temp.path().join("rosterloom-update-manager (deleted)");
 
         assert_eq!(resolve_updater_binary_at(&deleted, &installed), installed);
         Ok(())
@@ -1201,8 +1202,8 @@ mod tests {
 
     #[test]
     fn updater_binary_keeps_unresolved_deleted_path() {
-        let current = Path::new("/missing/codex-update-manager (deleted)");
-        let installed = Path::new("/missing/installed-codex-update-manager");
+        let current = Path::new("/missing/rosterloom-update-manager (deleted)");
+        let installed = Path::new("/missing/installed-rosterloom-update-manager");
 
         assert_eq!(resolve_updater_binary_at(current, installed), current);
     }
@@ -1225,9 +1226,9 @@ mod tests {
     #[test]
     fn updater_build_recovers_replaced_current_exe() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let installed = temp.path().join("codex-update-manager");
+        let installed = temp.path().join("rosterloom-update-manager");
         fs::write(&installed, b"replacement")?;
-        let deleted = temp.path().join("codex-update-manager (deleted)");
+        let deleted = temp.path().join("rosterloom-update-manager (deleted)");
 
         assert_eq!(
             resolve_updater_binary_for_build_at(&deleted, &installed),
@@ -1238,14 +1239,14 @@ mod tests {
 
     #[test]
     fn builds_local_apt_install_command() -> Result<()> {
-        let command = apt_install_command(Path::new("/tmp/build/codex.deb"))?;
+        let command = apt_install_command(Path::new("/tmp/build/rosterloom.deb"))?;
         assert!(command.get_program().to_string_lossy().ends_with("apt"));
         assert_eq!(
             command
                 .get_args()
                 .map(|value| value.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
-            vec!["install", "-y", "./codex.deb"]
+            vec!["install", "-y", "--no-remove", "./rosterloom.deb"]
         );
         Ok(())
     }
@@ -1321,18 +1322,18 @@ mod tests {
     fn stable_file_name_uses_safe_names_for_deb_and_rpm() -> Result<()> {
         assert_eq!(
             stable_file_name(PackageKind::Deb, Path::new("-evil.deb"))?,
-            "codex-desktop.deb"
+            "rosterloom.deb"
         );
         assert_eq!(
             stable_file_name(PackageKind::Rpm, Path::new("-evil.rpm"))?,
-            "codex-desktop.rpm"
+            "rosterloom.rpm"
         );
         assert_eq!(
             stable_file_name(
                 PackageKind::Pacman,
-                Path::new("/tmp/codex-desktop-2026.03.30-1-x86_64.pkg.tar.zst")
+                Path::new("/tmp/rosterloom-2026.03.30-1-x86_64.pkg.tar.zst")
             )?,
-            "codex-desktop-2026.03.30-1-x86_64.pkg.tar.zst"
+            "rosterloom-2026.03.30-1-x86_64.pkg.tar.zst"
         );
         Ok(())
     }
@@ -1363,9 +1364,7 @@ mod tests {
     #[test]
     fn package_kind_from_path_detects_pacman_zst() {
         assert_eq!(
-            PackageKind::from_path(Path::new(
-                "/tmp/codex-desktop-2026.03.30-1-x86_64.pkg.tar.zst"
-            )),
+            PackageKind::from_path(Path::new("/tmp/rosterloom-2026.03.30-1-x86_64.pkg.tar.zst")),
             PackageKind::Pacman
         );
     }
@@ -1373,9 +1372,7 @@ mod tests {
     #[test]
     fn package_kind_from_path_detects_pacman_xz() {
         assert_eq!(
-            PackageKind::from_path(Path::new(
-                "/tmp/codex-desktop-2026.03.30-1-x86_64.pkg.tar.xz"
-            )),
+            PackageKind::from_path(Path::new("/tmp/rosterloom-2026.03.30-1-x86_64.pkg.tar.xz")),
             PackageKind::Pacman
         );
     }
@@ -1475,7 +1472,7 @@ mod tests {
     #[test]
     fn builds_pkexec_command_for_privileged_pacman_install() {
         let command = pkexec_command(
-            Path::new("/usr/bin/codex-update-manager"),
+            Path::new("/usr/bin/rosterloom-update-manager"),
             Path::new("/tmp/update.pkg.tar.zst"),
         );
         let args: Vec<_> = command
@@ -1486,7 +1483,7 @@ mod tests {
             args,
             vec![
                 "--disable-internal-agent",
-                "/usr/bin/codex-update-manager",
+                "/usr/bin/rosterloom-update-manager",
                 "install-pacman",
                 "--path",
                 "/tmp/update.pkg.tar.zst"
@@ -1561,7 +1558,7 @@ mod tests {
     #[test]
     fn parses_pacman_installed_version_output() {
         assert_eq!(
-            parse_pacman_installed_version(b"codex-desktop 2026.04.02.120000-1\n".to_vec()),
+            parse_pacman_installed_version(b"rosterloom 2026.04.02.120000-1\n".to_vec()),
             "2026.04.02.120000-1"
         );
     }
@@ -1570,7 +1567,7 @@ mod tests {
     fn parses_pacman_package_version_from_filename() -> Result<()> {
         assert_eq!(
             pacman_package_version(Path::new(
-                "/tmp/codex-desktop-2026.04.02.120000-1-x86_64.pkg.tar.zst"
+                "/tmp/rosterloom-2026.04.02.120000-1-x86_64.pkg.tar.zst"
             ))?,
             "2026.04.02.120000-1"
         );
@@ -1581,9 +1578,9 @@ mod tests {
     #[test]
     fn resolves_pacman_latest_symlink_to_versioned_package_identity() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let package_name = "codex-desktop-2026.04.02.120000-1-x86_64.pkg.tar.zst";
+        let package_name = "rosterloom-2026.04.02.120000-1-x86_64.pkg.tar.zst";
         let package_path = temp.path().join(package_name);
-        let latest_path = temp.path().join("codex-desktop-latest.pkg.tar.zst");
+        let latest_path = temp.path().join("rosterloom-latest.pkg.tar.zst");
         std::fs::write(&package_path, b"pkg")?;
         std::os::unix::fs::symlink(package_name, &latest_path)?;
 
@@ -1605,16 +1602,16 @@ mod tests {
     }
 
     #[test]
-    fn rejects_mismatched_package_name() {
-        let error = ensure_package_name("not-codex", Path::new("/tmp/not-codex.deb"))
+    fn rejects_existing_community_package_name() {
+        let error = ensure_package_name("codex-desktop", Path::new("other.deb"))
             .expect_err("foreign package names must be rejected");
 
-        assert!(error.to_string().contains("expected codex-desktop"));
+        assert!(error.to_string().contains("expected rosterloom"));
     }
 
     #[test]
-    fn accepts_codex_package_name() -> Result<()> {
-        ensure_package_name("codex-desktop", Path::new("/tmp/codex-desktop.deb"))
+    fn accepts_rosterloom_package_name() -> Result<()> {
+        ensure_package_name("rosterloom", Path::new("/tmp/rosterloom.deb"))
     }
 
     #[test]
@@ -1624,7 +1621,7 @@ mod tests {
         ))
         .expect_err("foreign pacman packages must be rejected");
 
-        assert!(error.to_string().contains("codex-desktop-"));
+        assert!(error.to_string().contains("rosterloom-"));
     }
     #[test]
     fn recovery_accepts_only_fully_configured_debian_package_state() {
@@ -1645,14 +1642,14 @@ mod tests {
     #[test]
     fn recovery_parses_exact_rpm_package_identity() -> Result<()> {
         assert_eq!(
-            parse_rpm_package_identity(b"codex-desktop\t2026.09.06-1.fc42\tx86_64\n")?,
+            parse_rpm_package_identity(b"rosterloom\t2026.09.06-1.fc42\tx86_64\n")?,
             PackageIdentity {
-                name: "codex-desktop".into(),
+                name: "rosterloom".into(),
                 version: "2026.09.06-1.fc42".into(),
                 architecture: "x86_64".into(),
             }
         );
-        assert!(parse_rpm_package_identity(b"codex-desktop\t2026.09.06-1.fc42\n").is_err());
+        assert!(parse_rpm_package_identity(b"rosterloom\t2026.09.06-1.fc42\n").is_err());
         Ok(())
     }
 
@@ -1660,15 +1657,15 @@ mod tests {
     fn recovery_parses_exact_pacman_package_identity() -> Result<()> {
         assert_eq!(
             parse_pacman_package_identity(
-                b"Name            : codex-desktop\nVersion         : 2026.09.06-1\nArchitecture    : x86_64\n"
+                b"Name            : rosterloom\nVersion         : 2026.09.06-1\nArchitecture    : x86_64\n"
             )?,
             PackageIdentity {
-                name: "codex-desktop".into(),
+                name: "rosterloom".into(),
                 version: "2026.09.06-1".into(),
                 architecture: "x86_64".into(),
             }
         );
-        assert!(parse_pacman_package_identity(b"Name : codex-desktop\n").is_err());
+        assert!(parse_pacman_package_identity(b"Name : rosterloom\n").is_err());
         Ok(())
     }
 }

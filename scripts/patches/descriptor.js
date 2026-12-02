@@ -25,6 +25,25 @@ const CI_POLICIES = new Set([
   CI_POLICY_OPT_IN,
 ]);
 
+// The name a descriptor gives to the target it owns.
+//
+// Two descriptors that share a phase and an order are applied in an order the
+// engine derives from a file name rather than from the authors' intent, so a
+// descriptor may name the target it owns to show that it cannot collide with
+// a descriptor that owns a different one.
+const PATCH_SCOPE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+
+// An order positions a descriptor within its phase, so it has to be a finite
+// number for the grouping and the sort to stay total. A fractional order is
+// how a descriptor takes the slot between two neighbours without renumbering
+// them, so it is accepted; a non-finite order is not.
+function assertPatchOrder(order, label) {
+  if (order == null) return;
+  if (typeof order !== "number" || !Number.isFinite(order)) {
+    throw new Error(`${label} order must be a finite number`);
+  }
+}
+
 function descriptorId(descriptor) {
   return descriptor.id ?? descriptor.name;
 }
@@ -40,9 +59,7 @@ function assertDescriptorBase(descriptor, phase) {
   if (typeof descriptor.apply !== "function") {
     throw new Error(`Patch descriptor '${id}' must export an apply function`);
   }
-  if (descriptor.order != null && (!Number.isFinite(descriptor.order) || !Number.isInteger(descriptor.order))) {
-    throw new Error(`Patch descriptor '${id}' order must be an integer`);
-  }
+  assertPatchOrder(descriptor.order, `Patch descriptor '${id}'`);
   const ciPolicy = descriptor.ciPolicy ?? CI_POLICY_OPTIONAL;
   if (!CI_POLICIES.has(ciPolicy)) {
     throw new Error(`Patch descriptor '${id}' has unsupported ciPolicy '${ciPolicy}'`);
@@ -54,6 +71,10 @@ function assertDescriptorBase(descriptor, phase) {
     throw new Error(
       `Patch descriptor '${id}' can disable enabled-feature enforcement only with ciPolicy 'optional'`,
     );
+  }
+  if (descriptor.patchScope != null &&
+    (typeof descriptor.patchScope !== "string" || !PATCH_SCOPE_PATTERN.test(descriptor.patchScope))) {
+    throw new Error(`Patch descriptor '${id}' patchScope must match ${PATCH_SCOPE_PATTERN.source}`);
   }
   if (descriptor.composesPatches != null) {
     throw new Error(`Patch descriptor '${id}' uses removed composesPatches support`);
@@ -96,6 +117,11 @@ function webviewAssetPatch(descriptor) {
   if (descriptor.assetMatch != null && typeof descriptor.assetMatch !== "function") {
     throw new Error(`Webview asset patch '${id ?? "unknown"}' assetMatch must be a function`);
   }
+  if (descriptor.allowMultipleAssets != null &&
+      (typeof descriptor.allowMultipleAssets !== "boolean" ||
+       (descriptor.allowMultipleAssets && typeof descriptor.assetMatch !== "function"))) {
+    throw new Error(`Webview asset patch '${id ?? "unknown"}' allowMultipleAssets requires a boolean and an assetMatch function`);
+  }
   return patchDescriptor(PHASE_WEBVIEW_ASSET, descriptor);
 }
 
@@ -117,10 +143,12 @@ module.exports = {
   CI_POLICY_REQUIRED_UPSTREAM,
   EXTRACTED_APP_PHASES,
   PATCH_PHASES,
+  PATCH_SCOPE_PATTERN,
   PHASE_EXTRACTED_APP_POST_WEBVIEW,
   PHASE_EXTRACTED_APP_PRE_WEBVIEW,
   PHASE_MAIN_BUNDLE,
   PHASE_WEBVIEW_ASSET,
+  assertPatchOrder,
   extractedAppPatch,
   mainBundlePatch,
   patchDescriptor,

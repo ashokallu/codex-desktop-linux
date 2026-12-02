@@ -261,10 +261,16 @@ pub enum ScrollDirection {
 }
 
 pub async fn start_portal_pointer_session() -> Result<PortalPointerSession> {
-    match start_portal_pointer_session_inner(true).await {
+    start_portal_pointer_session_for_parent("").await
+}
+
+pub async fn start_portal_pointer_session_for_parent(
+    parent_window: &str,
+) -> Result<PortalPointerSession> {
+    match start_portal_pointer_session_inner(true, parent_window).await {
         Err(error) if error.is::<GnomeEisStartupFailure>() => {
             eprintln!("[codex-computer-use] GNOME EIS startup failed ({error:#}); starting a fresh legacy pointer session");
-            start_portal_pointer_session_inner(false).await
+            start_portal_pointer_session_inner(false, parent_window).await
         }
         result => result,
     }
@@ -279,7 +285,10 @@ impl std::fmt::Display for GnomeEisStartupFailure {
 }
 impl std::error::Error for GnomeEisStartupFailure {}
 
-async fn start_portal_pointer_session_inner(try_gnome_eis: bool) -> Result<PortalPointerSession> {
+async fn start_portal_pointer_session_inner(
+    try_gnome_eis: bool,
+    parent_window: &str,
+) -> Result<PortalPointerSession> {
     hydrate_session_bus_env();
 
     let connection = Connection::session()
@@ -292,7 +301,7 @@ async fn start_portal_pointer_session_inner(try_gnome_eis: bool) -> Result<Porta
     select_pointer_devices(&connection, &session_handle, permit.as_ref()).await?;
     select_monitor_sources(&connection, &session_handle).await?;
     let (devices, streams, restore_token, _) =
-        start_remote_desktop_session(&connection, &session_handle).await?;
+        start_remote_desktop_session(&connection, &session_handle, parent_window).await?;
     // A grant with no pointer or no monitors must not be restored. The next
     // process would skip the dialog and fail the same way.
     let restore_token = restore_token_to_keep(
@@ -398,7 +407,7 @@ pub async fn start_portal_keyboard_session() -> Result<PortalKeyboardSession> {
     let mut cleanup = PortalSessionCleanup::new(connection.clone(), session_handle.clone());
     select_keyboard_devices(&connection, &session_handle, permit.as_ref()).await?;
     let (devices, _, restore_token, _) =
-        start_remote_desktop_session(&connection, &session_handle).await?;
+        start_remote_desktop_session(&connection, &session_handle, "").await?;
     let restore_token = restore_token_to_keep(devices & DEVICE_KEYBOARD != 0, restore_token);
     commit_restore_permit(permit, restore_token).await;
 
@@ -744,6 +753,9 @@ fn parse_xrandr_monitor_geometry(value: &str) -> Option<LogicalMonitor> {
 }
 
 pub fn keysyms_for_text(text: &str) -> Result<Vec<i32>> {
+    if text.contains('\r') {
+        bail!("carriage return cannot be typed through the keysym path because it is the Return key");
+    }
     text.chars()
         .map(|ch| {
             let keysym = Keysym::from_char(ch);
@@ -959,6 +971,399 @@ pub(crate) async fn drag(
     Ok(())
 }
 
+const CLIPBOARD_SNAPSHOT_MAX_BYTES: usize = 1024 * 1024;
+const CLIPBOARD_TYPE_LIST_MAX_BYTES: usize = 16 * 1024;
+const CLIPBOARD_ALIAS_READ_DEADLINE: Duration = Duration::from_secs(2);
+
+// A task-local fake keeps clipboard-boundary tests away from the host clipboard.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_CLIPBOARD_EVENTS: std::cell::RefCell<Vec<&'static str>>;
+    pub(crate) static TEST_CLIPBOARD_OWNS: bool;
+}
+
+/// An opaque private snapshot of the current text clipboard. It is never
+/// returned in a tool response or diagnostic; callers may use it only to
+/// restore the user's previous text after a paste if ownership is unchanged.
+pub(crate) struct ClipboardSnapshot {
+    text: Option<String>,
+    formats: Vec<String>,
+    formats_known: bool,
+}
+
+impl ClipboardSnapshot {
+    pub(crate) fn previous_text_available(&self) -> bool {
+        self.text.is_some()
+    }
+
+    pub(crate) fn non_text_formats_present(&self) -> bool {
+        self.formats
+            .iter()
+            .any(|format| !plain_text_clipboard_format(format))
+    }
+
+    /// Supported plain-text representations must have identical contents.
+    /// Restoring can re-offer equivalent aliases rather than the same MIME list.
+    pub(crate) fn can_restore_plain_text(&self) -> bool {
+        if !self.formats_known {
+            return false;
+        }
+        if self.formats.is_empty() {
+            return true;
+        }
+        self.previous_text_available()
+            && self.formats.iter().all(|format| plain_text_clipboard_format(format))
+    }
+}
+
+fn plain_text_clipboard_format(format: &str) -> bool {
+    let normalized = format.trim().to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "text/plain"
+            | "text/plain;charset=utf-8"
+            | "text/plain;charset=utf8"
+            | "utf8_string"
+            | "string"
+            | "text"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClipboardRestoreDecision {
+    Restore,
+    RestoreFailed,
+    Clear,
+    SkipConcurrentChange,
+    SkipUnconfirmedDelivery,
+}
+
+pub(crate) fn clipboard_restore_decision(
+    previous_available: bool,
+    still_owns: bool,
+) -> ClipboardRestoreDecision {
+    if !still_owns {
+        return ClipboardRestoreDecision::SkipConcurrentChange;
+    }
+    if previous_available {
+        ClipboardRestoreDecision::Restore
+    } else {
+        ClipboardRestoreDecision::Clear
+    }
+}
+
+async fn read_wayland_clipboard_text_as(mime_type: &str) -> Result<Option<String>> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    let mut child = tokio::process::Command::new("wl-paste")
+        .args(["--no-newline", "--type", mime_type])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("wl-paste is unavailable")?;
+    let mut stdout = child.stdout.take().context("wl-paste did not provide stdout")?;
+    let mut bytes = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(1), async {
+        let mut limited = (&mut stdout).take((CLIPBOARD_SNAPSHOT_MAX_BYTES + 1) as u64);
+        limited.read_to_end(&mut bytes).await
+    })
+    .await;
+    let read = read.context("wl-paste exceeded its clipboard read ceiling")??;
+    if read > CLIPBOARD_SNAPSHOT_MAX_BYTES {
+        bail!("the clipboard text exceeds the private snapshot limit");
+    }
+    let status = tokio::time::timeout(Duration::from_secs(1), child.wait())
+        .await
+        .context("wl-paste did not finish reading the clipboard")??;
+    if !status.success() {
+        bail!("wl-paste could not read the requested clipboard format");
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .context("the clipboard text is not UTF-8")
+}
+
+async fn matching_clipboard_text<F, Fut>(formats: &[String], read: F) -> Option<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<String>>>,
+{
+    let mut text: Option<String> = None;
+    let mut checked = std::collections::HashSet::new();
+    for format in formats {
+        if !checked.insert(format.clone()) {
+            continue;
+        }
+        match read(format.clone()).await {
+            Ok(Some(value)) if text.as_ref().is_none_or(|previous| previous == &value) => {
+                text = Some(value);
+            }
+            _ => return None,
+        }
+    }
+    text
+}
+
+/// List the offered clipboard MIME types within a bounded wait. `None` means
+/// the type set is unknown (helper failed or timed out).
+async fn list_wayland_clipboard_types() -> Option<Vec<String>> {
+    use tokio::io::AsyncReadExt;
+    let mut child = tokio::process::Command::new("wl-paste")
+        .arg("--list-types")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?.take((CLIPBOARD_TYPE_LIST_MAX_BYTES + 1) as u64);
+    let mut stderr = child.stderr.take()?.take(1025);
+    let mut bytes = Vec::new();
+    let mut error_bytes = Vec::new();
+    let (count, error_count) = tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::try_join!(
+            stdout.read_to_end(&mut bytes),
+            stderr.read_to_end(&mut error_bytes),
+        )
+    })
+    .await
+    .ok()?
+    .ok()?;
+    if count > CLIPBOARD_TYPE_LIST_MAX_BYTES || error_count > 1024 {
+        return None;
+    }
+    let status = tokio::time::timeout(Duration::from_secs(1), child.wait())
+        .await
+        .ok()?
+        .ok()?;
+    if !status.success() {
+        // wl-paste reports a genuinely empty selection as this exact
+        // diagnostic with exit status 1. Other failures remain unknown.
+        if status.code() == Some(1) && bytes.is_empty() && error_bytes == b"Nothing is copied\n" {
+            return Some(Vec::new());
+        }
+        return None;
+    }
+    let output = String::from_utf8(bytes).ok()?;
+    Some(
+        output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Read only a bounded text snapshot and the available MIME type labels.
+/// Contents are kept private; non-text formats are recorded as a limitation,
+/// never copied into diagnostics.
+pub(crate) async fn snapshot_wayland_clipboard() -> ClipboardSnapshot {
+    #[cfg(test)]
+    if TEST_CLIPBOARD_EVENTS
+        .try_with(|events| events.borrow_mut().push("snapshot"))
+        .is_ok()
+    {
+        return ClipboardSnapshot {
+            text: None,
+            formats: Vec::new(),
+            formats_known: true,
+        };
+    }
+    let listing = list_wayland_clipboard_types().await;
+    let untruncated_formats = listing.clone().unwrap_or_default();
+    let formats_known = listing.is_some() && untruncated_formats.len() <= 64;
+    let formats = untruncated_formats.into_iter().take(64).collect::<Vec<_>>();
+    let unique_formats = formats.iter().collect::<std::collections::HashSet<_>>();
+    let plain_text_only = unique_formats.len() <= 8
+        && formats.iter().all(|format| plain_text_clipboard_format(format));
+    let text = if formats_known && plain_text_only {
+        // Bound the complete snapshot, not only each individual alias read.
+        // An incomplete snapshot cannot be safely restored and prevents paste.
+        tokio::time::timeout(
+            CLIPBOARD_ALIAS_READ_DEADLINE,
+            matching_clipboard_text(&formats, |format| async move {
+                read_wayland_clipboard_text_as(&format).await
+            }),
+        )
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    ClipboardSnapshot { text, formats, formats_known }
+}
+
+/// Check whether the currently offered text and formats match our payload.
+/// This is not an ownership token: another owner can offer identical data,
+/// and the clipboard may change after this observation.
+fn clipboard_offer_matches_payload(
+    current_text: Option<&str>,
+    formats: &[String],
+    payload: &str,
+) -> bool {
+    current_text == Some(payload)
+        && formats
+            .iter()
+            .any(|format| format.trim().eq_ignore_ascii_case("text/plain;charset=utf-8"))
+        && formats.iter().all(|format| plain_text_clipboard_format(format))
+}
+
+pub(crate) async fn clipboard_still_owns(payload: &str) -> bool {
+    #[cfg(test)]
+    if TEST_CLIPBOARD_EVENTS
+        .try_with(|events| events.borrow_mut().push("check"))
+        .is_ok()
+    {
+        return TEST_CLIPBOARD_OWNS.try_with(|owns| *owns).unwrap_or(true);
+    }
+    let Some(formats) = list_wayland_clipboard_types().await else {
+        return false;
+    };
+    // Pre-read guards, mirroring snapshot_wayland_clipboard: refuse empty,
+    // oversized, non-text, or excess-alias offers without issuing any
+    // per-format reads (each read can take a second). The snapshot bounds
+    // are 64 total types and 8 unique aliases; a refusal leaves the user's
+    // newer clipboard untouched via SkipConcurrentChange.
+    if formats.is_empty() || formats.len() > 64 {
+        return false;
+    }
+    let unique: std::collections::HashSet<&String> = formats.iter().collect();
+    if unique.len() > 8 || !formats.iter().all(|format| plain_text_clipboard_format(format)) {
+        return false;
+    }
+    if !formats
+        .iter()
+        .any(|format| format.trim().eq_ignore_ascii_case("text/plain;charset=utf-8"))
+    {
+        return false;
+    }
+    // Verify every offered plain-text alias, not just the canonical type,
+    // so an inconsistent alias is treated as a concurrent change and
+    // preserved. The common text across all aliases must equal the payload
+    // and the offer must carry the canonical type. The alias reads share one
+    // overall deadline so slow/hung aliases cannot stall past it; on timeout
+    // the ownership check fails closed and the newer clipboard is preserved.
+    // Wayland offers no opaque ownership token: a user who copies
+    // byte-identical text with byte-identical formats after our set is
+    // indistinguishable from our own payload and will be restored over.
+    // That residual race is inherent to the wl-copy/wl-paste content model
+    // and is reported honestly by callers.
+    let current = tokio::time::timeout(
+        CLIPBOARD_ALIAS_READ_DEADLINE,
+        matching_clipboard_text(&formats, |format| async move {
+            read_wayland_clipboard_text_as(&format).await
+        }),
+    )
+    .await
+    .ok()
+    .flatten();
+    clipboard_offer_matches_payload(current.as_deref(), &formats, payload)
+}
+
+/// Restore or clear the clipboard after a matching-offer observation. This
+/// check is not atomic with the subsequent write, so it cannot prove that a
+/// concurrent clipboard change will be preserved. Contents are never logged
+/// or returned in a tool response.
+pub(crate) async fn restore_wayland_clipboard(
+    snapshot: &ClipboardSnapshot,
+    still_owns: bool,
+) -> ClipboardRestoreDecision {
+    #[cfg(test)]
+    if TEST_CLIPBOARD_EVENTS
+        .try_with(|events| events.borrow_mut().push("restore"))
+        .is_ok()
+    {
+        return ClipboardRestoreDecision::Clear;
+    }
+    let decision = clipboard_restore_decision(snapshot.previous_text_available(), still_owns);
+    match decision {
+        ClipboardRestoreDecision::Restore => {
+            if let Some(previous) = snapshot.text.as_deref() {
+                if set_wayland_clipboard_text(previous)
+                    .await
+                    .is_err()
+                {
+                    return ClipboardRestoreDecision::RestoreFailed;
+                }
+            }
+        }
+        ClipboardRestoreDecision::RestoreFailed => {}
+        ClipboardRestoreDecision::Clear => {
+            if clear_wayland_clipboard().await.is_err() {
+                return ClipboardRestoreDecision::RestoreFailed;
+            }
+        }
+        ClipboardRestoreDecision::SkipConcurrentChange
+        | ClipboardRestoreDecision::SkipUnconfirmedDelivery => {}
+    }
+    decision
+}
+
+/// Set a Wayland clipboard text payload from stdin. The payload is never in
+/// argv, an environment variable, a log, or a tool response.
+pub(crate) async fn set_wayland_clipboard_text(text: &str) -> Result<()> {
+    #[cfg(test)]
+    if TEST_CLIPBOARD_EVENTS
+        .try_with(|events| events.borrow_mut().push("set"))
+        .is_ok()
+    {
+        return Ok(());
+    }
+    set_wayland_clipboard_text_as(text, "text/plain;charset=utf-8").await
+}
+
+async fn set_wayland_clipboard_text_as(text: &str, mime_type: &str) -> Result<()> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new("wl-copy")
+        .args(["--type", mime_type])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("wl-copy is unavailable for the practical bulk text route")?;
+    let mut stdin = child.stdin.take().context("wl-copy did not provide stdin")?;
+    // The payload write is bounded: a helper that never reads must fail
+    // instead of holding the UI operation indefinitely.
+    let write = tokio::time::timeout(Duration::from_secs(2), stdin.write_all(text.as_bytes()))
+        .await
+        .context("wl-copy exceeded its clipboard write deadline")?;
+    write.context("failed to write the bulk text clipboard payload")?;
+    drop(stdin);
+    let status = tokio::time::timeout(Duration::from_secs(2), child.wait())
+        .await
+        .context("wl-copy did not finish setting the clipboard")?
+        .context("wl-copy failed while setting the clipboard")?;
+    if !status.success() {
+        bail!("wl-copy rejected the bulk text clipboard payload");
+    }
+    Ok(())
+}
+
+/// Clear the clipboard after delivery. A failure must not be reported as a
+/// successful clear; a clipboard manager may independently retain a copy.
+pub(crate) async fn clear_wayland_clipboard() -> Result<()> {
+    let status = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("wl-copy")
+            .arg("--clear")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await
+    .context("wl-copy exceeded its clipboard clear deadline")?
+    .context("wl-copy failed while clearing the clipboard")?;
+    if !status.success() {
+        bail!("wl-copy rejected the clipboard clear");
+    }
+    Ok(())
+}
+
 pub(crate) async fn type_text_with_keysyms(
     session: &PortalKeyboardSession,
     keysyms: &[i32],
@@ -993,6 +1398,28 @@ pub(crate) async fn press_keycode_chord(
         operation_guard,
     )
     .await
+}
+
+/// The clipboard-paste chord (`Control_L` + `v`), by keysyms so the
+/// compositor resolves it against the live keymap. A physical keycode is a
+/// US-layout position: keycode 47 is `v` only on a US layout, while
+/// Dvorak and Colemak bind it elsewhere, so a keycode paste sends the
+/// wrong chord on remapped layouts instead of pasting.
+pub(crate) fn paste_keysym_chord() -> (Vec<PortalKey>, PortalKey) {
+    use xkeysym::key;
+    (
+        vec![PortalKey::Keysym(key::Control_L as i32)],
+        PortalKey::Keysym(key::v as i32),
+    )
+}
+
+/// Press the paste chord from `paste_keysym_chord` through the portal.
+pub(crate) async fn press_paste_keysym_chord(
+    session: &PortalKeyboardSession,
+    operation_guard: InputOperationGuard,
+) -> Result<()> {
+    let (modifiers, key) = paste_keysym_chord();
+    press_key_chord(session, &modifiers, key, operation_guard).await
 }
 
 /// Press `key` while holding `modifiers`. Keysyms are resolved by the
@@ -2188,6 +2615,7 @@ async fn select_monitor_sources(connection: &Connection, session: &OwnedObjectPa
 async fn start_remote_desktop_session(
     connection: &Connection,
     session: &OwnedObjectPath,
+    parent_window: &str,
 ) -> Result<(u32, Vec<PortalStream>, ParsedRestoreToken, bool)> {
     let remote_proxy = remote_desktop_proxy(connection).await?;
     let (request_path, mut response_stream) = portal_request_stream(connection, "rd_start").await?;
@@ -2199,7 +2627,7 @@ async fn start_remote_desktop_session(
 
     let handle: OwnedObjectPath = tokio::time::timeout(
         PORTAL_CALL_TIMEOUT,
-        remote_proxy.call("Start", &(session, "", options)),
+        remote_proxy.call("Start", &(session, parent_window, options)),
     )
     .await
     .context("RemoteDesktop Start call timed out")?
@@ -2675,6 +3103,447 @@ mod tests {
     use xkeysym::key;
 
     #[test]
+    fn clipboard_snapshot_reports_non_text_format_limits_without_payload_output() {
+        let snapshot = ClipboardSnapshot {
+            text: Some("previous private text".to_string()),
+            formats: vec!["text/plain".to_string(), "image/png".to_string()],
+            formats_known: true,
+        };
+        assert!(snapshot.previous_text_available());
+        assert!(snapshot.non_text_formats_present());
+        assert!(!snapshot.text.as_deref().unwrap_or_default().is_empty());
+    }
+
+    #[test]
+    fn clipboard_refuses_unsupported_formats_before_declaring_restoration() {
+        let plain = ClipboardSnapshot {
+            text: Some("plain".to_string()),
+            formats: vec!["text/plain;charset=utf-8".to_string()],
+            formats_known: true,
+        };
+        assert!(plain.can_restore_plain_text());
+        assert!(!plain.non_text_formats_present());
+
+        let multiple_plain = ClipboardSnapshot {
+            text: Some("plain".to_string()),
+            formats: vec!["text/plain".to_string(), "UTF8_STRING".to_string()],
+            formats_known: true,
+        };
+        assert!(multiple_plain.can_restore_plain_text());
+
+        let html = ClipboardSnapshot {
+            text: Some("plain".to_string()),
+            formats: vec!["text/plain".to_string(), "text/html".to_string()],
+            formats_known: true,
+        };
+        assert!(!html.can_restore_plain_text());
+
+        let image = ClipboardSnapshot {
+            text: Some("plain".to_string()),
+            formats: vec!["text/plain".to_string(), "image/png".to_string()],
+            formats_known: true,
+        };
+        assert!(!image.can_restore_plain_text());
+
+        let unknown = ClipboardSnapshot {
+            text: Some("plain".to_string()),
+            formats: vec!["text/plain".to_string()],
+            formats_known: false,
+        };
+        assert!(!unknown.can_restore_plain_text());
+
+        let unreadable = ClipboardSnapshot {
+            text: None,
+            formats: vec!["text/plain".to_string()],
+            formats_known: true,
+        };
+        assert!(!unreadable.can_restore_plain_text());
+
+        let empty = ClipboardSnapshot { text: None, formats: Vec::new(), formats_known: true };
+        assert!(empty.can_restore_plain_text());
+    }
+
+    #[tokio::test]
+    async fn clipboard_aliases_must_have_equal_readable_utf8_content() {
+        let formats = vec!["text/plain".to_string(), "UTF8_STRING".to_string(), "text/plain".to_string()];
+        let equal = matching_clipboard_text(&formats, |_| async { Ok(Some("same".to_string())) }).await;
+        assert_eq!(equal.as_deref(), Some("same"));
+        let different = matching_clipboard_text(&formats, |format| async move {
+            Ok(Some(if format == "text/plain" { "one" } else { "different" }.to_string()))
+        }).await;
+        assert!(different.is_none());
+        let unreadable = matching_clipboard_text(&formats, |format| async move {
+            if format == "UTF8_STRING" { Err(anyhow::anyhow!("unreadable")) } else { Ok(Some("same".to_string())) }
+        }).await;
+        assert!(unreadable.is_none());
+    }
+
+    #[test]
+    fn clipboard_restore_decision_skips_a_nonmatching_offer() {
+        assert_eq!(
+            clipboard_restore_decision(true, true),
+            ClipboardRestoreDecision::Restore
+        );
+        assert_eq!(
+            clipboard_restore_decision(false, true),
+            ClipboardRestoreDecision::Clear
+        );
+        assert_eq!(
+            clipboard_restore_decision(true, false),
+            ClipboardRestoreDecision::SkipConcurrentChange
+        );
+        assert_eq!(
+            clipboard_restore_decision(false, false),
+            ClipboardRestoreDecision::SkipConcurrentChange
+        );
+    }
+
+    #[test]
+    fn clipboard_offer_match_requires_the_expected_format() {
+        let payload = "replacement";
+        let types = |formats: &[&str]| -> Vec<String> {
+            formats.iter().map(|format| format.to_string()).collect()
+        };
+        assert!(clipboard_offer_matches_payload(
+            Some(payload),
+            &types(&["text/plain;charset=utf-8"]),
+            payload,
+        ));
+        // Identical text with a different type set does not match.
+        assert!(!clipboard_offer_matches_payload(
+            Some(payload),
+            &types(&["string", "text/plain"]),
+            payload,
+        ));
+        // Same text but a non-plain type mixed into the offer.
+        assert!(!clipboard_offer_matches_payload(
+            Some(payload),
+            &types(&["text/plain;charset=utf-8", "image/png"]),
+            payload,
+        ));
+        assert!(!clipboard_offer_matches_payload(
+            Some("other"),
+            &types(&["text/plain;charset=utf-8"]),
+            payload,
+        ));
+        assert!(!clipboard_offer_matches_payload(None, &types(&[]), payload));
+    }
+
+    /// Serializes tests that replace `wl-copy`/`wl-paste` on PATH.
+    static CLIPBOARD_FAKE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Disposable `wl-copy`/`wl-paste` scripts on PATH. The scripts read their
+    /// behavior from files in the directory named by `CUL_FAKE_CLIP_DIR`.
+    struct FakeClipboardBus {
+        root: PathBuf,
+        original_path: Option<std::ffi::OsString>,
+    }
+
+    const FAKE_WL_COPY: &str = "#!/bin/sh\n\
+        mode=$(cat \"$CUL_FAKE_CLIP_DIR/copy-mode\" 2>/dev/null || echo ok)\n\
+        if [ \"$1\" = \"--clear\" ]; then\n\
+        echo clear >> \"$CUL_FAKE_CLIP_DIR/copy-log\"\n\
+        if [ \"$mode\" = \"hang\" ]; then exec sleep 30; fi\n\
+        if [ \"$mode\" = \"fail\" ]; then exit 1; fi\n\
+        exit 0\n\
+        fi\n\
+        if [ \"$mode\" = \"hang\" ]; then exec sleep 30; fi\n\
+        cat > \"$CUL_FAKE_CLIP_DIR/last-set\"\n\
+        echo \"$*\" >> \"$CUL_FAKE_CLIP_DIR/copy-log\"\n\
+        if [ \"$mode\" = \"fail\" ]; then exit 1; fi\n\
+        exit 0\n";
+
+    const FAKE_WL_PASTE: &str = "#!/bin/sh\n\
+        if [ \"$1\" = \"--list-types\" ]; then\n\
+        mode=$(cat \"$CUL_FAKE_CLIP_DIR/types-mode\" 2>/dev/null || echo ok)\n\
+        if [ \"$mode\" = \"empty\" ]; then echo 'Nothing is copied' >&2; exit 1; fi\n\
+        if [ \"$mode\" = \"failed\" ]; then echo 'Failed to connect to a Wayland server' >&2; exit 1; fi\n\
+        if [ \"$mode\" = \"contradictory\" ]; then echo 'text/plain'; echo 'Nothing is copied' >&2; exit 1; fi\n\
+        cat \"$CUL_FAKE_CLIP_DIR/types\"; exit 0; fi\n\
+        echo read >> \"$CUL_FAKE_CLIP_DIR/read-log\"\n\
+        if [ -f \"$CUL_FAKE_CLIP_DIR/paste-hang\" ]; then exec sleep 30; fi\n\
+        if [ -f \"$CUL_FAKE_CLIP_DIR/paste-delay\" ]; then sleep \"$(cat \"$CUL_FAKE_CLIP_DIR/paste-delay\")\"; fi\n\
+        cat \"$CUL_FAKE_CLIP_DIR/text\" 2>/dev/null\n\
+        exit 0\n";
+
+    impl FakeClipboardBus {
+        fn install(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "cul-fake-clip-{name}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let bin = root.join("bin");
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&root)
+                .unwrap();
+            std::fs::create_dir(&bin).unwrap();
+            fs::write(bin.join("wl-copy"), FAKE_WL_COPY).unwrap();
+            fs::write(bin.join("wl-paste"), FAKE_WL_PASTE).unwrap();
+            for script in ["wl-copy", "wl-paste"] {
+                fs::set_permissions(
+                    bin.join(script),
+                    fs::Permissions::from_mode(0o755),
+                )
+                .unwrap();
+            }
+            let original_path = std::env::var_os("PATH");
+            let path = match &original_path {
+                // Join manually: join_paths rejects PATH strings this
+                // machine carries, and PathBuf::push would replace the buffer.
+                Some(original) => {
+                    let mut joined = bin.clone().into_os_string();
+                    joined.push(":");
+                    joined.push(original);
+                    PathBuf::from(joined)
+                }
+                None => bin,
+            };
+            std::env::set_var("PATH", &path);
+            std::env::set_var("CUL_FAKE_CLIP_DIR", &root);
+            Self { root, original_path }
+        }
+
+        fn write_config(&self, name: &str, value: &str) {
+            fs::write(self.root.join(name), value).unwrap();
+        }
+
+        fn read_marker(&self, name: &str) -> String {
+            fs::read_to_string(self.root.join(name)).unwrap_or_default()
+        }
+    }
+
+    impl Drop for FakeClipboardBus {
+        fn drop(&mut self) {
+            match &self.original_path {
+                Some(value) => std::env::set_var("PATH", value),
+                None => std::env::remove_var("PATH"),
+            }
+            std::env::remove_var("CUL_FAKE_CLIP_DIR");
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_clipboard_is_distinguished_from_an_unknown_selection() {
+        let _serialization = CLIPBOARD_FAKE_LOCK.lock().await;
+        let bus = FakeClipboardBus::install("empty");
+        bus.write_config("types-mode", "empty");
+        let empty = snapshot_wayland_clipboard().await;
+        assert!(empty.formats_known && empty.formats.is_empty());
+        assert!(empty.can_restore_plain_text());
+        assert_eq!(restore_wayland_clipboard(&empty, true).await, ClipboardRestoreDecision::Clear);
+        assert!(bus.read_marker("copy-log").contains("clear"));
+        for mode in ["failed", "contradictory"] {
+            bus.write_config("types-mode", mode);
+            let unknown = snapshot_wayland_clipboard().await;
+            assert!(!unknown.can_restore_plain_text(), "{mode} must remain unknown");
+        }
+    }
+
+    #[tokio::test]
+    async fn clipboard_offer_matching_uses_types_and_text() {
+        let _serialization = CLIPBOARD_FAKE_LOCK.lock().await;
+        let bus = FakeClipboardBus::install("owns");
+        let payload = "private replacement";
+        // Identical text with a different offer does not match.
+        bus.write_config("types", "string\ntext/plain\n");
+        bus.write_config("text", payload);
+        assert!(
+            !clipboard_still_owns(payload).await,
+            "identical text under a different offer must not match"
+        );
+        // A matching offer is an observation, not proof of ownership.
+        bus.write_config("types", "text/plain;charset=utf-8\n");
+        assert!(
+            clipboard_still_owns(payload).await,
+            "the expected payload and offer should match"
+        );
+        // The expected format with different current text does not match.
+        bus.write_config("text", "other");
+        let _ = std::fs::remove_file(bus.root.join("read-log"));
+        assert!(!clipboard_still_owns(payload).await);
+        assert!(
+            !bus.read_marker("read-log").trim().is_empty(),
+            "an in-bounds offer does read the alias to compare text"
+        );
+        // Identical text with an added non-text format is a concurrent
+        // change and must be preserved, even though the text matches, and
+        // is refused without any per-format read.
+        bus.write_config("types", "text/plain;charset=utf-8\nimage/png\n");
+        bus.write_config("text", payload);
+        let _ = std::fs::remove_file(bus.root.join("read-log"));
+        assert!(
+            !clipboard_still_owns(payload).await,
+            "identical text with a non-text format must not match"
+        );
+        assert_eq!(
+            bus.read_marker("read-log").trim(),
+            "",
+            "non-text offer must be rejected without reading the formats"
+        );
+        // An oversized plain offer must be refused without reading the
+        // formats: every alias would read back as the payload and the
+        // offer would otherwise match, so only the pre-read bound refuses.
+        let mut oversized = String::new();
+        for _ in 0..65 {
+            oversized.push_str("text/plain;charset=utf-8\n");
+        }
+        bus.write_config("types", &oversized);
+        bus.write_config("text", payload);
+        let _ = std::fs::remove_file(bus.root.join("read-log"));
+        assert!(
+            !clipboard_still_owns(payload).await,
+            "oversized plain offer must be refused before reading"
+        );
+        assert_eq!(
+            bus.read_marker("read-log").trim(),
+            "",
+            "oversized offer must be rejected without per-format reads"
+        );
+        // Refusal preserves the newer clipboard: the restore decision skips.
+        assert_eq!(
+            clipboard_restore_decision(true, false),
+            ClipboardRestoreDecision::SkipConcurrentChange
+        );
+    }
+
+    #[tokio::test]
+    async fn hung_clipboard_aliases_hit_the_overall_ownership_deadline() {
+        let _serialization = CLIPBOARD_FAKE_LOCK.lock().await;
+        let bus = FakeClipboardBus::install("owns-deadline");
+        let payload = "private replacement";
+        bus.write_config("types", "text/plain;charset=utf-8\n");
+        bus.write_config("text", payload);
+        bus.write_config("paste-hang", "1");
+        let started = std::time::Instant::now();
+        assert!(
+            !clipboard_still_owns(payload).await,
+            "hung aliases must time out and fail closed (preserving the newer clipboard)"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "overall deadline must bound hung alias reads"
+        );
+        assert!(
+            !bus.read_marker("read-log").trim().is_empty(),
+            "a hung in-bounds offer is attempted but bounded by the overall deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_clipboard_aliases_share_a_snapshot_deadline() {
+        let _serialization = CLIPBOARD_FAKE_LOCK.lock().await;
+        let bus = FakeClipboardBus::install("snapshot-deadline");
+        bus.write_config(
+            "types",
+            "text/plain;charset=utf-8\ntext/plain;charset=utf8\ntext/plain\nUTF8_STRING\nSTRING\nTEXT\nTEXT/PLAIN\nText/Plain\n",
+        );
+        bus.write_config("text", "private previous text");
+        bus.write_config("paste-delay", "0.35");
+        let started = std::time::Instant::now();
+        let snapshot = snapshot_wayland_clipboard().await;
+        assert!(
+            !snapshot.can_restore_plain_text(),
+            "incomplete alias reads must prevent staging a new clipboard payload"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "alias reads must share one deadline"
+        );
+        let reads = bus.read_marker("read-log").lines().count();
+        assert!(
+            (2..8).contains(&reads),
+            "multiple aliases were attempted, but the deadline stopped the sequence"
+        );
+    }
+
+    #[tokio::test]
+    async fn published_payload_then_failed_setter_is_reconciled_by_restore() {
+        let _serialization = CLIPBOARD_FAKE_LOCK.lock().await;
+        let bus = FakeClipboardBus::install("recover");
+        let payload = "published replacement";
+        let previous = "previous private text";
+        // The helper publishes the payload and then fails; the clipboard
+        // reports the published payload before the recovery step.
+        bus.write_config("copy-mode", "fail");
+        bus.write_config("types", "text/plain;charset=utf-8\n");
+        bus.write_config("text", payload);
+        assert!(
+            set_wayland_clipboard_text(payload).await.is_err(),
+            "publication followed by a failed exit must surface as an error"
+        );
+        assert_eq!(bus.read_marker("last-set"), payload);
+        // A matching-offer observation permits the existing restoration path.
+        let snapshot = ClipboardSnapshot {
+            text: Some(previous.to_string()),
+            formats: vec!["text/plain;charset=utf-8".to_string()],
+            formats_known: true,
+        };
+        let owns = clipboard_still_owns(payload).await;
+        bus.write_config("copy-mode", "ok");
+        let decision = restore_wayland_clipboard(&snapshot, owns).await;
+        assert_eq!(decision, ClipboardRestoreDecision::Restore);
+        assert_eq!(bus.read_marker("last-set"), previous);
+    }
+
+    #[tokio::test]
+    async fn hanging_clipboard_helpers_are_bounded() {
+        let _serialization = CLIPBOARD_FAKE_LOCK.lock().await;
+        let bus = FakeClipboardBus::install("deadline");
+        // A helper that never reads stdin and never exits: a payload larger
+        // than the pipe buffer must fail at the write deadline, not hang.
+        bus.write_config("copy-mode", "hang");
+        let payload = "x".repeat(300_000);
+        let started = std::time::Instant::now();
+        let outcome = set_wayland_clipboard_text(&payload).await;
+        let elapsed = started.elapsed();
+        assert!(outcome.is_err(), "a hanging setter must fail");
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the write must be bounded, took {elapsed:?}"
+        );
+        // The clear helper is bounded too.
+        let started = std::time::Instant::now();
+        assert!(clear_wayland_clipboard().await.is_err());
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the clear must be bounded, took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn clipboard_clear_failure_is_not_reported_as_success() {
+        let _serialization = CLIPBOARD_FAKE_LOCK.lock().await;
+        let bus = FakeClipboardBus::install("clear-failure");
+        bus.write_config("copy-mode", "fail");
+        let snapshot = ClipboardSnapshot {
+            text: None,
+            formats: Vec::new(),
+            formats_known: true,
+        };
+        assert_eq!(
+            restore_wayland_clipboard(&snapshot, true).await,
+            ClipboardRestoreDecision::RestoreFailed
+        );
+        assert!(bus.read_marker("copy-log").contains("clear"));
+    }
+
+    #[tokio::test]
+    async fn oversized_clipboard_type_listing_is_rejected() {
+        let _serialization = CLIPBOARD_FAKE_LOCK.lock().await;
+        let bus = FakeClipboardBus::install("types-limit");
+        bus.write_config("types", &"x".repeat(CLIPBOARD_TYPE_LIST_MAX_BYTES + 1));
+        assert!(list_wayland_clipboard_types().await.is_none());
+    }
+
+    #[test]
     fn keysyms_for_url_text_round_trips_to_literal_characters() {
         let text = "https://example.com:8080/page#anchor";
         let keysyms = keysyms_for_text(text).expect("URL should map to keysyms");
@@ -2714,12 +3583,40 @@ mod tests {
     }
 
     #[test]
+    fn keysyms_for_text_never_encodes_a_submitting_return() {
+        let error = keysyms_for_text("line\r\n").expect_err("carriage return must be rejected");
+        assert!(error.to_string().contains("Return"), "{error}");
+        let linefeeds = keysyms_for_text("line\n").expect("linefeed is not Return");
+        assert_eq!(linefeeds.len(), 5);
+    }
+
+    #[test]
     fn keysyms_for_text_rejects_unicode_non_symbols_before_input() {
         let error = keysyms_for_text("\u{FDD0}")
             .expect_err("Unicode non-characters should not be emitted through the portal")
             .to_string();
 
         assert!(error.contains("U+FDD0"));
+    }
+
+    #[test]
+    fn paste_chord_uses_keysyms_never_physical_keycodes() {
+        // Keycode 47 is `v` only on a US layout; the practical paste route
+        // must resolve Control_L+v through the live keymap instead.
+        let (modifiers, key) = paste_keysym_chord();
+        for portal_key in modifiers.iter().copied().chain([key]) {
+            assert!(
+                matches!(portal_key, PortalKey::Keysym(_)),
+                "paste must never use a physical keycode: {portal_key:?}"
+            );
+        }
+        assert_eq!(
+            (modifiers, key),
+            (
+                vec![PortalKey::Keysym(key::Control_L as i32)],
+                PortalKey::Keysym(key::v as i32),
+            )
+        );
     }
 
     #[test]

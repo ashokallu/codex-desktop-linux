@@ -54,6 +54,14 @@ module.exports = {
   descriptors: [{
     id: "second-instance",
     phase: "main-bundle",
+    // A descriptor that does not author an order is placed by the feature
+    // loader at 20_000 + featureIndex * 100 + index * 10, so its slot moved
+    // with the enabled set and could land on a slot another descriptor
+    // authored. This is the slot the loader gave it when it was enabled
+    // second, and it keeps the descriptor between the Computer Use avatar
+    // cursor bridge and the remote control device key, which is where the
+    // shared order put it.
+    order: 20_100,
     ciPolicy: "optional",
     enforceWhenEnabled: false,
     apply: applyNewWindowPatch,

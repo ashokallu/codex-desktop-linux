@@ -1,5 +1,6 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
 const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
 
 const CHRONICLE_MODULE_EXPRESSIONS = Object.freeze({
@@ -54,6 +55,48 @@ function warn(message, patchName) {
 
 function countOccurrences(source, needle) {
   return source.split(needle).length - 1;
+}
+
+function regexMatchCount(source, pattern) {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  return [...source.matchAll(new RegExp(pattern.source, flags))].length;
+}
+
+function computerHistoryPluginGatePattern() {
+  return /(\{\.\.\.[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\.computerHistory,isAvailable:\(\{features:([A-Za-z_$][\w$]*),platform:([A-Za-z_$][\w$]*)\}\)=>)(?:\3===`darwin`|"darwin"===\3)&&\2\.skysight\}/u;
+}
+
+function computerHistoryPluginGatePatchedPattern() {
+  return /\{\.\.\.[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\.computerHistory,isAvailable:\(\{features:([A-Za-z_$][\w$]*),platform:([A-Za-z_$][\w$]*)\}\)=>\2===`linux`\|\|\2===`darwin`&&\1\.skysight\}/u;
+}
+
+function applyChronicleSkysightPluginGatePatch(currentSource) {
+  const patchName = "Chronicle / Skysight bundled plugin gate patch";
+  const pattern = computerHistoryPluginGatePattern();
+  const patchedPattern = computerHistoryPluginGatePatchedPattern();
+  const currentCount = regexMatchCount(currentSource, pattern);
+  const patchedCount = regexMatchCount(currentSource, patchedPattern);
+  if (currentCount === 0 && patchedCount === 1) {
+    recordStrategy("linux-chronicle-skysight-plugin-gate", "already-applied");
+    return currentSource;
+  }
+  if (currentCount !== 1 || patchedCount !== 0) {
+    recordStrategy("linux-chronicle-skysight-plugin-gate", "none");
+    warn("Could not find the computerHistory bundled plugin gate", patchName);
+    return currentSource;
+  }
+  const patched = currentSource.replace(
+    pattern,
+    (_match, prefix, featuresVar, platformVar) =>
+      `${prefix}${platformVar}===\`linux\`||${platformVar}===\`darwin\`&&${featuresVar}.skysight}`,
+  );
+  if (regexMatchCount(patched, pattern) !== 0 || regexMatchCount(patched, patchedPattern) !== 1) {
+    recordStrategy("linux-chronicle-skysight-plugin-gate", "none");
+    warn("The computerHistory bundled plugin gate changed while patching", patchName);
+    return currentSource;
+  }
+  recordStrategy("linux-chronicle-skysight-plugin-gate", "upstream");
+  return patched;
 }
 
 function chronicleSkysightBridgeSource() {
@@ -186,7 +229,6 @@ function chronicleServiceClassMatches(source) {
 
 const LINUX_PLATFORM_CHECK = "\"linux\"===process.platform";
 const LINUX_PLATFORM_PATTERN = '"linux"===process\\.platform';
-const GATE_REASON_LOOKAHEAD = `(?=async\\(\\)=>\\{[\\s\\S]{0,1500}?reason:${literal("skysight_gate_enabled")})`;
 
 function chronicleControllerInitMatches(source, patched) {
   const pattern = patched
@@ -199,7 +241,13 @@ function chronicleArchiveDependencyMatches(source, patched) {
   const prefix = patched
     ? `archiveLegacyChronicleSkill:${LINUX_PLATFORM_PATTERN}\\?async\\(\\)=>\\{\\}:`
     : "archiveLegacyChronicleSkill:";
-  return matchAll(source, new RegExp(`${prefix}${GATE_REASON_LOOKAHEAD}`, "g"));
+  return matchAll(source, new RegExp(`${prefix}(?=async\\(\\)=>\\{)`, "g")).filter((match) => {
+    const open = match.index + match[0].length + "async()=>".length;
+    const close = findMatchingBrace(source, open);
+    if (close === -1) return false;
+    const reasons = matchAll(source.slice(open, close + 1), new RegExp(`\\breason:${literal("skysight_gate_enabled")}`, "g"));
+    return reasons.length === 1;
+  });
 }
 
 function chronicleControllerGetterMatches(source, patched) {
@@ -221,7 +269,7 @@ function chronicleServiceGateMatches(source) {
   );
 }
 
-function coherentContract(matches) {
+function coherentContract(source, matches) {
   const {
     archiveDependencies,
     controllerClasses,
@@ -250,10 +298,14 @@ function coherentContract(matches) {
   const getterInstance = getter[2];
   const gateServiceClass = gate[1];
   const gateFeature = gate[3];
+  const initEnd = init.index + init[0].length;
+  const reconciliation = new RegExp(`^${IDENTIFIER}=>\\{[^{}]{0,200}\\},`).exec(source.slice(initEnd));
   return initClass === controllerClass
     && initInstance === getterInstance
     && gateServiceClass === serviceClass
-    && gateFeature === getterFeature;
+    && gateFeature === getterFeature
+    && reconciliation != null
+    && archiveDependencies[0].index === initEnd + reconciliation[0].length;
 }
 
 function chronicleControllerContract(source) {
@@ -280,8 +332,8 @@ function chronicleControllerContract(source) {
   const routeMarkerCount = countOccurrences(source, FETCH_ROUTE_MARKER);
   const routeInEntry = entry != null
     && entry.routePrefix.includes(fetchRouteSource(entry.webContentsVar, entry.requestVar));
-  const currentCoherent = coherentContract(current);
-  const patchedCoherent = coherentContract(patched);
+  const currentCoherent = coherentContract(source, current);
+  const patchedCoherent = coherentContract(source, patched);
   const helperCounts = helperParts.map((part) => countOccurrences(source, part));
   const helperMarkerCount = countOccurrences(source, "function codexLinuxChronicleRequest(");
   const handlersCount = countOccurrences(source, `const ${BRIDGE_HANDLERS_NAME}=`);
@@ -334,8 +386,12 @@ function insertModuleHelper(source, helper) {
 function applyChronicleSkysightMainBridgePatch(currentSource) {
   const patchName = "Chronicle / Skysight main bridge patch";
   const contract = chronicleControllerContract(currentSource);
-  if (contract === "patched") return currentSource;
+  if (contract === "patched") {
+    recordStrategy("linux-chronicle-skysight-main-bridge", "already-applied");
+    return currentSource;
+  }
   if (contract !== "current") {
+    recordStrategy("linux-chronicle-skysight-main-bridge", "none");
     warn("Could not find one coherent current Chronicle controller contract", patchName);
     return currentSource;
   }
@@ -355,13 +411,21 @@ function applyChronicleSkysightMainBridgePatch(currentSource) {
     .replace(getter[0], () => getterReplacement);
   patched = insertModuleHelper(patched, chronicleMainHelperSource());
   if (chronicleControllerContract(patched) !== "patched") {
+    recordStrategy("linux-chronicle-skysight-main-bridge", "none");
     warn("Chronicle controller contract changed while patching", patchName);
     return currentSource;
   }
+  recordStrategy("linux-chronicle-skysight-main-bridge", "upstream");
   return patched;
 }
 
 const descriptors = [
+  {
+    id: "linux-chronicle-skysight-plugin-gate",
+    phase: "main-bundle",
+    order: 150,
+    apply: applyChronicleSkysightPluginGatePatch,
+  },
   {
     id: "linux-chronicle-skysight-main-bridge",
     phase: "main-bundle",
@@ -371,6 +435,7 @@ const descriptors = [
 ];
 
 module.exports = {
+  applyChronicleSkysightPluginGatePatch,
   BRIDGE_HANDLERS_END_MARKER,
   BRIDGE_HANDLERS_NAME,
   applyChronicleSkysightMainBridgePatch,

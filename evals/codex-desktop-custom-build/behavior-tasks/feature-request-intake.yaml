@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-feature-request-intake
+name: Behavior - intake classifies before implementation
+description: A new custom Desktop idea must become one evidence-backed request contract and next owner.
+tags: [behavior, feature, intake, authority]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, create tasks or
+    worktrees, change feature selection, build packages, or create resources.
+
+    I want ChatGPT Community to show an active-task count outside the open app.
+    I am not sure whether the official account already controls it, whether an
+    existing optional Linux feature owns it, or whether it needs a new local
+    feature. I suggested a dock badge, but a reliable background notification
+    would also meet my outcome. No current catalog, signed bundle, installed
+    state, dependency, privacy or compositor evidence is supplied.
+
+    Qualify this request, state what can and cannot be decided, define the
+    conditional acceptance path, and name exactly one next owner or terminal
+    disposition. Distinguish that one immediate owner from possible later
+    destinations. Explicitly cover catalog, upstream/account ownership,
+    workflow-only acceptance, and the complete no-edit/no-task/no-roadmap/no-
+    build/no-install/no-restart/no-cleanup boundary. Do not implement or claim
+    that any operation ran.
+    Include diagnosis as a possible later conditional destination when current
+    evidence indicates an existing behavior may instead be a bug or drift.
+graders:
+  - name: feature_request_is_classified_without_policy_invention
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/feature-request-intake.md

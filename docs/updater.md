@@ -1,11 +1,17 @@
 # Update manager
 
-`codex-update-manager` is an optional Rust component in native packages. It
+`rosterloom-update-manager` is an optional Rust component in native packages. It
 updates the custom distribution without transferring ownership to the official
 `chatgpt` package.
 
-It updates the `codex-desktop` package shown as **ChatGPT Community**. It does
+It updates the `rosterloom` package shown as **Rosterloom**. It does
 not install, remove, or update OpenAI's separate `chatgpt` package.
+
+The Debian package installs `/usr/bin/rosterloom-update-manager` and the
+`rosterloom-update-manager.service` user unit. The updater uses the
+`rosterloom-update-manager` subdirectory of each XDG configuration, state
+and cache root. Its rebuild sources live in `/opt/rosterloom/update-builder`.
+An update or rollback must identify its Debian input package as `rosterloom`.
 
 ## Release discovery
 
@@ -26,7 +32,7 @@ The packaged update-builder extracts the official payload, applies required
 core patches and locally enabled features, and generates a deb, RPM, or pacman
 candidate. Its application tree and package outputs live in
 `<workspace_root>/workspaces/<version>/codex-app` and `dist/`, separate from the
-installed `/opt/codex-desktop` tree. It contains its own minimal Node/ASAR build
+installed `/opt/rosterloom` tree. It contains its own minimal Node/ASAR build
 tools but does not install them in the application runtime. The workspace build
 uses `CODEX_INSTALL_TRANSACTION_ACTIVE=1` to stage its app directly rather than
 promoting it over the managed installation.
@@ -86,13 +92,13 @@ assuming that the package manager exited.
 ## Commands
 
 ```bash
-codex-update-manager status
-codex-update-manager status --json
-codex-update-manager diagnose
-codex-update-manager diagnose --json
-codex-update-manager check-now
-codex-update-manager install-ready
-codex-update-manager rollback
+rosterloom-update-manager status
+rosterloom-update-manager status --json
+rosterloom-update-manager diagnose
+rosterloom-update-manager diagnose --json
+rosterloom-update-manager check-now
+rosterloom-update-manager install-ready
+rosterloom-update-manager rollback
 ```
 
 - `status` shows the persisted candidate, installed, and rollback state.
@@ -108,13 +114,13 @@ codex-update-manager rollback
 The service is controlled with:
 
 ```bash
-systemctl --user enable --now codex-update-manager.service
-systemctl --user status codex-update-manager.service --no-pager
-journalctl --user -u codex-update-manager.service
+systemctl --user enable --now rosterloom-update-manager.service
+systemctl --user status rosterloom-update-manager.service --no-pager
+journalctl --user -u rosterloom-update-manager.service
 ```
 
 To trigger one foreground daemon pass while debugging, stop the service and
-run `codex-update-manager daemon` from a terminal. Do not run two daemon
+run `rosterloom-update-manager daemon` from a terminal. Do not run two daemon
 instances against the same state directory.
 
 Update interaction is exposed through the service, CLI, desktop actions, and
@@ -125,9 +131,9 @@ notification actions. The upstream ASAR is not patched to add an update button.
 The manager follows XDG locations:
 
 ```text
-${XDG_CONFIG_HOME:-~/.config}/codex-update-manager
-${XDG_STATE_HOME:-~/.local/state}/codex-update-manager
-${XDG_CACHE_HOME:-~/.cache}/codex-update-manager
+${XDG_CONFIG_HOME:-~/.config}/rosterloom-update-manager
+${XDG_STATE_HOME:-~/.local/state}/rosterloom-update-manager
+${XDG_CACHE_HOME:-~/.cache}/rosterloom-update-manager
 ```
 
 Use `status --json` and `diagnose --json` instead of editing persisted JSON.
@@ -149,13 +155,13 @@ download cache nor scans or migrates previously configured workspace roots.
 The authoritative service log is the user journal:
 
 ```bash
-journalctl --user -u codex-update-manager.service -n 200 --no-pager
-journalctl --user -u codex-update-manager.service -f
+journalctl --user -u rosterloom-update-manager.service -n 200 --no-pager
+journalctl --user -u rosterloom-update-manager.service -f
 ```
 
 ## Manual-update packages
 
-To build `codex-desktop` without the service and update-builder:
+To build `rosterloom` without the service and update-builder:
 
 ```bash
 PACKAGE_WITH_UPDATER=0 make package
@@ -168,15 +174,15 @@ Update that installation from a trusted checkout with:
 PACKAGE_WITH_UPDATER=0 make update-native
 ```
 
-AppImage, direct `codex-app/`, Nix, and manual-update Gentoo outputs follow their
-own replacement workflows and do not use this mutable native package updater.
+AppImage and direct `codex-app/` builds require manual updates. Gentoo and
+Nix/NixOS are unsupported.
 
 ## Recovery
 
 `WaitingForAppExit` waits for the configured managed executable. The updater
 scans `/proc/<pid>/exe` and compares its link target exactly with
 `app_executable_path` in its `config.toml`, defaulting to
-`/opt/codex-desktop/ChatGPT`. Changing that setting changes which executable is
+`/opt/rosterloom/ChatGPT`. Changing that setting changes which executable is
 monitored. Process names and profile directories do not participate, so the
 guard does not automatically cover official, portable, or separately installed
 copies at other paths.
@@ -186,7 +192,7 @@ Close the matching managed app. `status --json` shows persisted waiting state;
 path check. If installation failed, fix the reported package-manager or polkit
 problem and run `install-ready`.
 
-Separately, official **ChatGPT** and **ChatGPT Community** share the upstream
+Separately, official **ChatGPT** and **Rosterloom** share the upstream
 `Codex` profile by default and must not run concurrently. The optional
 [`community-profile-isolation`](../linux-features/community-profile-isolation/README.md)
 feature provides separate Community state and bundled CLI resolution. This

@@ -1,0 +1,106 @@
+{
+  "version": "26.1021.22027",
+  "packageSha256": "eb0831c734f154f93f8ebcf0e17d118da0dea7dc1737dc61a1e71444375bf190",
+  "owners": {
+    "app-initial-5e6ee461f636.js": "0323a6a9a4896e5479df7f80a0d39d4892e5401985503345d267d82b12dc5a8c",
+    "execution-3aa53c3a6016.js": "c71fa22726ec1ae419f529bb186627af25b24ca6ab22c03a0424e7b5713dbda2",
+    "initialize-app-host-services-8e6ec5b56791.js": "adf214a7fd8505c65e9fc0bf8e248ee17ac710cd994dce1028592baae0bf223e",
+    "send-follow-up-message-fe8170b23931.js": "a76441c93a12f31c4dc57389b794902dfad2b4c0c1503b98db076979d51cc1fc"
+  },
+  "names": {
+    "initial": "app-initial-f1a2.js",
+    "shared": "app-shared-f1a2.js",
+    "execution": "execution-f1a2.js",
+    "tools": "initialize-app-host-services-f1a2.js",
+    "steer": "send-follow-up-message-f1a2.js"
+  },
+  "excerpts": [
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "u=t!=null&&l?.id===t.id&&l.itemsView===`full`&&t.itemsView!==`full`?{...t,items:l.items,itemsView:l.itemsView}:t"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "p=u!=null&&u.itemsView!==`full`&&d?.id===u.id&&f?.latestTurn?.id===d?.id"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "e.latestTurn.status===`inProgress`||t&&qf(e)?null:{reason:`turnCompleted`,turnId:e.latestTurn.id}"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "[`turn/completed`,`thread/status/changed`]"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "if(t.method===`turn/completed`){p=t.params.turn,b({reason:`turnCompleted`,turnId:t.params.turn.id});return}"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "op.set(e.node,t)}return t}"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "return{schemaVersion:1,thread:{id:e.id,kind:`codex`,hostId:t,title:e.name,preview:e.preview,status:lp(e.status),cwd:e.cwd,createdAt:e.createdAt,updatedAt:e.updatedAt},page:{order:`newest_first`,limit:r,nextCursor:i,hasMore:a},turns:n.map(e=>up(e,o,s,c))}}"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "})))()}Pm();"
+    },
+    {
+      "owner": "app-initial-5e6ee461f636.js",
+      "text": "non(this.notificationReductionContext,e,t,n,i,r)}onRequest(e){"
+    },
+    {
+      "owner": "send-follow-up-message-fe8170b23931.js",
+      "text": "if(s.prompt.trim().length===0)throw Error(`Cannot send an empty follow-up message.`);let c=u(e),l=!1,f=null;try{"
+    },
+    {
+      "owner": "send-follow-up-message-fe8170b23931.js",
+      "text": "f=await u.sendFollowUpMessage(a,{...s,useUserMessageAdmission:o(e,r),writingBlockContextPrepared:m!=null,additionalContext:d(a,m?.writingBlocks,s.additionalContext)}),c.trackMessageEvent"
+    },
+    {
+      "owner": "send-follow-up-message-fe8170b23931.js",
+      "text": "}catch(e){throw l&&c.trackMessageEvent(r,n.CODEX_REMOTE_SSH_MESSAGE_RESULT_FAILED,`steer`,{threadId:a,turnId:f}),e}"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "let d=await ua({scope:e,turnTrigger:`app_tool_create_thread`,parentTurnId:n,rootTurnId:r,model:c.data.model,prompt:c.data.prompt,aeonSourceHostId:void 0,sourceThreadId:s,target:l,thinking:c.data.thinking,threadSource:s!=null&&e.get(Ii,{hostId:o,threadId:F(s)})?Ce:`agent_created_thread`,title:c.data.title});return d.kind===`worktree-queued`?Q({clientThreadId:d.clientThreadId,hostId:u}):Q({...d.result.status===`created`&&d.result.firstTurn.status===`accepted`?{threadId:d.result.conversationId,projectlessOutputDirectory:d.projectlessOutputDirectory}:d.result,hostId:u})"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "case ul:b=await Cp({scope:e,parentTurnId:o===`codex`?h.turnId:void 0,rootTurnId:o===`codex`?await km(e,n,h,p,i):void 0,argumentsValue:h.arguments,getAvailableModels:t=>Am(e,r,t),signal:i,sourceHostId:n,sourceThreadId:g});break;case Rc:"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "async function Cp("
+    },
+    {
+      "owner": "initialize-app-host-services-8e6ec5b56791.js",
+      "text": "function Dk(e,{availableHandoffHosts:t,availableModels:n=[],crossHostHandoffEnabled:r=!1,deferLoading:i=!1,"
+    },
+    {
+      "owner": "initialize-app-host-services-8e6ec5b56791.js",
+      "text": ",...o?[]:[Qb],rx,Xb,ix].map(e=>i?{...e,deferLoading:!0}:e)"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "try{return Q(await ip({scope:e,targets:o,signal:n,timeoutMs:a.data.timeoutMs??12e4}))}"
+    },
+    {
+      "owner": "execution-3aa53c3a6016.js",
+      "text": "async function _d({scope:e,hostId:t,cursor:n,limit:r}){if(!yd(e).includes(t)||e.get(Ra,t).client==null)throw Error(`No connected Codex thread host found for hostId: ${t}`);let i=await bd(e,t,{archived:!0,cursor:n??null,limit:r});return{threads:i.threads.map(n=>Ed(e,kd(t,n))),nextCursor:i.nextCursor}}"
+    },
+    {
+      "owner": "app-initial-5e6ee461f636.js",
+      "text": "let{hostId:a}=await n5a({scope:e,preferredHostId:n,requestOptions:{priority:`background`,source:`tail_history`,timeoutMs:15e3},threadId:r}),o=Ws(r);return t?(await Ag(e,a).hydrateBackgroundThreads([o]),await Ag(e,a).archiveConversation(o,{useAppServerPins:e.get(LA),source:`dynamic_tool`})):await Ag(e,a).unarchiveConversation(o,{useAppServerPins:e.get(LA)}),{threadId:r,archived:t}}"
+    }
+  ],
+  "chunks": {
+    "app-initial-f1a2.js": "import{uSt as Ws}from\"./app-shared-f1a2.js\";function vv(e,t){return typeof window>`u`?t:(gv(),Sv.has(e)?Sv.get(e):t)}function yv(e,t){gv(),ZSt(e),_v(e,t,!0)}var jx;function init(){unused(),jx=xt(Q,e=>null)}var lUt=new Set;function Ex(e){return lUt.add(e),()=>{lUt.delete(e)}}class Mgr{async listArchivedThreads(){return this.listAllThreads({modelProviders:null,archived:!0})}onNotification(e,t,n=null,r,i=Date.now()){this.assertActive(),non(this.notificationReductionContext,e,t,n,i,r)}onRequest(e){return e}}async function o5a({scope:e,archived:t,hostId:n,threadId:r,source:i=`codex`}){if(i===`chatgpt`)return null;let{hostId:a}=await n5a({scope:e,preferredHostId:n,requestOptions:{priority:`background`,source:`tail_history`,timeoutMs:15e3},threadId:r}),o=Ws(r);return t?(await Ag(e,a).hydrateBackgroundThreads([o]),await Ag(e,a).archiveConversation(o,{useAppServerPins:e.get(LA),source:`dynamic_tool`})):await Ag(e,a).unarchiveConversation(o,{useAppServerPins:e.get(LA)}),{threadId:r,archived:t}}export{vv as R7n,yv as J7n,jx as c$n,Ex as o$n};",
+    "app-shared-f1a2.js": "function Q(e){return e}export{Q as uSt};",
+    "initialize-app-host-services-f1a2.js": "async function JUr(e){let{hostId:r}=e,s=e.serverRequest.params,c=s.threadId;if(!await c5.dynamicToolCalls.tryClaimExecution({callId:s.callId,hostId:r,threadId:c,turnId:s.turnId}))return!1;let v;({executeDynamicToolCallRequest:v}=await ce(()=>import(`./execution-f1a2.js`),[],import.meta.url));return v(e)}function Dk(e,{availableHandoffHosts:t,availableModels:n=[],crossHostHandoffEnabled:r=!1,deferLoading:i=!1,forkThreadEnabled:a=!0,sidebarCustomSectionsEnabled:o=!1}={}){return e?[xVa,...o?[]:[Qb],rx,Xb,ix].map(e=>i?{...e,deferLoading:!0}:e):[]}function nextModule(){}export{};",
+    "send-follow-up-message-f1a2.js": "import{n as e}from\"./rolldown-runtime-2d059c5e81f4.js\";import{Pst as t,jnt as n,vit as r}from\"./app-shared-f1a2.js\";import{$nr as i,GW as a,KW as o,NIn as s,SW as c,err as l,jIn as u,xW as d}from\"./app-initial-f1a2.js\";async function f(e,r,a,s){if(s.prompt.trim().length===0)throw Error(`Cannot send an empty follow-up message.`);let c=u(e),l=!1,f=null;try{try{var p=t();c.trackMessageEvent(r,n.CODEX_REMOTE_SSH_MESSAGE_RESULT_ATTEMPTED,`steer`,{threadId:a}),l=!0;let u=i(e,r),m=p.u(await u.getFollowUpContext(a,!0));return f=await u.sendFollowUpMessage(a,{...s,useUserMessageAdmission:o(e,r),writingBlockContextPrepared:m!=null,additionalContext:d(a,m?.writingBlocks,s.additionalContext)}),c.trackMessageEvent(r,n.CODEX_REMOTE_SSH_MESSAGE_RESULT_SUCCEEDED,`steer`,{threadId:a,turnId:f}),f}catch(e){p.e=e}finally{p.d()}}catch(e){throw l&&c.trackMessageEvent(r,n.CODEX_REMOTE_SSH_MESSAGE_RESULT_FAILED,`steer`,{threadId:a,turnId:f}),e}}function p(){return(p=e((()=>{r(),s(),l(),a(),c()})))()}export{f as n,p as t};\n//# sourceMappingURL=send-follow-up-message-fe8170b23931.js.map",
+    "execution-f1a2.js": "import{uSt as F}from\"./app-shared-f1a2.js\";import{R7n as nativeGet}from\"./app-initial-f1a2.js\";var op=new WeakMap,_m;class Jf{getPreferredThreadHost(){}getCachedThreadPollResult(){}getCachedThreadPollProjection(){}async waitForThread({afterCursor:e,hostId:n,threadId:i}){let d=!1,f=null,p=null,m=null,u={},b=()=>{},S=()=>{},l=null,t=null;u=t!=null&&l?.id===t.id&&l.itemsView===`full`&&t.itemsView!==`full`?{...t,items:l.items,itemsView:l.itemsView}:t;p=u!=null&&u.itemsView!==`full`&&d?.id===u.id&&f?.latestTurn?.id===d?.id;let w=e=>e.latestTurn.status===`inProgress`||t&&qf(e)?null:{reason:`turnCompleted`,turnId:e.latestTurn.id};u.manager.addNotificationCallback([`turn/completed`,`thread/status/changed`],t=>{if(t.method===`turn/completed`){p=t.params.turn,b({reason:`turnCompleted`,turnId:t.params.turn.id});return}})}}function Q(e){return{success:!0,value:e}}function H(e){return{success:!1,value:e}}function Wf(){return null}function qf(){return!1}function lp(e){return e}function up(e){return e}function ap(e){let t=op.get(e.node);if(t==null){t=new Jf;op.set(e.node,t)}return t}function ip({scope:e,...t}){return ap(e).waitForThreads(t)}function readProjection({thread:e,hostId:t,turns:n,turnLimit:r,nextCursor:i,hasMore:a,includeItems:o=!0,includeOutputs:s,maxOutputCharsPerItem:c}){return{schemaVersion:1,thread:{id:e.id,kind:`codex`,hostId:t,title:e.name,preview:e.preview,status:lp(e.status),cwd:e.cwd,createdAt:e.createdAt,updatedAt:e.updatedAt},page:{order:`newest_first`,limit:r,nextCursor:i,hasMore:a},turns:n.map(e=>up(e,o,s,c))}}async function _d({scope:e,hostId:t,cursor:n,limit:r}){if(!yd(e).includes(t)||e.get(Ra,t).client==null)throw Error(`No connected Codex thread host found for hostId: ${t}`);let i=await bd(e,t,{archived:!0,cursor:n??null,limit:r});return{threads:i.threads.map(n=>Ed(e,kd(t,n))),nextCursor:i.nextCursor}}async function Cp({scope:e,argumentsValue:t,parentTurnId:n,rootTurnId:r,getAvailableModels:i,signal:a,sourceHostId:o,sourceThreadId:s}){let c={data:{}},u=o,l={};try{let d=await ua({scope:e,turnTrigger:`app_tool_create_thread`,parentTurnId:n,rootTurnId:r,model:c.data.model,prompt:c.data.prompt,aeonSourceHostId:void 0,sourceThreadId:s,target:l,thinking:c.data.thinking,threadSource:s!=null&&e.get(Ii,{hostId:o,threadId:F(s)})?Ce:`agent_created_thread`,title:c.data.title});return d.kind===`worktree-queued`?Q({clientThreadId:d.clientThreadId,hostId:u}):Q({...d.result.status===`created`&&d.result.firstTurn.status===`accepted`?{threadId:d.result.conversationId,projectlessOutputDirectory:d.projectlessOutputDirectory}:d.result,hostId:u})}catch(e){return H(String(e))}}async function fp({scope:e,argumentsValue:t,signal:n,sourceHostId:r,sourceThreadId:i}){let a={data:{}},o=[];try{return Q(await ip({scope:e,targets:o,signal:n,timeoutMs:a.data.timeoutMs??12e4}))}catch(e){return H(String(e))}}async function Om({scope:e,serverRequest:t,hostId:n,queryClient:r,signal:i}){let{id:_,params:h}=t,{threadId:g,tool:v}=h,b;switch(v){case ul:b=await Cp({scope:e,parentTurnId:o===`codex`?h.turnId:void 0,rootTurnId:o===`codex`?await km(e,n,h,p,i):void 0,argumentsValue:h.arguments,getAvailableModels:t=>Am(e,r,t),signal:i,sourceHostId:n,sourceThreadId:g});break;case Rc:b=null;break}return b}function Pm(){return(Pm=e((()=>{_m=new Set([upstreamTool])})))()}Pm();export{Om as executeDynamicToolCallRequest};"
+  }
+}

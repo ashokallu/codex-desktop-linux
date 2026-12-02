@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { spawnSync } = require("node:child_process");
 
 const {
   enabledFeatureIdsFromBuildInfo,
@@ -21,8 +22,10 @@ const {
   loadEnabledLinuxFeatures,
   linuxFeaturesConfig,
   restoreEnabledLinuxFeaturePackageResourcePermissions,
+  registerLinuxFeatureStageOutputs,
   stageEnabledLinuxFeaturePackageResources,
   stageEnabledLinuxFeatureInstall,
+  stagedLinuxFeatureFiles,
 } = require("./linux-features.js");
 
 const manifestCases = require("../../tests/fixtures/linux-features/manifest-validation.json");
@@ -49,6 +52,22 @@ test("internal accepts only omission or booleans for repository and local manife
       }
     }
   }
+});
+
+test("release profile is selected when no local or explicit profile is configured", (t) => {
+  const { linuxFeaturesConfigPath } = require("./linux-features.js");
+  const featuresRoot = fs.mkdtempSync(path.join(os.tmpdir(), "release-features-"));
+  t.after(() => fs.rmSync(featuresRoot, { recursive: true, force: true }));
+
+  const example = path.join(featuresRoot, "features.example.json");
+  const release = path.join(featuresRoot, "features.release.json");
+  const local = path.join(featuresRoot, "features.json");
+  assert.equal(linuxFeaturesConfigPath(featuresRoot), example);
+  fs.writeFileSync(release, "{}");
+  assert.equal(linuxFeaturesConfigPath(featuresRoot), release);
+  fs.writeFileSync(local, "{}");
+  assert.equal(linuxFeaturesConfigPath(featuresRoot), local);
+  assert.equal(linuxFeaturesConfigPath(featuresRoot, { featuresConfigPath: example }), example);
 });
 
 test("defaultEnabled accepts only omission or boolean false for repository, local, and internal features", (t) => {
@@ -291,6 +310,154 @@ function writeStagedManifest(appDir, manifest) {
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
+test("stage-hook outputs are registered only after verification and hold restaging when present", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-feature-output-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = ".codex-linux/features/unsafe-link/generated-tool";
+  const { featureDir, featuresRoot } = makeFeatureRoot(root, {
+    id: "unsafe-link", title: "Unsafe Link", entrypoints: { stageHook: "stage.sh" },
+    stageOutputs: [{ target, mode: "0555" }],
+  });
+  fs.writeFileSync(path.join(featureDir, "stage.sh"), "#!/bin/sh\n");
+  const appDir = path.join(root, "app");
+  const options = { featuresRoot, featuresConfigPath: path.join(featuresRoot, "features.json") };
+  stageFeature(root, featuresRoot);
+  assert.throws(() => stagedLinuxFeatureFiles(appDir), /stage output.*pending/i);
+  assert.throws(() => registerLinuxFeatureStageOutputs(appDir, options), /missing/i);
+  const manifestPath = path.join(appDir, ".codex-linux/linux-features-staged.json");
+  const pendingManifest = fs.readFileSync(manifestPath, "utf8");
+  const malformed = JSON.parse(pendingManifest);
+  malformed.pendingStageOutputs = null;
+  fs.writeFileSync(manifestPath, JSON.stringify(malformed));
+  assert.throws(() => stagedLinuxFeatureFiles(appDir), /stage output.*pending/i);
+  assert.throws(() => registerLinuxFeatureStageOutputs(appDir, options), /manifest is invalid/i);
+  fs.writeFileSync(manifestPath, pendingManifest);
+  const output = path.join(appDir, target);
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(output, "fixture\n", { mode: 0o555 });
+  fs.chmodSync(output, 0o555);
+  fs.writeFileSync(path.join(featuresRoot, "features.json"), '{"enabled":[]}\n');
+  assert.throws(() => stageFeature(root, featuresRoot), /stage output.*clean candidate/i);
+  assert.equal(fs.readFileSync(output, "utf8"), "fixture\n");
+  fs.writeFileSync(path.join(featuresRoot, "features.json"), '{"enabled":["unsafe-link"]}\n');
+  registerLinuxFeatureStageOutputs(appDir, options);
+  assert.deepEqual(stagedLinuxFeatureFiles(appDir), [{
+    id: "unsafe-link", type: "stageOutput", key: null, target, mode: "0555",
+  }]);
+  const originalInode = fs.lstatSync(output).ino;
+  fs.renameSync(output, `${output}.previous`);
+  fs.writeFileSync(output, "replacement\n", { mode: 0o600 });
+  assert.notEqual(fs.lstatSync(output).ino, originalInode);
+  assert.throws(() => stageFeature(root, featuresRoot), /stage output.*clean candidate/i);
+  assert.equal(fs.readFileSync(output, "utf8"), "replacement\n");
+  fs.writeFileSync(path.join(featuresRoot, "features.json"), '{"enabled":[]}\n');
+  assert.throws(() => stageFeature(root, featuresRoot), /stage output.*clean candidate/i);
+  assert.equal(fs.readFileSync(output, "utf8"), "replacement\n");
+  fs.unlinkSync(output);
+  fs.writeFileSync(path.join(featuresRoot, "features.json"), '{"enabled":["unsafe-link"]}\n');
+  stageFeature(root, featuresRoot);
+  assert.equal(fs.existsSync(output), false);
+  assert.throws(() => stagedLinuxFeatureFiles(appDir), /stage output.*pending/i);
+});
+
+test("stage-hook outputs reject unsafe paths, missing hooks, conflicts, and substituted files", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-feature-output-invalid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = ".codex-linux/features/unsafe-link/generated-tool";
+  const { featureDir, featuresRoot } = makeFeatureRoot(root, {
+    id: "unsafe-link", title: "Unsafe Link", stageOutputs: [{ target, mode: "0555" }],
+  });
+  const manifest = path.join(featureDir, "feature.json"), appDir = path.join(root, "app");
+  const options = { featuresRoot, featuresConfigPath: path.join(featuresRoot, "features.json") };
+  assert.throws(() => stageFeature(root, featuresRoot), /stage hook/i);
+  fs.writeFileSync(manifest, JSON.stringify({ id: "unsafe-link", title: "Unsafe Link", stageOutputs: null }));
+  assert.throws(() => stageFeature(root, featuresRoot), /bounded array/i);
+  const config = { id: "unsafe-link", title: "Unsafe Link", entrypoints: { stageHook: "stage.sh" },
+    stageOutputs: [{ target: "../outside", mode: "0555" }] };
+  fs.writeFileSync(path.join(featureDir, "stage.sh"), "#!/bin/sh\n");
+  fs.writeFileSync(manifest, JSON.stringify(config));
+  assert.throws(() => stageFeature(root, featuresRoot), /inside|relative/i);
+  config.stageOutputs[0].target = target;
+  config.stageOutputs[0].mode = "4755";
+  fs.writeFileSync(manifest, JSON.stringify(config));
+  assert.throws(() => stageFeature(root, featuresRoot), /special permission/i);
+  config.stageOutputs[0].mode = "0777";
+  fs.writeFileSync(manifest, JSON.stringify(config));
+  assert.throws(() => stageFeature(root, featuresRoot), /group\/other-writable/i);
+  config.stageOutputs[0].mode = "0555";
+  config.resources = [{ source: "payload", target, mode: "0644" }];
+  fs.writeFileSync(path.join(featureDir, "payload"), "payload\n");
+  fs.writeFileSync(manifest, JSON.stringify(config));
+  assert.throws(() => stageFeature(root, featuresRoot), /duplicate/i);
+  delete config.resources;
+  fs.writeFileSync(manifest, JSON.stringify(config));
+  stageFeature(root, featuresRoot);
+  const output = path.join(appDir, target), outside = path.join(root, "outside");
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(outside, "preserve\n");
+  fs.symlinkSync(outside, output);
+  assert.throws(() => registerLinuxFeatureStageOutputs(appDir, options), /symbolic|symlink|inside/i);
+  assert.equal(fs.readFileSync(outside, "utf8"), "preserve\n");
+  fs.unlinkSync(output);
+  fs.writeFileSync(output, "fixture\n", { mode: 0o644 });
+  assert.throws(() => registerLinuxFeatureStageOutputs(appDir, options), /mode/i);
+  assert.throws(() => stagedLinuxFeatureFiles(appDir), /stage output.*pending/i);
+  fs.chmodSync(output, 0o555);
+  const alias = path.join(root, "output-alias");
+  fs.linkSync(output, alias);
+  assert.throws(() => registerLinuxFeatureStageOutputs(appDir, options), /single-link/i);
+  fs.unlinkSync(alias);
+  fs.writeFileSync(path.join(featuresRoot, "features.json"), '{"enabled":[]}\n');
+  assert.throws(() => registerLinuxFeatureStageOutputs(appDir, options), /declaration changed/i);
+  fs.writeFileSync(path.join(featuresRoot, "features.json"), '{"enabled":["unsafe-link"]}\n');
+  registerLinuxFeatureStageOutputs(appDir, options);
+  assert.equal(fs.readFileSync(output, "utf8"), "fixture\n");
+});
+
+test("stage-hook outputs never adopt a pre-existing unmanaged file", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-feature-output-preexisting-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = ".codex-linux/features/unsafe-link/generated-tool";
+  const { featureDir, featuresRoot } = makeFeatureRoot(root, {
+    id: "unsafe-link", title: "Unsafe Link", entrypoints: { stageHook: "stage.sh" },
+    stageOutputs: [{ target, mode: "0555" }],
+  });
+  fs.writeFileSync(path.join(featureDir, "stage.sh"), "#!/bin/sh\n");
+  const output = path.join(root, "app", target);
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(output, "unmanaged\n", { mode: 0o555 });
+  fs.chmodSync(output, 0o555);
+  assert.throws(() => stageFeature(root, featuresRoot), /stage output.*already exists/i);
+  assert.equal(fs.readFileSync(output, "utf8"), "unmanaged\n");
+});
+
+test("the real staging-hook runner registers declared outputs", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-feature-output-runner-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = ".codex-linux/features/unsafe-link/generated-tool";
+  const { featureDir, featuresRoot } = makeFeatureRoot(root, {
+    id: "unsafe-link", title: "Unsafe Link", entrypoints: { stageHook: "stage.sh" },
+    stageOutputs: [{ target, mode: "0555" }],
+  });
+  fs.writeFileSync(path.join(featureDir, "stage.sh"),
+    'mkdir -p "$INSTALL_DIR/.codex-linux/features/unsafe-link"\nprintf fixture > "$INSTALL_DIR/.codex-linux/features/unsafe-link/generated-tool"\nchmod 0555 "$INSTALL_DIR/.codex-linux/features/unsafe-link/generated-tool"\n');
+  const appDir = path.join(root, "app"), repo = path.resolve(__dirname, "../..");
+  const script = 'source "$1/scripts/lib/linux-features.sh"\nSCRIPT_DIR="$1"\nINSTALL_DIR="$2"\nWORK_DIR="$3"\nARCH=amd64\ninfo() { :; }\nwarn() { printf "%s\\n" "$*" >&2; }\nrun_linux_feature_stage_hooks "$2"\n';
+  const run = () => spawnSync("bash", ["-c", script, "fixture", repo, appDir, root], {
+    encoding: "utf8", env: { ...process.env, CODEX_LINUX_FEATURES_ROOT: featuresRoot,
+      CODEX_LINUX_FEATURES_CONFIG: path.join(featuresRoot, "features.json") },
+  });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(stagedLinuxFeatureFiles(appDir).some(row => row.type === "stageOutput" && row.target === target));
+  fs.unlinkSync(path.join(appDir, target));
+  fs.writeFileSync(path.join(featureDir, "stage.sh"), "exit 0\n");
+  const missing = run();
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /stage output/i);
+  assert.throws(() => stagedLinuxFeatureFiles(appDir), /stage output.*pending/i);
+});
+
 test("Linux feature asset matchers receive feature settings", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-feature-asset-match-context-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -352,6 +519,35 @@ test("enabled patch descriptor load errors are fatal", (t) => {
   assert.throws(
     () => loadLinuxFeaturePatchDescriptors({ featuresRoot }),
     /Could not load Linux feature 'unsafe-link' patchDescriptors:.*only with ciPolicy 'optional'/,
+  );
+});
+
+test("a feature patch descriptor with a non-finite order is refused", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-feature-invalid-order-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { featureDir, featuresRoot } = makeFeatureRoot(root, {
+    id: "unsafe-link",
+    title: "Unsafe Link",
+    entrypoints: { patchDescriptors: "./patch.js" },
+  });
+  fs.writeFileSync(
+    path.join(featureDir, "patch.js"),
+    [
+      "module.exports = {",
+      "  descriptors: [{",
+      "    id: 'invalid-order',",
+      "    phase: 'main-bundle',",
+      "    order: Number.NaN,",
+      "    apply: (source) => source,",
+      "  }],",
+      "};",
+      "",
+    ].join("\n"),
+  );
+
+  assert.throws(
+    () => loadLinuxFeaturePatchDescriptors({ featuresRoot }),
+    /Linux feature 'unsafe-link' patch descriptor 1 .*order must be a finite number/,
   );
 });
 

@@ -1,0 +1,88 @@
+# Scripted Build Checkpoints
+
+Use these checkpoints for a Debian build. A build is separate from installing,
+restarting or running an agent against a live provider. Check the current
+command help and report each result at the level actually exercised.
+
+## Inputs
+
+- Complete the [mandatory ACP runtime refresh](acp-harness-lifecycle.md#mandatory-pre-build-refresh)
+  before preflight. Verify installed versions and reconcile the source pins
+  and install guide on the exact build checkout.
+- When Structured user decisions or Project Codex skills only is enabled,
+  preflight extracts just the bundled Codex CLI from the verified package.
+  Compare its version with the shared staging pin before app extraction and
+  ASAR inspection. A mismatch stops readiness with both versions. Refresh
+  the pin and run the provider-free native compatibility check against the
+  exact signed binaries and archives before retrying. Staging verifies the
+  same version as it preserves the upstream rollback copy.
+- Use a clean committed source revision and the selected feature configuration.
+- Verify the official stable package through the pinned InRelease key,
+  Packages metadata and package SHA-256. Never execute upstream maintainer
+  scripts or treat a `latest` URL as a trust root.
+- Discover the reference app and package, source-recorded prebuilt helpers,
+  ASAR tool and updater from the machine. Verify their provenance and bytes.
+- The prebuilt updater must also be at least as new as the Cargo manifests and
+  updater sources, as packaging requires. Cargo can reuse an older binary;
+  rebuild it when necessary instead of only changing its timestamp.
+- Stage the ACP scope-gate helper as a single-link, non-symlink executable
+  owned by the build user or root, with no group/other write or privileged
+  mode bits. Do not hard-link this input; preflight rejects unsafe sources.
+- Check disk headroom and bind the running app root when applicable. Keep large
+  scratch on disk, not `/tmp`; use a short private `TMPDIR` for Unix sockets.
+- Check the staged ACP adapter and runtime lifecycle for enabled features. A
+  model or reasoning effort does not need a signed ACP record or a separate
+  read/write campaign to be included.
+- When the source includes ACP implementation changes, require a passing
+  [direct ACP backend gate](../../../../docs/agents/validation-playbook.md#direct-acp-backend-gate)
+  before starting the build checkpoints. Confirm the evidence matches the
+  source being built. Provider checks run separately with explicit authority.
+
+## Commands
+
+For a new private saved specification use `python3 scripts/build-runner.py
+prepare --help`; for a previous one use `prepare --from ... --run ... --output
+...`. Prepare as the repository owner. Use `python3 scripts/build-runner.py
+run --help` for the available run and cleanup options. Cleanup remains a
+separate authorized effect; never infer it from permission to build.
+
+The underlying checkpoints are available through:
+
+```bash
+node scripts/build-workflow.mjs --help
+node scripts/build-workflow.mjs init --run "$RUN" \
+  --mode strict-final \
+  --upstream-deb "$UPSTREAM_DEB" --signed-dir "$SIGNED_DIR" \
+  --reference-app "$REFERENCE_APP" --reference-deb "$REFERENCE_DEB" \
+  --prebuilt-root "$PREBUILT_ROOT" --asar-bin "$ASAR_BIN" \
+  --updater "$UPDATER_BINARY"
+node scripts/build-workflow.mjs preflight --plan "$RUN/plan.json"
+node scripts/build-workflow.mjs build-app --plan "$RUN/plan.json"
+node scripts/build-workflow.mjs package --plan "$RUN/plan.json"
+node scripts/build-workflow.mjs verify-package --plan "$RUN/plan.json"
+node scripts/build-workflow.mjs finalize --plan "$RUN/plan.json"
+node scripts/build-workflow.mjs handoff --plan "$RUN/plan.json"
+```
+
+Use discovered absolute paths; add the current running-app option when needed.
+Run one checkpoint at a time and stop on a failure. The workflow owns its
+resource guards and verifies the package against the planned source and staged
+payload. A changed source, feature configuration or input needs a new plan.
+Do not delete failed evidence or silently switch to an unguarded build.
+
+Use the runner's `recover-init`, `recover-package` and `resume-cleanup` help for
+supported recovery. Preserve the failed run and apply cleanup only within the
+authorized scope.
+
+## Completed package storage recovery
+
+When a verified package needs storage recovery, use the saved runner's
+`recover-package --help` or `resume-cleanup --help`. Preserve the package and
+failed-run evidence, and perform cleanup only within the authorized scope.
+
+## Handoff
+
+Report the actual package path, package verification result and a copyable
+`sudo apt install /absolute/path/to/package.deb` command. Do not claim installed
+or live-provider behavior from source or package checks. Installation, restart,
+provider calls and destructive cleanup require their own task authority.

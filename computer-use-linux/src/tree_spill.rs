@@ -301,7 +301,7 @@ fn spill_file_owner(name: &str) -> Option<(u32, u64)> {
 }
 
 /// Start time of `pid` in clock ticks since boot (`/proc/<pid>/stat` field 22).
-fn process_start(pid: u32) -> Option<u64> {
+pub(crate) fn process_start(pid: u32) -> Option<u64> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The command name can contain spaces and parentheses; fields follow the last ')'.
     stat.rsplit_once(')')?

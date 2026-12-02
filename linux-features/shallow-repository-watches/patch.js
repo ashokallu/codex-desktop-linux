@@ -1,5 +1,7 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -177,6 +179,7 @@ function patchWorker(extractedDir) {
   const discovery = findLocalFileWatchBundles(extractedDir);
   if (discovery.candidates.length !== 2) {
     const reason = discovery.reason ?? "Local startFileWatch implementations not found";
+    recordStrategy("local-file-watch", "none");
     console.warn(`WARN: ${reason} - skipping shallow repository-watch feature`);
     return { matched: 0, changed: 0, reason };
   }
@@ -187,15 +190,18 @@ function patchWorker(extractedDir) {
   const failed = results.find(({ result }) => result.matched !== 1);
   if (failed != null) {
     const reason = failed.result.reason ?? "Local startFileWatch implementation not patched";
+    recordStrategy("local-file-watch", "none");
     console.warn(`WARN: ${reason} - skipping shallow repository-watch feature`);
     return { matched: 0, changed: 0, reason };
   }
   for (const { bundlePath, result } of results) {
     if (result.changed > 0) fs.writeFileSync(bundlePath, result.source, "utf8");
   }
+  const changed = results.reduce((total, { result }) => total + result.changed, 0);
+  recordStrategy("local-file-watch", changed > 0 ? "upstream" : "already-applied");
   return {
     matched: results.length,
-    changed: results.reduce((total, { result }) => total + result.changed, 0),
+    changed,
     reason: null,
     targets: results.map(({ bundlePath }) => path.relative(extractedDir, bundlePath)),
   };

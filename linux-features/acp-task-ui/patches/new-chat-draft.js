@@ -1,0 +1,39 @@
+"use strict";
+
+const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.js");
+
+const id = "acp-new-chat-draft";
+const hook = "globalThis.__codexLinuxAcpTurnPicker?.beginNewChatDraft?.(),";
+const assetNeedles = ["onFreshChatDraftCreated:", "startNewConversation:"];
+// Both global and project-scoped New chat use this native navigation helper.
+// Its guard also covers the case where the router declines the navigation.
+const navigation = /\.prepareNavigation\("\/",[\w$]+\);\([\w$]+\|\|null!=[\w$]+\)&&\(\([\w$]+\?\.\(\),(?=[\w$]+\?\.codexAppMode!=null\)\?)/g;
+
+function apply(source) {
+  if (source.includes(hook)) return source;
+  const matches = [...source.matchAll(navigation)].filter(({ index }) =>
+    source.slice(Math.max(0, index - 1000), index).includes("onFreshChatDraftCreated:") &&
+    source.slice(index, index + 2300).includes("startNewConversation:"));
+  if (matches.length !== 1) {
+    console.warn("WARN: Could not uniquely locate the new conversation navigation - skipping ACP draft reset");
+    recordStrategy(id, "none");
+    return source;
+  }
+  const index = matches[0].index + matches[0][0].length;
+  recordStrategy(id, "upstream");
+  return source.slice(0, index) + hook + source.slice(index);
+}
+
+const descriptor = {
+  id,
+  phase: "webview-asset",
+  order: 20757,
+  ciPolicy: "optional",
+  assetNeedles,
+  assetMatch: source => assetNeedles.every(needle => source.includes(needle)),
+  missingDescription: "native new conversation navigation",
+  skipDescription: "ACP draft reset on New chat",
+  apply,
+};
+
+module.exports = { descriptor };

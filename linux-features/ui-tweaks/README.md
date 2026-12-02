@@ -5,13 +5,8 @@ customizations. It is disabled by default and is intended as a shared place for
 future visual tweaks that are useful to some Linux users but should not affect
 the baseline app.
 
-The Portage-managed Gentoo package supports this feature, audited on amd64
-OpenRC; Gentoo ARM64 and systemd runtime environments have not been tested. Its
-existing launcher cleanup hook is included in the payload, with
-`sys-apps/util-linux` declared in `gentoo.dependencies.RDEPEND` for `flock`.
-This runtime dependency is omitted when `ui-tweaks` is disabled. No additional
-bootstrap or Portage build/merge tools are required, and no separate native
-helper or updater is added. Other feature support requires its own Gentoo audit.
+Rosterloom does not support Gentoo. The inherited ebuild declares
+`sys-apps/util-linux` for the launcher cleanup hook when this feature is enabled.
 
 Enable it in the local, gitignored feature config:
 
@@ -30,12 +25,15 @@ Enable it in the local, gitignored feature config:
 | `appearance.customFontInput` | `patches/custom-font-input.js` | Adds a switch between installed fonts and a manually entered CSS font-family stack. | `tweaks.appearance.customFontInput.enabled` |
 | `home.suggestedPrompts` | `patches/suggested-prompts.js` | Exposes the upstream Suggested Prompts setting and enables generated project-aware cards on Home. | `tweaks.home.suggestedPrompts.enabled` |
 | `modelPicker.showModelsByDefault` | `patches/model-picker-model-list.js` | Opens the advanced picker by default and shows model choices inline instead of hiding them behind the compact Power slider and a nested Model submenu. | `tweaks.modelPicker.showModelsByDefault.enabled` |
+| `modelPicker.upwardPlacement` | `patches/model-picker-placement.js` | Declares the composer model and reasoning-effort picker's preferred dropdown side as above the trigger, so the full picker fits above a bottom-docked composer, and lets that preference outrank the composer's own downward overlay-side default; the design system still keeps the popover inside the viewport and scrollable when the space above is limited. | Enabled with `ui-tweaks` |
 | `reasoning.keepEffortLabelsEnglish` | `patches/reasoning-effort-labels.js` | Keeps reasoning effort values in English in the Simplified Chinese UI while leaving the surrounding interface translated. | `tweaks.reasoning.keepEffortLabelsEnglish.enabled` |
 | `selection.moreDetails` | `patches/selected-text-more-details.js` | Restores the Codex reply selection menu's More details action, which asks ChatGPT Quick Chat to explain the selected text. | `tweaks.selection.moreDetails.enabled` |
 | `selection.annotationSubmit` | `patches/selected-text-annotation-submit.js` | After selecting text, Ctrl+Enter sends the active annotation editor's text without being intercepted by the regular composer. | `tweaks.selection.annotationSubmit.enabled` |
 | `sidebar.projectName` | `patches/sidebar-project-name.js` | Styles project names in the left sidebar project list. It does not style `Projects` / `Chats` section headings and does not style chat rows. | `tweaks.sidebar.projectName.enabled`, `tweaks.sidebar.projectName.style` |
+| `sidebar-new-chat` | `patches/sidebar-new-chat.js` | Starts a chat without a project from the top-level sidebar button. Use the button beside a project to start a chat in that project. | Enabled with `ui-tweaks` |
+| `hover-persistence` | `patches/hover-persistence.js` | Keeps the files-changed tooltip open while hovered during automatic chat scrolling. Its `ciPolicy` is `"optional"` because tooltip markup changes are non-critical and fail soft without breaking core package builds. | Enabled with `ui-tweaks` |
 
-The manifest's `catalogSubfeatures` metadata exposes these nine modules to
+The manifest's `catalogSubfeatures` metadata exposes nine configurable modules to
 [`community-features-in-gui-settings`](../community-features-in-gui-settings/README.md).
 The catalog counts each module separately and uses `UI Tweaks` as its grouping
 parent. Module installed states follow the settings above and are all false
@@ -290,6 +288,58 @@ Config keys:
 
 - `enabled`: `true` applies the tweak, `false` keeps the feature enabled but
   leaves the upstream model picker unchanged.
+
+### `modelPicker.upwardPlacement`
+
+Declares `top` as the preferred open side of the native composer's merged
+model-list and reasoning-effort picker. The current signed upstream composer
+renders both states in one design-system dropdown: the picker menu that lists
+`Default` and the available models is the same popover as the compact
+reasoning slider, reached by scrolling to a different section. Because the
+composer is bottom-docked and the Community layout adds the ACP agents and usage
+rows below it, the default `bottom` side opens the popover over that content and
+clamps it to the remaining window height, so most of the menu needs in-popover
+scrolling.
+
+The patch finds the picker dropdown owner by its complete property contract in
+each lazily loaded composer chunk, one copy per product surface, instead of a
+chunk name or module identifier. It rewrites only that owner's `side:`
+expression so an explicitly supplied side still wins and the design system's
+placement is preferred as `top` otherwise. The upstream design system keeps
+ownership of collision fallback, available-height bounding and internal
+scrolling: a picker that cannot fit above is flipped to the opposite side by
+that collision handling and remains bounded and scrollable inside the viewport,
+and no other dropdown is touched. An ambiguous or partially patched owner warns
+and leaves the asset unchanged.
+
+The composer itself does not use those per-surface owners. It renders the
+shared model picker owner, which lives in one chunk and is used by every
+surface. That owner passed no `side:` property at all, so the design system
+fell back to its own default and the composer picker opened downwards no
+matter what the per-surface owners asked for. A third part of the patch
+matches that shared owner by its own complete property contract and gives it
+the same `top` preference, so the composer picker opens upwards like the
+others.
+
+The design system does not take that `side:` property as the final word. It
+resolves the side a dropdown opens on from three sources, in this order: the
+side the surrounding overlay surface asks for, the side the last measurement
+produced, and the `side:` property the caller passed. The property comes last,
+and the composer marks its dropdown overlay surface with
+`data-dropdown-overlay-side="bottom"`, so the overlay surface outranked the
+property and the picker still opened downwards even with this patch applied.
+
+The second part of the patch therefore moves the caller's property to the front
+of that resolution, in the one shared bundle that owns it, and moves the gap
+measurement to the same side so the dropdown does not render on one side and
+measure its gap on the other. Only the model picker passes a `side:` property,
+so every other dropdown keeps the overlay surface's choice; a dropdown without
+one still follows the overlay surface, and one without either still follows the
+last measurement. An ambiguous or partially patched owner warns and leaves the
+asset unchanged.
+
+This tweak has no separate setting; it is applied whenever `ui-tweaks` is
+enabled.
 
 ### `reasoning.keepEffortLabelsEnglish`
 

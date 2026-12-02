@@ -2445,3 +2445,37 @@ test("feature patch list is intentionally small", () => {
     ],
   );
 });
+
+test("Neon standalone Agent Workspace stages IPC and settings together and verifies a repeat", t => {
+  const { ipcChunk } = require("../../tests/fixtures/rspack-ipc-request.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-workspace-ipc-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const assets = path.join(root, "webview", "assets");
+  fs.mkdirSync(assets, { recursive: true });
+  const requestPath = path.join(assets, "ipc.js");
+  fs.writeFileSync(requestPath, ipcChunk);
+  const failed = patchAgentWorkspaceSettingsAssets(root);
+  assert.equal(failed.changed, 0);
+  assert.equal(fs.readFileSync(requestPath, "utf8"), ipcChunk);
+  assert.equal(fs.existsSync(path.join(assets, SETTINGS_ASSET)), false);
+
+  writeSyntheticExtractedApp(root);
+  const { listWebviewScriptAssets, findCodexRequestWebviewAsset } = require("../../scripts/patches/lib/assets.js");
+  for (const name of listWebviewScriptAssets(root)) {
+    const file = path.join(assets, name);
+    if (fs.readFileSync(file, "utf8").includes("vscode://codex/${")) fs.unlinkSync(file);
+  }
+  const { applyExtractedAppPatchDescriptors } = require("../../scripts/patches/engine.js");
+  const { createPatchReport, enabledFeatureFailuresFromReport } = require("../../scripts/lib/patch-report.js");
+  const { descriptors } = require("./patch.js");
+  const settings = descriptors.find(item => item.id === "settings-page");
+  const run = () => {
+    const report = createPatchReport();
+    applyExtractedAppPatchDescriptors(root, [{ ...settings, sourceKind: "feature" }], {}, report, settings.phase);
+    assert.equal(enabledFeatureFailuresFromReport(report).length, 0);
+    return report.patches[0];
+  };
+  assert.equal(run().status, "applied");
+  assert.equal(findCodexRequestWebviewAsset(assets).ipcAdapter, true);
+  assert.equal(run().status, "already-applied");
+});

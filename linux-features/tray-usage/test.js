@@ -6,10 +6,15 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
 const { loadLinuxFeaturePatchDescriptors } = require("../../scripts/lib/linux-features.js");
 const {
+  applyTrayActivityMainPatch,
   applyTrayUsageMainPatch,
+  codexLinuxTrayActiveCountItem,
+  codexLinuxTrayActivityUpdate,
   descriptors,
+  trayActivityMainContract,
   trayUsageMainContract,
 } = require("./patch.js");
 
@@ -20,6 +25,18 @@ function officialMainFixture(alias = "i") {
     `"darwin"!==process.platform||0===${alias}.length?[]:[{label:this.nativeIntl.formatMessage({messageId:"trayMenu.usage",defaultMessage:"Usage"}),enabled:!1},...${alias}.map(({label:e})=>({label:e,enabled:!1}))]`,
     '].filter(e=>e.length>0).flatMap((e,t)=>0===t?e:[{type:"separator"},...e]);return[...o]}',
   ].join("");
+}
+
+function officialActivityFixture({ badgeFirst = true, dispatch = "switch" } = {}) {
+  const badge =
+    "switch(t.type){case`electron-set-badge-count`:this.windowManager.setAppBadgeCount(e,t.count);break}";
+  // Official 26.915 dispatches the single tray message with an if instead of
+  // a switch; the handler body is identical.
+  const body = "this.trayMenuThreads=e.trayMenuThreads,this.refreshMenu();return}}refreshMenu(){}};";
+  const handler = dispatch === "switch"
+    ? "var C=class{async handleMessage(e){switch(e.type){case`tray-menu-threads-changed`:" + body
+    : "var C=class{async handleMessage(e){if(e.type===`tray-menu-threads-changed`){" + body;
+  return (badgeFirst ? [badge, handler] : [handler, badge]).join("");
 }
 
 function rspackChunk(body) {
@@ -52,7 +69,7 @@ function withFeatureConfig(enabled, callback) {
   }
 }
 
-test("tray-usage is disabled by default and exposes one optional main descriptor", () => {
+test("tray-usage is disabled by default and exposes its optional descriptors", () => {
   withFeatureConfig([], (featuresRoot) => {
     assert.deepEqual(loadLinuxFeaturePatchDescriptors({ featuresRoot }), []);
   });
@@ -61,14 +78,293 @@ test("tray-usage is disabled by default and exposes one optional main descriptor
     const loaded = loadLinuxFeaturePatchDescriptors({ featuresRoot });
     assert.deepEqual(
       loaded.map(({ id, phase, ciPolicy }) => [id, phase, ciPolicy]),
-      [["feature:tray-usage:linux-tray-usage-main-process", "main-bundle", "optional"]],
+      [
+        ["feature:tray-usage:linux-tray-desktop-identity", "extracted-app:pre-webview", "optional"],
+        ["feature:tray-usage:linux-tray-usage-main-process", "main-bundle", "optional"],
+        ["feature:tray-usage:linux-tray-task-activity", "main-bundle", "optional"],
+      ],
     );
   });
 
   assert.deepEqual(
     descriptors.map(({ id, phase, ciPolicy }) => [id, phase, ciPolicy]),
-    [["linux-tray-usage-main-process", "main-bundle", "optional"]],
+    [
+      ["linux-tray-desktop-identity", "extracted-app:pre-webview", "optional"],
+      ["linux-tray-usage-main-process", "main-bundle", "optional"],
+      ["linux-tray-task-activity", "main-bundle", "optional"],
+    ],
   );
+});
+
+test("task-activity patch binds the tray update and preserves syntax in either anchor order", () => {
+  for (const source of [
+    officialActivityFixture(),
+    officialActivityFixture({ badgeFirst: false }),
+  ]) {
+    assert.equal(trayActivityMainContract(source), "current");
+    const patched = applyTrayActivityMainPatch(source);
+    assert.notEqual(patched, source);
+    assert.equal(trayActivityMainContract(patched), "patched");
+    assert.match(patched, /codexLinuxTrayActivityUpdate\(this,e\)/);
+    assert.match(
+      patched,
+      /case`electron-set-badge-count`:process\.platform!==`linux`&&this\.windowManager\.setAppBadgeCount\(e,t\.count\);break/,
+    );
+    assert.doesNotThrow(() => new vm.Script(patched));
+    assert.equal(applyTrayActivityMainPatch(patched), patched);
+  }
+});
+
+test("task-activity patch recognizes current Rspack tray and badge handlers", () => {
+  const source = officialActivityFixture({ dispatch: "if" })
+    .replace('e.type===`tray-menu-threads-changed`', '"tray-menu-threads-changed"===e.type')
+    .replace('case`electron-set-badge-count`:', 'case"electron-set-badge-count":');
+  assert.equal(trayActivityMainContract(source), "current");
+  const patched = applyTrayActivityMainPatch(source);
+  assert.equal(trayActivityMainContract(patched), "patched");
+  assert.equal(applyTrayActivityMainPatch(patched), patched);
+});
+
+test("task-activity runtime baselines, counts, focuses, and notifies without task content", () => {
+  const tooltips = [];
+  const badges = [];
+  const notifications = [];
+  let focused = false;
+  let opened = 0;
+  class Notification {
+    constructor(options) {
+      this.options = options;
+      this.listeners = new Map();
+      notifications.push(this);
+    }
+    on(name, callback) {
+      this.listeners.set(name, callback);
+    }
+    show() {
+      this.shown = true;
+      this.listeners.get("show")?.();
+    }
+    close() {
+      this.closed = true;
+      this.listeners.get("close")?.();
+    }
+  }
+  const runtime = {
+    app: { setBadgeCount: (count) => badges.push(count) },
+    BrowserWindow: {
+      getAllWindows: () => [{ isDestroyed: () => false, isFocused: () => focused }],
+    },
+    Notification,
+  };
+  const manager = {
+    tray: { setToolTip: (value) => tooltips.push(value) },
+    onOpenMainWindow: () => { opened += 1; },
+  };
+  const message = (runningThreads) => ({ trayMenuThreads: { runningThreads } });
+
+  assert.deepEqual(
+    codexLinuxTrayActivityUpdate(manager, message([{ title: "PRIVATE" }]), runtime),
+    { updated: true, count: 1, notified: false, reason: "baseline" },
+  );
+  assert.deepEqual(
+    codexLinuxTrayActivityUpdate(
+      manager,
+      message([{ title: "PRIVATE" }, { title: "SECRET" }]),
+      runtime,
+    ),
+    { updated: true, count: 2, notified: true, reason: "increased-background" },
+  );
+  assert.equal(notifications.length, 1);
+  assert.deepEqual(notifications[0].options, {
+    title: "Codex task activity",
+    body: "2 Codex tasks running.",
+    silent: true,
+    urgency: "normal",
+    timeoutType: "default",
+  });
+  assert.doesNotMatch(JSON.stringify(notifications[0].options), /PRIVATE|SECRET/);
+  notifications[0].listeners.get("click")();
+  assert.equal(opened, 1);
+
+  assert.equal(
+    codexLinuxTrayActivityUpdate(
+      manager,
+      message([{ title: "PRIVATE" }, { title: "SECRET" }]),
+      runtime,
+    ).reason,
+    "not-increased",
+  );
+  focused = true;
+  assert.equal(
+    codexLinuxTrayActivityUpdate(
+      manager,
+      message([{ title: "A" }, { title: "B" }, { title: "C" }]),
+      runtime,
+    ).reason,
+    "focused",
+  );
+  assert.equal(notifications.length, 1);
+  assert.deepEqual(tooltips, [
+    "Codex: 1 active task",
+    "Codex: 2 active tasks",
+    "Codex: 2 active tasks",
+    "Codex: 3 active tasks",
+  ]);
+  assert.deepEqual(badges, [1, 2, 2, 3]);
+});
+
+test("task-activity snapshot is the sole Linux active-task badge owner", () => {
+  const source = officialActivityFixture();
+  const patched = applyTrayActivityMainPatch(source);
+  assert.match(patched, /process\.platform!==`linux`&&this\.windowManager\.setAppBadgeCount\(e,t\.count\)/);
+  assert.equal((patched.match(/setBadgeCount/g) ?? []).length, 1);
+  assert.equal((patched.match(/setAppBadgeCount/g) ?? []).length, 1);
+  assert.match(codexLinuxTrayActivityUpdate.toString(), /setBadgeCount/);
+});
+
+test("task-activity badge reconciles every live zero-to-running-to-zero transition", () => {
+  const badges = [];
+  const runtime = {
+    app: { setBadgeCount: (count) => badges.push(count) },
+    BrowserWindow: { getAllWindows: () => [] },
+    Notification: class {
+      on() {}
+      show() {}
+      close() {}
+    },
+  };
+  const manager = { tray: { setToolTip() {} } };
+  const message = (count) => ({
+    trayMenuThreads: { runningThreads: Array.from({ length: count }, () => ({})) },
+  });
+
+  for (const count of [0, 1, 2, 1, 0])
+    codexLinuxTrayActivityUpdate(manager, message(count), runtime);
+
+  assert.deepEqual(badges, [0, 1, 2, 1, 0]);
+});
+
+test("task-activity notification waits for show, closes on decrease, and replaces one pending object", () => {
+  const notifications = [];
+  class Notification {
+    constructor(options) {
+      this.options = options;
+      this.listeners = new Map();
+      notifications.push(this);
+    }
+    on(name, callback) {
+      this.listeners.set(name, callback);
+    }
+    show() {}
+    close() {
+      this.closed = true;
+      this.listeners.get("close")?.();
+    }
+  }
+  const runtime = {
+    app: { setBadgeCount() {} },
+    BrowserWindow: { getAllWindows: () => [] },
+    Notification,
+  };
+  const manager = { tray: { setToolTip() {} } };
+  const message = (count) => ({
+    trayMenuThreads: { runningThreads: Array.from({ length: count }, () => ({})) },
+  });
+
+  codexLinuxTrayActivityUpdate(manager, message(1), runtime);
+  assert.deepEqual(
+    codexLinuxTrayActivityUpdate(manager, message(2), runtime),
+    { updated: true, count: 2, notified: false, reason: "notification-pending" },
+  );
+  assert.equal(notifications[0].closed, undefined);
+  assert.deepEqual(
+    codexLinuxTrayActivityUpdate(manager, message(3), runtime),
+    { updated: true, count: 3, notified: false, reason: "notification-pending" },
+  );
+  assert.equal(notifications[0].closed, true);
+  notifications[1].listeners.get("show")();
+  assert.equal(notifications[1].closed, undefined);
+
+  assert.deepEqual(
+    codexLinuxTrayActivityUpdate(manager, message(2), runtime),
+    { updated: true, count: 2, notified: false, reason: "not-increased" },
+  );
+  assert.equal(notifications[1].closed, true);
+
+  assert.deepEqual(
+    codexLinuxTrayActivityUpdate(manager, message(4), runtime),
+    { updated: true, count: 4, notified: false, reason: "notification-pending" },
+  );
+  assert.equal(notifications[1].closed, true);
+  assert.equal(notifications[2].closed, undefined);
+});
+
+test("task-activity closes a pending stale increase when count decreases", () => {
+  const notifications = [];
+  class Notification {
+    constructor() {
+      this.listeners = new Map();
+      notifications.push(this);
+    }
+    on(name, callback) {
+      this.listeners.set(name, callback);
+    }
+    show() {}
+    close() {
+      this.closed = true;
+      this.listeners.get("close")?.();
+    }
+  }
+  const runtime = {
+    app: { setBadgeCount() {} },
+    BrowserWindow: { getAllWindows: () => [] },
+    Notification,
+  };
+  const manager = { tray: { setToolTip() {} } };
+  const message = (count) => ({
+    trayMenuThreads: { runningThreads: Array.from({ length: count }, () => ({})) },
+  });
+
+  codexLinuxTrayActivityUpdate(manager, message(1), runtime);
+  codexLinuxTrayActivityUpdate(manager, message(3), runtime);
+  assert.equal(notifications[0].closed, undefined);
+  assert.deepEqual(
+    codexLinuxTrayActivityUpdate(manager, message(2), runtime),
+    { updated: true, count: 2, notified: false, reason: "not-increased" },
+  );
+  assert.equal(notifications[0].closed, true);
+  notifications[0].listeners.get("show")?.();
+});
+
+test("portable active-count menu item contains no task content", () => {
+  assert.deepEqual(codexLinuxTrayActiveCountItem([{}, {}]), {
+    label: "Codex: 2 active tasks",
+    enabled: false,
+  });
+  assert.deepEqual(codexLinuxTrayActiveCountItem([{}]), {
+    label: "Codex: 1 active task",
+    enabled: false,
+  });
+});
+
+test("task-activity patch rejects missing, duplicate, and mixed contracts byte-identically", () => {
+  const current = officialActivityFixture();
+  const patched = applyTrayActivityMainPatch(current);
+  for (const source of ["unrelated", current + current, patched + current, patched + patched]) {
+    const result = captureWarnings(() => applyTrayActivityMainPatch(source));
+    assert.equal(result.value, source);
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0], /tray-activity contracts/);
+  }
+});
+
+test("task-activity patch rejects a syntactically invalid current bundle byte-identically", () => {
+  const source = `${officialActivityFixture()}:`;
+  assert.equal(trayActivityMainContract(source), "current");
+  const result = captureWarnings(() => applyTrayActivityMainPatch(source));
+  assert.equal(result.value, source);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /invalid JavaScript/);
 });
 
 test("main-process patch enables usage labels on Linux and is idempotent", () => {
@@ -78,6 +374,7 @@ test("main-process patch enables usage labels on Linux and is idempotent", () =>
   assert.notEqual(patched, source);
   assert.equal(trayUsageMainContract(patched), "patched");
   assert.match(patched, /"darwin"!==process\.platform&&"linux"!==process\.platform\|\|0===i\.length\?\[\]:/);
+  assert.match(patched, /return\[codexLinuxTrayActiveCountItem\(r\),/);
   assert.equal(applyTrayUsageMainPatch(patched), patched);
 });
 
@@ -115,6 +412,16 @@ test("drifted, duplicate, and mixed contracts remain byte-identical", () => {
     assert.equal(result.warnings.length, 1);
     assert.match(result.warnings[0], /current Linux tray-usage main-process contract/);
   }
+});
+
+test("the tray activity patch accepts the if-dispatched handler of official 26.915", () => {
+  const source = officialActivityFixture({ dispatch: "if" });
+  const { value, warnings } = captureWarnings(() => applyTrayActivityMainPatch(source));
+  assert.notEqual(value, source);
+  assert.deepEqual(warnings, []);
+  assert.match(value, /if\(e\.type===`tray-menu-threads-changed`\)\{this\.trayMenuThreads=e\.trayMenuThreads,codexLinuxTrayActivityUpdate\(this,e\),this\.refreshMenu\(\)/);
+  assert.match(value, /process\.platform!==`linux`&&this\.windowManager\.setAppBadgeCount/);
+  assert.equal(applyTrayActivityMainPatch(value), value);
 });
 
 test("main-process patch applies only to the rspack chunk that owns the tray menu", () => {

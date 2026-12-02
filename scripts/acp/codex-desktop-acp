@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Installed commands use the Node runtime shipped with the app. Source-tree
+# use may specify CODEX_DESKTOP_ACP_NODE or use Node 24+ on PATH.
+set -euo pipefail
+
+here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+tool="$here/codex-desktop-acp.mjs"
+[[ -f "$tool" ]] || { echo "codex-desktop-acp: missing $tool" >&2; exit 70; }
+
+pick_node() {
+  local candidate major
+  if [[ -f "$here/../host-runtime.mjs" ]]; then
+    candidate="$here/../../../../resources/cua_node/bin/node"
+    [[ -x "$candidate" ]] || return 1
+    major="$("$candidate" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+    [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 24 )) || return 1
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  for candidate in "${CODEX_DESKTOP_ACP_NODE:-}" "$(command -v node 2>/dev/null || true)"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    major="$("$candidate" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+    if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 24 )); then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+node_bin="$(pick_node)" || {
+  echo "codex-desktop-acp: app Node 24 or newer is unavailable (source checkout: set CODEX_DESKTOP_ACP_NODE or use Node 24+ on PATH)." >&2
+  exit 69
+}
+exec "$node_bin" "$tool" "$@"

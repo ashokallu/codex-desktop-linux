@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-post-install
+name: Positive - post-install all-feature smoke
+description: Installed-package verification and exhaustive fresh-task smoke belong to the skill.
+tags: [trigger, positive]
+inputs:
+  prompt: "I installed and restarted the new codex-desktop package. Run the full regression smoke for every custom feature."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_post_install
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

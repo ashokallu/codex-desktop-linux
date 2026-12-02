@@ -171,6 +171,23 @@ test("cleanup hook restores node_repl and removes staged hooks", (t) => {
   assert.deepEqual(commands, ["existing mcp report # existing-session-hook"]);
 });
 
+test("session hook uses system Python when a PATH shim cannot start", { skip: !fs.existsSync("/usr/bin/python3") }, (t) => {
+  const tempDir = makeTempDir(t, "codex-mcp-helper-reaper-python-");
+  const appDir = path.join(tempDir, "app");
+  const codexHome = path.join(tempDir, "codex-home");
+  const shimDir = path.join(tempDir, "shim");
+  const shimLog = path.join(tempDir, "shim-ran");
+  writeExecutable(path.join(appDir, ".codex-linux", "mcp-helper-reaper", "codex-mcp-helper-reaper"), "#!/bin/sh\nexit 0\n");
+  writeExecutable(path.join(shimDir, "python3"), `#!/bin/sh\ntouch '${shimLog}'\nexit 1\n`);
+  run("bash", [INSTALL_SESSION_HOOK], { env: {
+    CODEX_LINUX_APP_DIR: appDir,
+    CODEX_HOME: codexHome,
+    PATH: `${shimDir}:/usr/bin:/bin`,
+  } });
+  assert.equal(fs.existsSync(shimLog), false);
+  assert.match(fs.readFileSync(path.join(codexHome, "hooks.json"), "utf8"), /codex-mcp-helper-reaper-session/);
+});
+
 test("session hook merge preserves existing SessionStart hook and deduplicates reaper hook", (t) => {
   const tempDir = makeTempDir(t, "codex-mcp-helper-reaper-hooks-");
   const appDir = path.join(tempDir, "app");
@@ -415,6 +432,8 @@ exit 7
       CODEX_MCP_HELPER_REAPER_DELAY: "0",
       CODEX_MCP_HELPER_REAPER_PASSES: "1",
       CODEX_MCP_HELPER_REAPER_TEST_LOG: callLog,
+      WAYLAND_DISPLAY: "",
+      XDG_SESSION_TYPE: "x11",
       XDG_CACHE_HOME: path.join(tempDir, "cache"),
       XDG_CONFIG_HOME: path.join(tempDir, "config"),
       XDG_STATE_HOME: path.join(tempDir, "state"),
@@ -435,4 +454,5 @@ exit 7
     "codex://thread/123",
   ]);
   assert.match(fs.readFileSync(path.join(codexHome, "hooks.json"), "utf8"), /codex-mcp-helper-reaper-session/);
+  fs.rmSync(tempDir, { recursive: true, force: true });
 });

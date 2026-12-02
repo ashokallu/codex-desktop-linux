@@ -31,7 +31,7 @@ flowchart LR
   D --> E{"Core or feature ASAR descriptors active?"}
   E -- "none" --> F["Byte-identical app.asar"]
   E -- "active" --> G["Temporary deterministic patch"]
-  F --> H["codex-desktop outputs"]
+  F --> H["Rosterloom outputs"]
   G --> H
 ```
 
@@ -44,17 +44,13 @@ the architecture-specific `Packages` file, then the package SHA-256 recorded in
 that index. Wrong signatures, hashes, package names, versions, architectures,
 or incomplete payloads fail closed.
 
-Local input reuses package bytes while retaining signed verification by default.
-All builds verify without prompting or reading user input. Only
-`--skip-oai-official-sig-verification` selects the local exception.
-The exception retains structural
-checks and records `signatureVerification: "skipped"` in build provenance; it
-does not follow automatically from a signature or digest failure. Nix's offline
-builds use that explicit exception with their independently hash-verified pins.
+Local input reuses package bytes while retaining signed verification. All builds
+verify without prompting or reading user input; verification failures stop the
+build.
 
 The upstream source/key setup and maintainer scripts are never copied into the
 custom package. This prevents an official package-manager transaction from
-owning or replacing `/opt/codex-desktop`.
+owning or replacing `/opt/rosterloom`.
 
 ## Ownership
 
@@ -85,17 +81,15 @@ the official browser registry.
 | Cross-format payload assembly | `scripts/lib/package-common.sh`, `packaging/` |
 | Native update state machine | `updater/src/`; rebuild payload: `scripts/lib/package-common.sh` |
 | Reproducible Nix packaging | `flake.nix`, `nix/` |
-| Upstream drift automation | `scripts/automation/upstream-linux-package-watchdog/`, `.github/workflows/upstream-build-app.yml` |
 
 ## Patches and features
 
 `scripts/patches/runner.js` composes required core compatibility patches with
-descriptors from enabled features. The current core registry is empty: the
-verified upstream runtime natively consumes quit approval in its unique
-`before-quit` owner and owns shell-environment startup after app readiness. See
-the [core patch registry](../scripts/patches/core/README.md) for reproduction
-evidence and retirement criteria. Patch reports remain the candidate-acceptance
-contract.
+descriptors from enabled features. The current core registry contains the
+required `shell-env-startup` repair. The current signed upstream quit owner
+consumes quit approval itself, so the previous quit repair has been retired. See the
+[core patch registry](../scripts/patches/core/README.md) for reproduction evidence
+and retirement criteria. Patch reports remain the candidate-acceptance contract.
 Enabled feature descriptors default to enforced acceptance even when their
 execution policy is optional: warnings or drift reject promotion unless an
 optional descriptor explicitly opts out with `enforceWhenEnabled: false`.
@@ -114,8 +108,8 @@ rebuilds cannot silently use a different selection.
 
 ## Identity and data
 
-Native packages use `codex-desktop` and `/opt/codex-desktop`; the official app
-uses `chatgpt`. The custom desktop entry is **ChatGPT Community**, with a
+Native packages use `rosterloom` and `/opt/rosterloom`; the official app
+uses `chatgpt`. The custom desktop entry is **Rosterloom**, with a
 community-marked icon; desktop entries and AppArmor paths are distinct. By
 default the upstream `Codex` profile is intentionally preserved for
 compatibility, so both runtimes must not run simultaneously. The optional
@@ -162,7 +156,7 @@ committed. See [Generated and runtime notes](agents/generated-and-runtime-notes.
   an active descriptor does not imply that every build changes bytes.
 - Upstream package scripts and APT source configuration never enter the custom
   output.
-- `codex-desktop` package identity and **ChatGPT Community** display identity
+- `rosterloom` package identity and **Rosterloom** display identity
   remain distinct from official `chatgpt` / **ChatGPT**.
 - Optional behavior stays disabled in committed configuration.
 - A core patch needs evidence of a mandatory baseline failure and a required

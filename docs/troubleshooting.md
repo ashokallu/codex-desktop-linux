@@ -6,7 +6,7 @@ Run the verifier test suite and inspect the generated metadata:
 
 ```bash
 node --test scripts/lib/upstream-linux-package.test.js
-./install.sh --inspect --report-dir "$HOME/.cache/codex-desktop-dev/inspect"
+./install.sh --inspect --report-dir "$HOME/.cache/rosterloom-build/inspect"
 ```
 
 Default builds stop on a signature or hash failure. Confirm system time, HTTPS access to
@@ -16,16 +16,13 @@ disk space. An explicit package must match host architecture and be named
 For local inputs, the error identifies whether signed metadata could not be
 fetched/verified or the package does not match the current signed stable release,
 and preserves the underlying download, signature, size, hash, or control error.
-For an intentional unverified local build, see the explicit
-`--skip-oai-official-sig-verification` in
-[Build and packaging](build-and-packaging.md#build-the-application-tree).
 
 ## The app does not launch
 
 ```bash
-/opt/codex-desktop/start.sh --diagnose
-/opt/codex-desktop/ChatGPT --version
-journalctl --user -u codex-update-manager.service --no-pager
+/opt/rosterloom/start.sh --diagnose
+/opt/rosterloom/ChatGPT --version
+journalctl --user -u rosterloom-update-manager.service --no-pager
 ```
 
 The diagnostic checks the official executable, ASAR, bundled `codex`, `rg`, and
@@ -40,15 +37,47 @@ pgrep -a -f '(/ChatGPT|/chatgpt)' || true
 ```
 
 Do not start the underlying `ChatGPT` binary directly for normal use. The
-`codex-desktop` wrapper supplies the correct desktop identity and enabled
+`rosterloom` wrapper supplies the correct desktop identity and enabled
 feature hooks.
+
+## Tasks stay blank and child processes become zombies
+
+Symptoms: sidebar titles render but a selected task shows only a spinner, the
+ACP picker reads "checking available agents" indefinitely, the main log starts
+with `Failed to load shell env ... Timed out after 5000ms`, `Git is
+unavailable` repeats although `git --version` works in a terminal, and the
+`ChatGPT` main process accumulates zombie (`Z`) children such as `zsh`, `git`,
+`ps`, `bwrap`, and `codex`:
+
+```bash
+ps -o pid,stat,comm --ppid "$(pgrep -f '/opt/rosterloom/ChatGPT --class=' | head -1)"
+```
+
+Cause: the official runtime installs a no-op `SIGCHLD` handler. When that
+happens after Node has spawned its first child, libuv's own handler is
+displaced and never re-registered, so no child is ever reaped and Node never
+sees `exit` or `close`. Everything that awaits a child then hangs or times out.
+
+The launcher prevents this by preloading `libcodex-sigchld-guard.so` into the
+main process (see [`launcher/sigchld-guard`](../launcher/sigchld-guard/README.md)).
+Confirm it is staged and active:
+
+```bash
+/opt/rosterloom/start.sh --diagnose | grep sigchld-guard
+grep -c libcodex-sigchld-guard /proc/"$(pgrep -f '/opt/rosterloom/ChatGPT --class=' | head -1)"/maps
+```
+
+If `--diagnose` warns that the library is missing, rebuild with a C compiler
+available (`bash scripts/install-deps.sh`) or supply a prebuilt object through
+`CODEX_SIGCHLD_GUARD_SOURCE`. `CODEX_LINUX_DISABLE_SIGCHLD_GUARD=1` disables
+the guard for a launch; expect the symptoms above on affected runtimes.
 
 ## Persistent Electron flags and native Wayland
 
 The launcher reads shared Electron flags from
 `${XDG_CONFIG_HOME:-$HOME/.config}/electron-flags.conf` and Community-specific
 flags from
-`${XDG_CONFIG_HOME:-$HOME/.config}/codex-desktop/electron-flags.conf`, in that
+`${XDG_CONFIG_HOME:-$HOME/.config}/rosterloom/electron-flags.conf`, in that
 order. Put one complete argument on each line; blank lines and lines beginning
 with `#` are ignored. App-specific flags are followed by enabled feature flags
 and explicit command-line arguments, so a later explicit argument can override
@@ -74,19 +103,173 @@ wrapper sets `x11` so its `NIXOS_OZONE_WL` opt-in stays authoritative. To pin a
 backend for every launch without editing a generated desktop entry:
 
 ```bash
-mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/codex-desktop"
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/rosterloom"
 printf '%s\n' '--ozone-platform=x11' > \
-  "${XDG_CONFIG_HOME:-$HOME/.config}/codex-desktop/electron-flags.conf"
+  "${XDG_CONFIG_HOME:-$HOME/.config}/rosterloom/electron-flags.conf"
 ```
 
 Restart every running official and Community process after changing the file.
 The launcher does not evaluate shell quoting or split a line into multiple
 arguments.
 
+## The renderer burns CPU and nobody can say why
+
+The renderer is a Chromium process, so the app can be profiled with the
+DevTools protocol. The app does not open that endpoint on its own: the owner
+opts in, and the launcher already reads the flag from the flags file.
+
+```bash
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/rosterloom"
+printf '%s\n' '--remote-debugging-port=9222' > \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/rosterloom/electron-flags.conf"
+```
+
+Restart the app, then capture a profile of the renderer that is busy:
+
+```bash
+node scripts/diagnostics/renderer-cpu-profile.mjs --seconds 20
+```
+
+The script profiles the first page target, prints the functions that owned
+the sampled time, and writes the raw profile next to the output it prints.
+`--target` picks a target by title or URL, `--names` adds function names to
+the group this project owns, and `--out` chooses the profile file. Remove the
+flag and restart when the profile is no longer wanted; a debug port is a
+local listener and nothing else should use it.
+
+Read the profile as self time, not as a call tree. A function high in the
+list owns the CPU; a function high in the call tree may only be the path to
+the work. The functions this project owns are named in the report, so the
+share of the ACP panel is visible without reading the profile by hand.
+
+Two host-side numbers are recorded without any profiling at all. The route
+timings file, `${XDG_STATE_HOME:-$HOME/.local/state}/codex-desktop/acp-child-tasks/route-timings.jsonl`,
+holds one `list` row per poll. `store-list` carries `reused` and `derived`,
+the number of child summaries the store reused and the number it derived
+again, plus `lockWaitMs`, `lockBusy`, `servedStale`, `staleAgeMs` and
+`queueDepth`, which say how long the poll waited for the root journal lock,
+whether the lock stayed busy, whether the poll served the last locked
+projection instead of a fresh one, how old that projection is and how many
+operations were queued for the same root. `panel-render` carries
+`panelRenderMs`, `panelListMs`, `panelCards` and `panelRebuilt`, which is
+what the last panel poll cost the renderer. Both are read by the
+`lifecycle-timing` diagnostic operation.
+
+A poll that reuses every summary and rebuilds no card is a poll that found
+nothing to do. A poll that derives many summaries is a poll paying for
+sessions that changed. Use those two numbers before reaching for a profile.
+
+The store keeps every task's children in one directory, so the poll also
+reports where its time went: `scanned` is how many children it inspected,
+`skipped` is how many belonged to another task, `deriveWorkerMs` is the worker
+time the changed children took to derive, `slowestChildMs` is the slowest
+single child and `poisoned` counts the journals that needed recovery. The reads
+run concurrently, so `deriveWorkerMs` can be larger than the poll's own wall
+clock. A poll that stalls says which of those grew.
+
+### The desktop task list
+
+The per-chat *Desktop task list* is a second renderer surface. It re-renders a
+full row list for every card that shows it, so it is a candidate for a busy
+renderer on its own. It keeps its own counters and publishes them to the
+feature state directory, so no profile and no debug port are needed to see
+what it costs:
+
+```bash
+cat "${XDG_STATE_HOME:-$HOME/.local/state}/codex-desktop/live-task-list/perf.json"
+```
+
+That file holds counts and durations only - never a row, a thread id or a
+path - and it is rewritten in place, so a busy chat cannot grow it without
+limit. `host.reads` is how often the list was fetched, `host.lastReadMs` and
+`host.maxReadMs` are what the fetch cost, and `renderer.renders`,
+`renderer.rowsRendered` and `renderer.renderMs` are what the rendering cost.
+`renderer.views` is how many cards are mounted and `renderer.refreshes` is how
+often the list refreshed itself. `renderer.skipped` counts the paints that
+found the list unchanged and left the rows alone. `rendererReported` says
+whether the renderer reported at all, so "no report" is never mistaken for
+"nothing happened".
+
+Read the ratio rather than the absolute numbers. Many renders against few
+reads mean the cards re-render more often than the list changes; many rows
+rendered per render mean every card rebuilds a long list. When the profile
+points at the same feature, the CDP report prints the same live counters next
+to the profile rows.
+
+A card keeps the rows it already shows when only its header changed. The
+header carries a transient syncing state, and a chat shows the same list in
+every card, so rebuilding every row of every card for that state alone was the
+largest cost of the feature. `renderer.rowsRendered` counts only the rows a
+render actually built, so a refresh that does not change the list adds
+renders without adding rows. Rows are rebuilt when the list, its revision, its
+status or its thread changes.
+
+### From a measurement to a change
+
+Each number points at one owner, and the owner decides the change.
+
+- **`derived` is high while `reused` is low.** The sessions change on every
+  poll. That is the work, not the overhead. Look at which sessions change
+  and whether the poll interval can be longer for a session that is only
+  waiting.
+- **`reused` is high and `store-list` is still slow.** The list path still
+  reads something it does not need. The reuse test covers the child's
+  record, its journal head and its genesis frame; widen what is derived or
+  narrow what is read.
+- **The first poll after a start is slow while `derived` is high.** A cold
+  poll derives every child once. It reads the committed projection of each
+  child instead of replaying that child's journal, so the cost grows with the
+  number of children and not with the length of their history. A child whose
+  record is behind its journal falls back to the full derive, which replays
+  the chain; `deriveWorkerMs` and `slowestChildMs` show where that time went.
+- **The root lock's queue is deep and the agents' writes wait behind it.** The
+  panel's reads and the agents' writes share the lock. `journal-lock-holds.jsonl`
+  records each hold, its operation, queue wait and hold time. A card read may
+  walk a child's history to determine its output. The resulting output view is
+  cached for the checkpoint it was decided on; a changed checkpoint is checked
+  again.
+- **`store-list` is slow while `scanned` and `derived` are low.** Compare
+  `lockQueueMs`, `lockFlockMs` and `lockBodyMs` to locate the wait; wall times
+  may also include event-loop delay. A poll that cannot acquire the lock in
+  time records `lockBusy` and fails with `STORE_BUSY` by default. Stale
+  projections are returned only to an explicit internal opt-in that reports
+  their age; authority-sensitive callers do not opt in.
+- **`panelRenderMs` is high while `panelRebuilt` is near zero.** The cost is
+  the page around the cards, not the cards. Look at what the page renders on
+  every poll.
+- **`panelRenderMs` is high while `panelRebuilt` equals `panelCards`.** Every
+  card is rebuilt, so the reuse test is not holding. Compare what the test
+  reads with what the card shows, and either widen the test or narrow the
+  card.
+- **`panelListMs` is high while `store-list` is low.** The time is in the
+  transport or in the payload, not in the store. Measure the payload before
+  changing the store again.
+- **`renderer.rowsRendered` is high while `renderer.renders` is low.** Every
+  render rebuilds a long list. The view replaces the whole list each time, so
+  one change costs one full rebuild per mounted card. Render only the rows
+  that changed, or render a collapsed card from a summary.
+- **`renderer.renders` is high while `renderer.refreshes` is low.** The cards
+  repaint more often than the list changes. Narrow what triggers a repaint,
+  or share one render between the cards of a chat.
+- **`host.lastReadMs` is high.** The cost is in the host read, not in the
+  renderer. Measure the snapshot before changing the view.
+- **`slowestChildMs` is high while `deriveWorkerMs` is low.** The poll is not
+  replaying anything; one child is slow to open or to stat. The filesystem is
+  the bottleneck, not the code.
+- **`deriveWorkerMs` is large while the poll itself is small.** The changed
+  children are replaying their journals on the poll path. Look at what changed
+  and whether the poll has to derive it now.
+- **`renderer.skipped` is low while `renderer.renders` is high.** The cards
+  rebuild rows that did not change. The view already skips an unchanged list;
+  when it does not skip, the content really did change.
+- **A profile names one function above the rest.** That function owns the
+  CPU. Change it, or change how often it runs. Do not optimise the callers
+  of a function that only appears high in the call tree.
+
 ## Chromium sandbox or AppArmor
 
 Prefer a native package, which installs an AppArmor profile adapted to
-`/opt/codex-desktop/ChatGPT`. AppImage intentionally refuses to disable the
+`/opt/rosterloom/ChatGPT`. AppImage intentionally refuses to disable the
 sandbox automatically. Enable unprivileged user namespaces according to your
 distribution policy or use the native package.
 
@@ -97,12 +280,12 @@ packaging error by globally disabling Chromium sandboxing.
 ## Duplicate or stale desktop entries
 
 The official package should appear as **ChatGPT**. This project should appear
-as **ChatGPT Community** with a blue `C` mark. Confirm the selected entry:
+as **Rosterloom** with the roster icon. Confirm the selected entry:
 
 ```bash
 grep -H '^Name=' \
   /usr/share/applications/chatgpt.desktop \
-  /usr/share/applications/codex-desktop.desktop 2>/dev/null || true
+  /usr/share/applications/rosterloom.desktop 2>/dev/null || true
 ```
 
 After upgrading from an older package, refresh the desktop database or log out
@@ -112,11 +295,11 @@ desktop file to work around a shell cache.
 ## Official and custom apps interfere
 
 Both use the upstream `Codex` profile. Fully exit the official `chatgpt` process
-before starting `codex-desktop`, and vice versa. Their packages and desktop
+before starting `rosterloom`, and vice versa. Their packages and desktop
 entries can coexist, but upstream single-instance locking prevents reliable
 parallel sessions.
 
-In the desktop menu, the custom build is **ChatGPT Community** with a blue `C`;
+In the desktop menu, the custom build is **Rosterloom** with the roster icon;
 the unqualified **ChatGPT** entry is OpenAI's package.
 
 ## Sign-in fails with Cloudflare WARP
@@ -143,7 +326,7 @@ reported in that issue:
    warp-cli disconnect
    ```
 
-2. Retry and complete sign-in in **ChatGPT Community**.
+2. Retry and complete sign-in in **Rosterloom**.
 3. Reconnect WARP after the sign-in attempt, even if it still fails:
 
    ```bash
@@ -171,8 +354,8 @@ it before building the AppImage:
 }
 ```
 
-Fully exit ChatGPT Community and Chrome after installing the rebuilt AppImage.
-Start ChatGPT Community first, then reopen Chrome.
+Fully exit Rosterloom and Chrome after installing the rebuilt AppImage.
+Start Rosterloom first, then reopen Chrome.
 
 In [issue #1434](https://github.com/ilysenko/codex-desktop-linux/issues/1434),
 **Open the app** launches Community, while the extension reports **Native
@@ -223,7 +406,7 @@ permission from the private `.plugin-appserver` runtime directory, which the
 Chrome host rejects as an untrusted parent path.
 
 If Browser was already loaded before that migration ran, fully exit every
-ChatGPT process, fully exit Chrome/Chromium, start **ChatGPT Community**, and
+ChatGPT process, fully exit Chrome/Chromium, start **Rosterloom**, and
 then reopen the browser. Arbitrary plugin caches and user-authored plugins are
 never rewritten.
 
@@ -259,14 +442,14 @@ an error; correct the config rather than adding a compatibility alias.
 ## Updater is waiting
 
 ```bash
-codex-update-manager status
-systemctl --user status codex-update-manager.service
+rosterloom-update-manager status
+systemctl --user status rosterloom-update-manager.service
 ```
 
 `WaitingForAppExit` means the updater detected its configured managed executable
 through exact `/proc/<pid>/exe` path matching, by default
-`/opt/codex-desktop/ChatGPT`. Close that app and use
-`codex-update-manager diagnose --json` to inspect `appExecutable` and
+`/opt/rosterloom/ChatGPT`. Close that app and use
+`rosterloom-update-manager diagnose --json` to inspect `appExecutable` and
 `appRunning`; `status --json` shows persisted state. A custom
 `app_executable_path` changes the monitored path. The guard does not infer
 other installations from their process name or shared profile.
@@ -274,9 +457,9 @@ other installations from their process name or shared profile.
 Official and Community apps must still avoid concurrent use of their default
 shared profile unless `community-profile-isolation` is enabled; see
 [updater recovery](updater.md#recovery). For a failed privileged install, run
-`codex-update-manager install-ready` after
+`rosterloom-update-manager install-ready` after
 fixing the reported package-manager issue. Roll back with
-`codex-update-manager rollback`.
+`rosterloom-update-manager rollback`.
 
 A release check that fails during metadata retrieval, download, or build sends
 one desktop notification. Repeated failures for the same candidate stay silent,
@@ -286,7 +469,7 @@ If the failure log reports `npx is required to patch app.asar` (or the older
 `npx: command not found`), the build host has `node` without npm/npx — typically
 the Debian/Ubuntu `nodejs` package alone, or a version-manager (nvm/fnm) Node
 that is not visible to the systemd user service. Install npm
-(`sudo apt install npm`) or run `systemctl --user edit codex-update-manager` and
+(`sudo apt install npm`) or run `systemctl --user edit rosterloom-update-manager` and
 add the following lines in the editor, replacing the example Node path with
 your own:
 
@@ -295,13 +478,13 @@ your own:
 Environment=PATH=/home/<user>/.local/share/fnm/node-versions/<ver>/installation/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ```
 
-Restart the service with `systemctl --user restart codex-update-manager.service`.
+Restart the service with `systemctl --user restart rosterloom-update-manager.service`.
 
 Collect a useful updater report with:
 
 ```bash
-codex-update-manager diagnose --json
-journalctl --user -u codex-update-manager.service -n 200 --no-pager
+rosterloom-update-manager diagnose --json
+journalctl --user -u rosterloom-update-manager.service -n 200 --no-pager
 ```
 
 ## Native package build or install fails

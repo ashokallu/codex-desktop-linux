@@ -1,0 +1,6 @@
+[
+  {
+    "caption": "Codex: Bind Current Editor Buffer",
+    "command": "codex_bind_current_editor_buffer"
+  }
+]

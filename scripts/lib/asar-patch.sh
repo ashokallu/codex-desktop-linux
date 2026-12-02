@@ -1,6 +1,6 @@
 #!/bin/bash
-# Apply enabled feature descriptors to the official Linux app.asar.
-# A build with no active descriptor never extracts or repacks app.asar.
+# Apply enabled feature descriptors to the official Linux application archives.
+# A build with no active descriptor never extracts or repacks either archive.
 # Sourced by install.sh. Do not run directly.
 # shellcheck shell=bash
 
@@ -44,13 +44,21 @@ record_patch_report_asar_hashes() {
     local patch_report="$1"
     local upstream_sha="$2"
     local output_sha="$3"
-    local preserved_byte_for_byte="$4"
-    node - "$patch_report" "$upstream_sha" "$output_sha" "$preserved_byte_for_byte" <<'NODE'
+    local upstream_webview_sha="${4:-}"
+    local output_webview_sha="${5:-}"
+    node - "$patch_report" "$upstream_sha" "$output_sha" "$upstream_webview_sha" "$output_webview_sha" <<'NODE'
 const fs = require("node:fs");
-const [reportPath, upstreamSha, outputSha, preserved] = process.argv.slice(2);
+const [reportPath, upstreamSha, outputSha, upstreamWebviewSha, outputWebviewSha] = process.argv.slice(2);
 const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
-report.upstreamAppAsar = { sha256: upstreamSha, preservedByteForByte: preserved === "true" };
+report.upstreamAppAsar = { sha256: upstreamSha, preservedByteForByte: upstreamSha === outputSha };
 report.outputAppAsar = { sha256: outputSha };
+if (upstreamWebviewSha) {
+  report.upstreamWebviewAsar = {
+    sha256: upstreamWebviewSha,
+    preservedByteForByte: upstreamWebviewSha === outputWebviewSha,
+  };
+  report.outputWebviewAsar = { sha256: outputWebviewSha };
+}
 fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
 NODE
 }
@@ -62,8 +70,10 @@ write_empty_feature_patch_report() {
     node - "$report_path" "$app_asar" "$SCRIPT_DIR/scripts/lib/patch-report.js" <<'NODE'
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const path = require("node:path");
 const [reportPath, asarPath, helperPath] = process.argv.slice(2);
 const { createPatchReport } = require(helperPath);
+if (!fs.lstatSync(asarPath).isFile()) throw new Error("Official app.asar is not a regular archive");
 const sha256 = crypto.createHash("sha256").update(fs.readFileSync(asarPath)).digest("hex");
 const report = createPatchReport();
 report.upstreamAppAsar = {
@@ -71,6 +81,14 @@ report.upstreamAppAsar = {
   preservedByteForByte: true,
 };
 report.outputAppAsar = { sha256 };
+const webviewAsar = path.join(path.dirname(asarPath), "webview.asar");
+const webviewStat = fs.lstatSync(webviewAsar, { throwIfNoEntry: false });
+if (webviewStat) {
+  if (!webviewStat.isFile()) throw new Error("Official webview.asar is not a regular archive");
+  const webviewSha = crypto.createHash("sha256").update(fs.readFileSync(webviewAsar)).digest("hex");
+  report.upstreamWebviewAsar = { sha256: webviewSha, preservedByteForByte: true };
+  report.outputWebviewAsar = { sha256: webviewSha };
+}
 fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
 NODE
 }
@@ -83,8 +101,14 @@ NODE
 # separate words, so asar silently honors only the first alternative. Calling
 # the resolved CLI keeps glob arguments intact.
 resolve_asar_command() {
+    local verifier="$(dirname "${BASH_SOURCE[0]}")/verify-managed-asar.js"
+    node "$verifier" node || error "Install a supported Node to patch the official application archives"
     if [ -n "${CODEX_ASAR_BIN:-}" ]; then
         [ -x "$CODEX_ASAR_BIN" ] || error "Configured ASAR tool is not executable: $CODEX_ASAR_BIN"
+        if [ "$CODEX_ASAR_BIN" -ef "$SCRIPT_DIR/asar-toolchain/asar" ]; then
+            node "$verifier" verify "$SCRIPT_DIR/asar-toolchain" ||
+                error "The retained updater ASAR toolchain did not pass verification"
+        fi
         printf '%s\n' "$CODEX_ASAR_BIN"
         return 0
     fi
@@ -96,8 +120,9 @@ resolve_asar_command() {
         "Install npm (Debian/Ubuntu: sudo apt install npm) or make the version-manager Node bin directory" \
         "visible to this shell, then retry."
 
-    local asar_cli
-    asar_cli="$(npx --yes --package=@electron/asar -- sh -c 'command -v asar' 2>/dev/null | tail -n 1)"
+    local asar_cli asar_version
+    asar_version="$(node "$verifier" version)"
+    asar_cli="$(npx --yes --package="@electron/asar@$asar_version" -- sh -c 'command -v asar' 2>/dev/null | tail -n 1)"
     [ -n "$asar_cli" ] && [ -x "$asar_cli" ] || error \
         "Could not resolve the @electron/asar CLI through npx." \
         "Set CODEX_ASAR_BIN to an existing asar executable, then retry." \
@@ -105,18 +130,79 @@ resolve_asar_command() {
     printf '%s\n' "$asar_cli"
 }
 
+extract_app_archive() {
+    local asar_command="$1"
+    local archive="$2"
+    local extracted="$3"
+    [ -f "$archive" ] && [ ! -L "$archive" ] || error "${archive##*/} is not a regular archive"
+    "$asar_command" extract "$archive" "$extracted"
+    if [ -d "$archive.unpacked" ]; then
+        cp -a "$archive.unpacked/." "$extracted/"
+    fi
+}
+
+assemble_extracted_webview() {
+    local app_extracted="$1"
+    local webview_extracted="$2"
+    if [ -e "$app_extracted/webview" ] || [ -L "$app_extracted/webview" ] ||
+        [ ! -d "$webview_extracted/webview" ] || [ -L "$webview_extracted/webview" ] ||
+        [ -n "$(find "$webview_extracted" -mindepth 1 -maxdepth 1 ! -name webview -print -quit)" ]; then
+        error "Official split ASAR layout must contain a single webview directory in webview.asar"
+    fi
+    mv "$webview_extracted/webview" "$app_extracted/"
+}
+
+extract_app_archives() {
+    local asar_command="$1"
+    local resources_dir="$2"
+    local app_extracted="$3"
+    local webview_extracted="$4"
+    local webview_asar="$resources_dir/webview.asar"
+    extract_app_archive "$asar_command" "$resources_dir/app.asar" "$app_extracted"
+    if [ -e "$webview_asar" ] || [ -L "$webview_asar" ]; then
+        extract_app_archive "$asar_command" "$webview_asar" "$webview_extracted"
+        assemble_extracted_webview "$app_extracted" "$webview_extracted"
+    fi
+}
+
+pack_patch_archive() {
+    local asar_command="$1"
+    local archive="$2"
+    local extracted="$3"
+    local archive_work="$WORK_DIR/$archive"
+    local unpack_dir_pattern
+    local -a pack_command
+    node "$SCRIPT_DIR/scripts/patches/lib/asar-layout.js" \
+        "$archive_work.upstream-layout" "$extracted" \
+        "$archive_work.ordering" "$archive_work.unpack-dir-pattern"
+    unpack_dir_pattern="$(<"$archive_work.unpack-dir-pattern")"
+    pack_command=("$asar_command" pack "$extracted" "$archive_work"
+        --ordering "$archive_work.ordering" --unpack "{*.node,*.so,*.dylib}")
+    if [ -n "$unpack_dir_pattern" ]; then
+        pack_command+=(--unpack-dir "$unpack_dir_pattern")
+    fi
+    "${pack_command[@]}"
+    "$asar_command" list --is-pack "$archive_work" > "$archive_work.output-layout"
+    node "$SCRIPT_DIR/scripts/patches/lib/asar-layout.js" verify \
+        "$archive_work.upstream-layout" "$archive_work.output-layout"
+}
+
 patch_asar() {
     local app_dir="$1"
     local resources_dir="$app_dir/resources"
     local app_asar="$resources_dir/app.asar"
+    local webview_asar="$resources_dir/webview.asar"
+    local app_extracted="$WORK_DIR/app-extracted"
+    local webview_extracted="$WORK_DIR/webview-extracted"
     local patch_report_json="${CODEX_PATCH_REPORT_JSON:-$WORK_DIR/patch-report.json}"
     local descriptor_count
     local core_descriptor_count
-    local unpack_dir_pattern
     local upstream_sha
     local patched_sha
-    local -a asar_command
-    local -a asar_pack_command
+    local upstream_webview_sha=""
+    local patched_webview_sha=""
+    local asar_command archive
+    local -a archives=(app.asar)
 
     [ -f "$app_asar" ] || error "app.asar not found in $resources_dir"
     core_descriptor_count="$(node - "$SCRIPT_DIR/scripts/patches/runner.js" <<'NODE'
@@ -127,62 +213,56 @@ NODE
     descriptor_count="$(node "$SCRIPT_DIR/scripts/lib/linux-features.js" --patch-descriptor-count)"
     descriptor_count="$((descriptor_count + core_descriptor_count))"
     if [ "$descriptor_count" -eq 0 ]; then
-        info "No ASAR feature descriptors enabled; preserving official app.asar byte-for-byte"
+        info "No ASAR feature descriptors enabled; preserving official application archives byte-for-byte"
         write_empty_feature_patch_report "$patch_report_json" "$app_asar"
         CODEX_PATCH_REPORT_RESOLVED="$patch_report_json"
         return 0
     fi
 
-    asar_command=("$(resolve_asar_command)")
+    asar_command="$(resolve_asar_command)"
 
     upstream_sha="$(sha256sum "$app_asar" | awk '{print $1}')"
-    info "Extracting a temporary app.asar copy for $descriptor_count active descriptor(s)"
-    "${asar_command[@]}" list --is-pack "$app_asar" > "$WORK_DIR/app.asar.upstream-layout"
-    "${asar_command[@]}" extract "$app_asar" "$WORK_DIR/app-extracted"
-    if [ -d "$resources_dir/app.asar.unpacked" ]; then
-        cp -a "$resources_dir/app.asar.unpacked/." "$WORK_DIR/app-extracted/"
+    info "Extracting temporary application archives for $descriptor_count active descriptor(s)"
+    extract_app_archives "$asar_command" "$resources_dir" "$app_extracted" "$webview_extracted"
+    if [ -e "$webview_asar" ] || [ -L "$webview_asar" ]; then
+        upstream_webview_sha="$(sha256sum "$webview_asar" | awk '{print $1}')"
+        archives+=(webview.asar)
     fi
+    for archive in "${archives[@]}"; do
+        "$asar_command" list --is-pack "$resources_dir/$archive" > "$WORK_DIR/$archive.upstream-layout"
+    done
 
     mkdir -p "$(dirname "$patch_report_json")"
     node "$SCRIPT_DIR/scripts/patch-linux-window-ui.js" \
         --report-json "$patch_report_json" \
         --enforce-critical \
-        "$WORK_DIR/app-extracted"
+        "$app_extracted"
     print_patch_report_summary "$patch_report_json"
 
     if ! patch_report_has_changes "$patch_report_json"; then
-        info "No ASAR descriptor changed the current bundle; preserving official app.asar byte-for-byte"
-        record_patch_report_asar_hashes "$patch_report_json" "$upstream_sha" "$upstream_sha" true
+        info "No ASAR descriptor changed the current bundle; preserving official application archives byte-for-byte"
+        record_patch_report_asar_hashes "$patch_report_json" "$upstream_sha" "$upstream_sha" \
+            "$upstream_webview_sha" "$upstream_webview_sha"
         CODEX_PATCH_REPORT_RESOLVED="$patch_report_json"
         return 0
     fi
 
-    node "$SCRIPT_DIR/scripts/patches/lib/asar-layout.js" \
-        "$WORK_DIR/app.asar.upstream-layout" \
-        "$WORK_DIR/app-extracted" \
-        "$WORK_DIR/app.asar.ordering" \
-        "$WORK_DIR/app.asar.unpack-dir-pattern"
-    unpack_dir_pattern="$(<"$WORK_DIR/app.asar.unpack-dir-pattern")"
-    asar_pack_command=("${asar_command[@]}" pack \
-        "$WORK_DIR/app-extracted" \
-        "$WORK_DIR/app.asar" \
-        --ordering "$WORK_DIR/app.asar.ordering" \
-        --unpack "{*.node,*.so,*.dylib}")
-    if [ -n "$unpack_dir_pattern" ]; then
-        asar_pack_command+=(--unpack-dir "$unpack_dir_pattern")
+    if [ -n "$upstream_webview_sha" ]; then
+        mv "$app_extracted/webview" "$webview_extracted/"
+        pack_patch_archive "$asar_command" webview.asar "$webview_extracted"
+        patched_webview_sha="$(sha256sum "$WORK_DIR/webview.asar" | awk '{print $1}')"
     fi
-    "${asar_pack_command[@]}"
-    "${asar_command[@]}" list --is-pack "$WORK_DIR/app.asar" > "$WORK_DIR/app.asar.output-layout"
-    node "$SCRIPT_DIR/scripts/patches/lib/asar-layout.js" verify \
-        "$WORK_DIR/app.asar.upstream-layout" \
-        "$WORK_DIR/app.asar.output-layout"
-    mv "$WORK_DIR/app.asar" "$app_asar"
-    if [ -d "$WORK_DIR/app.asar.unpacked" ]; then
-        remove_tree_safely "$resources_dir/app.asar.unpacked"
-        mv "$WORK_DIR/app.asar.unpacked" "$resources_dir/app.asar.unpacked"
-    fi
+    pack_patch_archive "$asar_command" app.asar "$app_extracted"
+    for archive in "${archives[@]}"; do
+        mv "$WORK_DIR/$archive" "$resources_dir/$archive"
+        if [ -d "$WORK_DIR/$archive.unpacked" ]; then
+            remove_tree_safely "$resources_dir/$archive.unpacked"
+            mv "$WORK_DIR/$archive.unpacked" "$resources_dir/$archive.unpacked"
+        fi
+    done
     patched_sha="$(sha256sum "$app_asar" | awk '{print $1}')"
-    record_patch_report_asar_hashes "$patch_report_json" "$upstream_sha" "$patched_sha" false
+    record_patch_report_asar_hashes "$patch_report_json" "$upstream_sha" "$patched_sha" \
+        "$upstream_webview_sha" "$patched_webview_sha"
     CODEX_PATCH_REPORT_RESOLVED="$patch_report_json"
 }
 

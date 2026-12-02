@@ -4,10 +4,14 @@ node_modules/
 __pycache__/
 *.py[cod]
 codex-app/
+codex-app-*/
 codex-app.backup-*/
 .codex-app.candidate-*/
+.codex-app-*.candidate-*/
 .codex-app.promotion.json
 .codex-app.promotion.lock
+.codex-app-*.promotion.lock
+.codex-app-*.promotion.json
 codex-*-app/
 codex-app-next/
 bin/codex-*
@@ -19,10 +23,61 @@ reports/watchbound-signed-runtime/
 linux-features/features.json
 linux-features/local/
 .idea/
+.envrc
 .claude/
 .codex/
 .agents/skills/
 
+# Version the two compact workflow kernels' preserved policy references.
+!.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.codex/
+.codex/*
+!.codex/skills/
+.codex/skills/*
+!.agents/skills/
+.agents/skills/*
+!.*/skills/work-orchestration/
+!.*/skills/codex-desktop-custom-build/
+!.*/skills/agy-harness-contract/
+!.*/skills/ui-render/
+.*/skills/work-orchestration/*
+.*/skills/codex-desktop-custom-build/*
+!.*/skills/work-orchestration/references/
+!.*/skills/codex-desktop-custom-build/references/
+.*/skills/work-orchestration/references/*
+.*/skills/codex-desktop-custom-build/references/*
+!.*/skills/work-orchestration/references/routing-policy.md
+!.*/skills/work-orchestration/references/live-task-list.md
+!.*/skills/work-orchestration/references/design-authoring.md
+!.*/skills/work-orchestration/references/ui-playwright-preview.md
+!.*/skills/codex-desktop-custom-build/references/routing-policy.md
+!.*/skills/codex-desktop-custom-build/references/scripted-build-checkpoints.md
+!.*/skills/codex-desktop-custom-build/references/read-write-admissions.md
+!.*/skills/codex-desktop-custom-build/references/admission-operator-guide.md
+!.*/skills/codex-desktop-custom-build/references/parallel-read-write-admissions.md
+!.*/skills/codex-desktop-custom-build/references/acp-harness-lifecycle.md
+!.*/skills/codex-desktop-custom-build/references/owner-terminal.md
+!.*/skills/codex-desktop-custom-build/references/codex-qualification.md
+!.*/skills/codex-desktop-custom-build/scripts/
+.*/skills/codex-desktop-custom-build/scripts/*
+!.*/skills/codex-desktop-custom-build/scripts/socket-workspace.mjs
+
 # graphify
 graphify-out/
 .graphify_*
+
+# Local controller runs and worktrees are never publication inputs.
+.controller-runs/
+.controller-worktrees/
+tmp/
+
+# Project council declarations and briefs are versioned; personal choices are local.
+.codex-council/local.jsonc
+
+.codex-council/model-catalog.json
+.codex-council/model-catalog.jsonc
+# Only update-builder bundles carry the prebuilt SIGCHLD guard
+launcher/sigchld-guard/prebuilt/

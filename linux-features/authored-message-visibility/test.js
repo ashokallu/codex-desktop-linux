@@ -9,6 +9,7 @@ const { applyAuthoredMessageVisibilityPatch: apply, descriptors } = require("./p
 const { loadLinuxFeaturePatchDescriptors } = require("../../scripts/lib/linux-features.js");
 const { applyWebviewAssetPatchDescriptors } = require("../../scripts/patches/engine.js");
 const { createPatchReport, captureWarnings, enabledFeatureFailuresFromReport } = require("../../scripts/lib/patch-report.js");
+const { drainStrategies } = require("../../scripts/patches/strategy-telemetry.js");
 
 // Current signed rspack/SWC partition with the inlined classifier, anchored by
 // semantics rather than the chunk filename or minified aliases.
@@ -44,16 +45,44 @@ test("tool exceptions, grouped activity and worked-for handling remain upstream-
 test("missing, duplicate, mixed and changed classifiers remain byte-identical with actionable warnings", () => {
   const patched = apply(fixture);
   for (const source of ["",fixture+fixture,patched+patched,fixture+patched,fixture.replace('"not-sent"===i.deliveryStatus','"queued"===i.deliveryStatus'),fixture.replace("i=e.item.item","i=e.item.other")]) {
+    drainStrategies();
     const result = captureWarnings(() => apply(source));
     assert.equal(result.value,source);
     assert.equal(result.warnings.length,1);
     assert.match(result.warnings[0],/Disable authored-message-visibility and rebuild/);
+    assert.deepEqual(drainStrategies(), [{group:"persistent-messages",strategy:"none"}]);
   }
 });
 
 test("classifier aliases can change without changing behavior", () => {
   const source = fixture.replace(/\bi\b/g,"itemAlias");
   assert.deepEqual(ids(partition(apply(source),[unit("assistant-message","c")] ).persistentUnits),["c"]);
+});
+
+test("current classifier keeps authored messages while preserving tool handling", () => {
+  const newer = fixture;
+  const patched = apply(newer);
+  assert.notEqual(patched, newer);
+  assert.equal(apply(patched), patched);
+  const units = [unit("assistant-message", "message"), unit("user-message", "request"), unit("exec", "tool")];
+  assert.deepEqual(ids(partition(patched, units, { hasFollowingFinalAnswer: true }).persistentUnits), ["message", "request"]);
+  assert.deepEqual(ids(partition(patched, units).collapsibleUnits), ["tool"]);
+});
+
+test("object-shaped classifier keeps messages and upstream MCP rendering decisions", () => {
+  const objectFixture = fixture;
+  const patched = apply(objectFixture);
+  assert.notEqual(patched, objectFixture);
+  assert.equal(apply(patched), patched);
+  const messages = [unit("assistant-message", "reply"), unit("user-message", "prompt")];
+  assert.deepEqual(ids(partition(patched, messages, { hasFollowingFinalAnswer: true }).persistentUnits), ["reply", "prompt"]);
+  const tools = [unit("exec", "exec"), unit("dynamic-tool-call", "dynamic", { interactive: true }),
+    unit("mcp-tool-call", "mcp", { interactive: true })];
+  for (const renderMcpApps of [false, true]) {
+    const options = { keepMcpAppEntriesPersistent: true, renderMcpApps };
+    assert.equal(JSON.stringify(partition(patched, tools, options)), JSON.stringify(partition(objectFixture, tools, options)));
+  }
+  assert.equal(apply(objectFixture.replace('n&&r&&"mcp-tool-call"', 'n&&"mcp-tool-call"')), objectFixture.replace('n&&r&&"mcp-tool-call"', 'n&&"mcp-tool-call"'));
 });
 
 test("feature registration, duplicate chunk copies and enabled drift enforcement", () => {
@@ -85,6 +114,10 @@ test("feature registration, duplicate chunk copies and enabled drift enforcement
       captureWarnings(() => applyWebviewAssetPatchDescriptors(temp,loaded,{},report));
       if (["valid","already","duplicated"].includes(scenario)) {
         assert.equal(enabledFeatureFailuresFromReport(report).length,0);
+        const expectedStrategy = scenario === "already" ? "already-applied" : "upstream";
+        assert.ok(report.patches[0].strategies.length > 0);
+        assert.ok(report.patches[0].strategies.every(({ group, strategy }) =>
+          group === "persistent-messages" && strategy === expectedStrategy));
         assert.equal(fs.readFileSync(file,"utf8"),apply(fixture));
         if (scenario === "duplicated") assert.equal(fs.readFileSync(other,"utf8"),apply(fixture));
       } else {

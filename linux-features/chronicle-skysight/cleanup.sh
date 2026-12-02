@@ -4,11 +4,12 @@ set -Eeuo pipefail
 : "${INSTALL_DIR:?INSTALL_DIR is required}"
 
 native_binary="$INSTALL_DIR/resources/native/codex-record-replay-linux"
-plugin_dir="$INSTALL_DIR/resources/plugins/openai-bundled/plugins/chronicle-skysight"
+plugin_dir="$INSTALL_DIR/resources/plugins/openai-bundled/plugins/computer-history"
+legacy_plugin_dir="$INSTALL_DIR/resources/plugins/openai-bundled/plugins/chronicle-skysight"
 marketplace="$INSTALL_DIR/resources/plugins/openai-bundled/.agents/plugins/marketplace.json"
 
 rm -f "$native_binary"
-rm -rf "$plugin_dir"
+rm -rf "$plugin_dir" "$legacy_plugin_dir"
 
 [ -f "$marketplace" ] || exit 0
 node - "$marketplace" <<'NODE'
@@ -21,6 +22,8 @@ try {
   process.exit(0);
 }
 if (!Array.isArray(marketplace.plugins)) process.exit(0);
-marketplace.plugins = marketplace.plugins.filter((plugin) => plugin?.name !== "chronicle-skysight");
+marketplace.plugins = marketplace.plugins.filter(
+  (plugin) => plugin?.name !== "computer-history" && plugin?.name !== "chronicle-skysight",
+);
 fs.writeFileSync(marketplacePath, `${JSON.stringify(marketplace, null, 2)}\n`);
 NODE

@@ -10,6 +10,7 @@ const { applyPreferredEditorFileLinks: apply } = require("./patch.js");
 const { loadLinuxFeaturePatchDescriptors } = require("../../scripts/lib/linux-features.js");
 const { applyWebviewAssetPatchDescriptors } = require("../../scripts/patches/engine.js");
 const { createPatchReport, captureWarnings, enabledFeatureFailuresFromReport } = require("../../scripts/lib/patch-report.js");
+const { drainStrategies } = require("../../scripts/patches/strategy-telemetry.js");
 
 // File-reference dispatch contract as compiled by official Linux 26.1029.61003
 // (rspack, one conditional chain); upstream minified names are deliberately
@@ -113,10 +114,12 @@ test("idempotence and minified alias changes", () => {
 
 test("missing, duplicate, changed and partially patched contracts fail closed", () => {
   for (const source of ["", fixture + fixture, fixture.replace("onOpenTargetResolved", "changed"), fixture.replaceAll("hostConfig:host,", ""), fixture.replace("!modified||(0,paths", "modified||(0,paths"), fixture.replace("openInSidePanel:panel,onOpenTargetResolved:resolved})}", "openInSidePanel:other,onOpenTargetResolved:resolved})}"), "/*preferred-editor-file-links*/" + fixture, apply(fixture) + fixture]) {
+    drainStrategies();
     const result = captureWarnings(() => apply(source));
     assert.equal(result.value, source);
     assert.equal(result.warnings.length, 1);
     assert.match(result.warnings[0], /Disable preferred-editor-file-links and rebuild/);
+    assert.deepEqual(drainStrategies(), [{ group: "plain-file-click", strategy: "none" }]);
   }
 });
 
@@ -143,6 +146,7 @@ test("optional feature discovery and enabled drift reporting", () => {
       captureWarnings(() => applyWebviewAssetPatchDescriptors(temp, descriptors, {}, report));
       if (["valid", "already"].includes(scenario)) {
         assert.equal(enabledFeatureFailuresFromReport(report).length, 0);
+        assert.deepEqual(report.patches[0].strategies, [{ group: "plain-file-click", strategy: scenario === "valid" ? "upstream" : "already-applied" }]);
         assert.equal(fs.readFileSync(file, "utf8"), chunk(apply(fixture)));
       } else {
         assert.equal(enabledFeatureFailuresFromReport(report).length, 1);

@@ -1,0 +1,638 @@
+"use strict";
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Declarations express preferences, never runtime eligibility or authority.
+export const COUNCIL_DIRECTORY = ".codex-council";
+export const CONFIG_BASENAME = "config.jsonc";
+export const LEGACY_BASENAME = ".codex-council.jsonc";
+export const MIGRATION_HINT = "Migrate .codex-council.jsonc to .codex-council/config.jsonc "
+  + "(version: 2, roles): use one seat per role with quorum: 1 and width: 1; "
+  + "copy architect to both planner and architect, and carry critic, workhorse and code-reviewer "
+  + "over unchanged; add investigator with empty seats, quorum 1 and width 1. Add the six role briefs with --init in an empty project directory; "
+  + "move personal choices to .codex-council/local.jsonc. Migration is never automatic.";
+export const CONFIG_VERSION = 2;
+export const VERSION_MIGRATION_HINT = "Council version 2 is required: preserve existing role seats and custom brief bodies; "
+  + "add investigator with {quorum: 1, width: 1, seats: []}; preserve existing role instruction files "
+  + "and create investigator.md from the owner's requirements if needed; "
+  + "set base and any local overlay version to 2. See references/council-setup.md#version-1-migration. "
+  + "Migration never selects agents or grants a parent fallback.";
+export const AGENT_KINDS = Object.freeze([
+  "agy", "claude-code", "codex-acp", "deepseek", "grok-build", "mcode", "qwen-code", "mimo", "muse", "opencode", "pi", "vibe",
+]);
+
+function role(order, access, takes, verdicts, dispatch, fallback, mayWriteOwnWorktree = false) {
+  return Object.freeze({ order, access, takes: Object.freeze(takes), verdicts: Object.freeze(verdicts),
+    dispatch, fallback, mayWriteOwnWorktree });
+}
+export const ROLES = Object.freeze({
+  investigator: role(0, "read-only", ["task"], [], "fan-out", "bounded recovery, then local fallback"),
+  planner: role(1, "read-only", ["task", "investigation"], [], "fan-out", "bounded recovery, then local fallback", true),
+  critic: role(2, "read-only", ["investigation", "plan", "architecture"], ["accept", "revise", "reject"],
+    "fan-out", "bounded recovery, then labeled self-review; never independent approval", true),
+  architect: role(3, "read-only", ["plan"], [], "fan-out", "recover unavailable capability; disabled seat requires policy resolution", true),
+  workhorse: role(4, "write", ["slice"], [], "partition", "bounded recovery, then local fallback", true),
+  "code-reviewer": role(5, "read-only", ["diff", "branch", "commit"], ["approve", "changes-requested", "blocking"],
+    "fan-out", "local self-review fallback; independent-approval effects held", true),
+});
+export const ROLE_NAMES = Object.freeze(Object.keys(ROLES));
+
+// Replace comments with whitespace, never join adjacent JSON tokens.
+export function stripJsonComments(text) {
+  if (typeof text !== "string") throw new TypeError("council config must be text");
+  let out = "";
+  let state = "json";
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (state === "string") {
+      out += char;
+      if (char === "\\") { out += next ?? ""; index += 1; }
+      else if (char === '"') state = "json";
+    } else if (state === "line") {
+      out += char === "\n" || char === "\r" ? char : " ";
+      if (char === "\n" || char === "\r") state = "json";
+    } else if (state === "block") {
+      if (char === "*" && next === "/") { out += "  "; index += 1; state = "json"; }
+      else out += char === "\n" || char === "\r" ? char : " ";
+    } else if (char === '"') { out += char; state = "string"; }
+    else if (char === "/" && (next === "/" || next === "*")) {
+      state = next === "/" ? "line" : "block";
+      out += "  "; index += 1;
+    } else out += char;
+  }
+  if (state === "block") throw new SyntaxError("unterminated block comment");
+  return out;
+}
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function unknownFields(value, allowed, label, errors) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) errors.push(`${label}: unknown field ${JSON.stringify(key)}`);
+  }
+}
+export function parseCouncilConfig(text, { overlay = false } = {}) {
+  let parsed;
+  try {
+    const json = stripJsonComments(text);
+    parsed = JSON.parse(json);
+    // JSON.parse accepts duplicate keys. Reject them rather than hiding an
+    // earlier owner declaration behind a later value (including escaped keys).
+    const scopes = [];
+    for (const token of json.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\]]/g)) {
+      const value = token[0];
+      if (value === "{") scopes.push(new Set());
+      else if (value === "[") scopes.push(null);
+      else if (value === "}" || value === "]") scopes.pop();
+      else if (/^\s*:/.test(json.slice(token.index + value.length))) {
+        const key = JSON.parse(value);
+        const keys = scopes.at(-1);
+        if (keys.has(key)) throw new SyntaxError(`duplicate field ${JSON.stringify(key)}`);
+        keys.add(key);
+      }
+    }
+  }
+  catch (error) { return { ok: false, roles: {}, errors: [`not valid JSONC: ${error.message}`] }; }
+  const errors = [];
+  const roles = {};
+  if (!isObject(parsed)) return { ok: false, roles: {}, errors: ["top level must be an object"] };
+  unknownFields(parsed, ["version", "roles"], "config", errors);
+  if (parsed.version !== CONFIG_VERSION) errors.push(VERSION_MIGRATION_HINT);
+  if (!isObject(parsed.roles)) errors.push("roles must be an object");
+  else {
+    unknownFields(parsed.roles, ROLE_NAMES, "roles", errors);
+    for (const name of ROLE_NAMES) {
+      if (!Object.hasOwn(parsed.roles, name)) {
+        if (!overlay) errors.push(`${name}: role is required`);
+        continue;
+      }
+      const block = parsed.roles[name];
+      if (!isObject(block)) { errors.push(`${name}: must be an object`); continue; }
+      unknownFields(block, ["quorum", "width", "parallel-agents", "reuse-from", "auto-writes", "seats"], name, errors);
+      if (Object.hasOwn(block, "auto-writes") && (name !== "workhorse" || typeof block["auto-writes"] !== "boolean"))
+        errors.push(`${name}: auto-writes must be a boolean on the workhorse role only`);
+      if (!Number.isSafeInteger(block.width) || block.width < 1) errors.push(`${name}: width must be an integer at least 1`);
+      if (!Number.isSafeInteger(block.quorum) || block.quorum < 0 || block.quorum > block.width) {
+        errors.push(`${name}: quorum must be a non-negative integer no greater than width`);
+      }
+      if (Object.hasOwn(block, "parallel-agents")) {
+        if (!Number.isSafeInteger(block["parallel-agents"]) || block["parallel-agents"] < 1 || block["parallel-agents"] > block.width) {
+          errors.push(`${name}: parallel-agents must be an integer from 1 through width`);
+        }
+      }
+      if (Object.hasOwn(block, "reuse-from")) {
+        const producers = ["investigator", "planner", "architect"];
+        if (!producers.includes(name) || !Array.isArray(block["reuse-from"]) ||
+            block["reuse-from"].some((role) => !producers.includes(role) || role === name) ||
+            new Set(block["reuse-from"]).size !== block["reuse-from"].length) {
+          errors.push(`${name}: reuse-from must list distinct other read-only producer roles`);
+        }
+      }
+      if (!Array.isArray(block.seats)) { errors.push(`${name}: seats must be an array`); continue; }
+      const identities = new Set();
+      block.seats.forEach((seat, index) => {
+        const label = `${name}.seats[${index}]`;
+        if (!isObject(seat)) { errors.push(`${label}: must be an object`); return; }
+        unknownFields(seat, ["agent", "model", "reasoning-effort", "rank"], label, errors);
+        if (seat.agent !== "cursor" && !AGENT_KINDS.includes(seat.agent))
+          errors.push(`${label}: unknown agent ${JSON.stringify(seat.agent)}`);
+        if (typeof seat.model !== "string" || !seat.model.trim()) errors.push(`${label}: model is required`);
+        if (typeof seat["reasoning-effort"] !== "string") errors.push(`${label}: reasoning-effort is required (use "" when none)`);
+        if (Object.hasOwn(seat, "rank") && (!Number.isSafeInteger(seat.rank) || seat.rank < 1)) {
+          errors.push(`${label}: rank must be an integer at least 1`);
+        }
+        const identity = JSON.stringify([seat.agent, seat.model, seat["reasoning-effort"]]);
+        if (identities.has(identity)) errors.push(`${label}: duplicate seat cannot count toward quorum`);
+        identities.add(identity);
+      });
+      roles[name] = { quorum: block.quorum, width: block.width,
+        ...(Object.hasOwn(block, "auto-writes") ? { "auto-writes": block["auto-writes"] } : {}),
+        ...(Object.hasOwn(block, "reuse-from") ? { "reuse-from": block["reuse-from"] } : {}),
+        ...(Object.hasOwn(block, "parallel-agents") ? { "parallel-agents": block["parallel-agents"] } : {}),
+        seats: block.seats.map((seat) => isObject(seat)
+          ? { agent: seat.agent, model: seat.model, "reasoning-effort": seat["reasoning-effort"],
+            ...(Object.hasOwn(seat, "rank") ? { rank: seat.rank } : {}) } : seat) };
+    }
+  }
+  return { ok: errors.length === 0, roles: errors.length ? {} : roles, errors };
+}
+
+// The skill and the ACP tools ship in one app tree.
+export const INSTALLED_APP_ROOT = "/opt/rosterloom";
+const SKILL_IN_APP = "resources/plugins/openai-bundled/plugins/acp-client/skills/acp-client-orchestration";
+const CATALOG_IN_APP = ".codex-linux/features/acp-task-ui/acp/codex-desktop-acp";
+export const INSTALLED_INIT_COMMAND = `${INSTALLED_APP_ROOT}/resources/cua_node/bin/node \\\n`
+  + `  ${INSTALLED_APP_ROOT}/${SKILL_IN_APP}/scripts/council-config.mjs \\\n  --init "$PWD"`;
+
+// Strict JSON, so the explanation lives in config.jsonc and ACP-INSTALL.md.
+export function renderAgentConfigTemplate() {
+  const agents = Object.fromEntries([...AGENT_KINDS].sort().map((kind) => [kind, "disabled"]));
+  return JSON.stringify({ schemaVersion: 1, agents }, null, 2) + "\n";
+}
+
+export function renderTemplate(catalog = {}) {
+  const roles = Object.fromEntries(ROLE_NAMES.map((name) => [name, {
+    quorum: name === "architect" ? 0 : 1,
+    width: { investigator: 1, planner: 3, critic: 2, architect: 2, workhorse: 4, "code-reviewer": 2 }[name], seats: [],
+  }]));
+  const lines = [
+    "// Project ACP council configuration (JSONC: // comments are allowed).",
+    "//",
+    "// CREATING A COUNCIL (installed Rosterloom with acp-task-ui)",
+    "// Run this from the project root only when the project has no .codex-council/",
+    "// directory. It refuses to overwrite one, so it is not an update or repair step:",
+    ...INSTALLED_INIT_COMMAND.split("\n").map((line) => `//   ${line}`),
+    "// A first successful run also runs codex-desktop-acp council-catalog for the",
+    "// project. Append --no-catalog to skip it. Every agent starts disabled in",
+    "// agents.json, so that first catalog checks no provider. To install agents,",
+    "// enable them and refresh, follow ACP-INSTALL.md.",
+    "//",
+    "// HOW TO EDIT",
+    "// 1. Pick the role below, then edit its seats and dispatch limits.",
+    "// 2. Copy exact agent/model/reasoning-effort IDs from model-catalog.jsonc or",
+    "//    the live ACP picker. Labels and guessed IDs are not interchangeable.",
+    "// 3. Run node <council-skill-dir>/scripts/council-config.mjs --check",
+    "//    <project-root>. This validates declarations, not installed agents or live admission.",
+    "// 4. In Codex Desktop, use \"Load project council\", review every choice,",
+    "//    then Send to grant this turn access. Loading or editing this file alone",
+    "//    grants no access.",
+    "//",
+    "// BASE VS LOCAL",
+    "// config.jsonc is the tracked project default. Optional, gitignored local.jsonc",
+    "// replaces COMPLETE role blocks, not individual seats or fields. If a role is",
+    "// present there, changing that role here will not change the effective council",
+    "// until you update or remove its local override. Keep both files at version 2.",
+    "//",
+    "// ROLE FIELDS",
+    "// quorum: minimum selected, eligible seats needed to use this role. It does not",
+    "//   allow skipping results from other dispatched seats. Architect quorum 0",
+    "//   disables architecture; quorum 0 does NOT disable the other roles.",
+    "//   Below quorum, diagnose unavailable capability and use bounded fallback.",
+    "// width: maximum ranked eligible candidates considered for this role. It is",
+    "//   neither the required seat count nor the number to dispatch simultaneously.",
+    "//   Workhorse width also bounds independently owned slices selected together.",
+    "// parallel-agents: maximum seats dispatched together, between 1 and width.",
+    "//   quorum must not exceed this value. Remaining candidates are standbys.",
+    "//   If omitted, width is the default, except bounded planning uses at most one.",
+    "//   Explicit parallel-agents overrides that heuristic; quorum is never lowered.",
+    "// seats: exact agent/model/effort choices available to this role. Empty seats",
+    "//   are valid declarations but provide no specialist capability.",
+    "// auto-writes: optional workhorse-only boolean. true loads project defaults",
+    "//   automatically and selects admitted isolated writers for each Send.",
+    "//   Missing/false keeps manual one-turn write selection. It admits no route.",
+    "//",
+    "// reuse-from: optional other read-only producer roles allowed to reuse a healthy",
+    "//   session on entry to this role. Only investigator/planner/architect qualify.",
+    "//   Destination ranks still apply; this never changes permissions or allows a",
+    "//   producer to review itself. Omit or use [] to require fresh cross-role sessions.",
+    "//",
+    "// SEAT FIELDS",
+    "// agent: harness ID from the supported list:",
+    `//   ${AGENT_KINDS.slice(0, 4).join(", ")},`,
+    `//   ${AGENT_KINDS.slice(4).join(", ")}. This identifies the harness, not the model provider.`,
+    "// model: exact model ID, including any provider prefix or suffix (for example",
+    "//   openai/gpt-6-astra or opus). Preserve it exactly as the host offers it.",
+    "// reasoning-effort: exact offered effort ID. high, medium, low, none, default,",
+    "//   acp-effort-unavailable and \"\" are distinct values; null is not valid.",
+    "// rank: positive integer priority; lower wins. Equal ranks use seat order.",
+    "//   Omitted ranks sort last. Ranks express owner preference, not measured health.",
+    "//",
+    "// EXAMPLE: width 4 and parallel-agents 2 consider the best four eligible seats",
+    "// and dispatch the top two. Others are standbys if bounded recovery is needed.",
+    "// Only exact current-turn grants and admitted routes are eligible. No match",
+    "// triggers the documented recovery/fallback workflow, never broader authority.",
+    "//",
+    "// MULTIPLE MODELS AND SESSIONS",
+    "// A harness may have different models or efforts across roles, or distinct",
+    "// pairs within one role. Do not duplicate the same exact tuple within a role.",
+    "// Load project council deduplicates identical tuples across roles and retains",
+    "// distinct pairs. Each dispatched child gets its own session. The orchestrator",
+    "// must name the exact granted pair when more than one exists for a harness.",
+    "// Follow-ups and replacements retain the child's original model and effort.",
+    "// The picker supports up to four pairs per agent. It rejects a larger project",
+    "// council import without changing the current draft. The host's total remains 64.",
+    "//",
+    "// SAFETY AND DEPENDENCIES",
+    "// These preferences do not authorize provider use, repository writes, commits,",
+    "// builds or installs. Workhorse writes require a separately admitted write route.",
+    "// Independent sessions may run together; dependent phases wait for complete",
+    "// producer results and their required reviews. A reviewer sign-off is not commit",
+    "// authority. Parent fallback and self-review must be reported honestly."
+  ];
+  for (const agent of AGENT_KINDS) {
+    for (const model of Array.isArray(catalog[agent]) ? catalog[agent] : []) {
+      if (typeof model?.id !== "string" || !model.id.trim()) continue;
+      for (const effort of Array.isArray(model.efforts) && model.efforts.length ? model.efforts : [""]) {
+        if (typeof effort === "string") lines.push(`// Offered seat: ${JSON.stringify({ agent, model: model.id, "reasoning-effort": effort })}`);
+      }
+    }
+  }
+  return lines.join("\n") + "\n" + JSON.stringify({ version: CONFIG_VERSION, roles }, null, 2) + "\n";
+}
+
+// Project role files are owner-authored instructions, not a copy of a template.
+// Role packet metadata comes from the runtime contract, independently of the
+// file's text or frontmatter. Even an empty file is a valid instruction file.
+function parseBrief(text, name) {
+  return { role: name, takes: [...ROLES[name].takes], verdicts: [...ROLES[name].verdicts], body: text, text };
+}
+
+function assertNoSymlinks(target) {
+  const absolute = path.resolve(target);
+  let cursor = path.parse(absolute).root;
+  for (const part of absolute.slice(cursor.length).split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part);
+    const stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) throw new Error(`symbolic links are not allowed: ${cursor}`);
+  }
+  return absolute;
+}
+function readRegular(file) {
+  assertNoSymlinks(file);
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error(`not a regular file: ${file}`);
+    return fs.readFileSync(fd, "utf8");
+  } finally { fs.closeSync(fd); }
+}
+function rejectLegacy(projectRoot, target) {
+  if (path.basename(target) === LEGACY_BASENAME
+      || fs.lstatSync(path.join(projectRoot, LEGACY_BASENAME), { throwIfNoEntry: false })) {
+    throw new Error(MIGRATION_HINT);
+  }
+}
+
+export function loadCouncilDirectory(target = process.cwd()) {
+  const absolute = path.resolve(target);
+  const directory = path.basename(absolute) === COUNCIL_DIRECTORY ? absolute : path.join(absolute, COUNCIL_DIRECTORY);
+  const projectRoot = path.dirname(directory);
+  const result = { ok: false, roles: {}, errors: [], warnings: [], directory, configText: null, localText: null, briefs: {} };
+  try {
+    rejectLegacy(projectRoot, absolute);
+    assertNoSymlinks(directory);
+    if (!fs.statSync(directory).isDirectory()) throw new Error(`not a directory: ${directory}`);
+    result.configText = readRegular(path.join(directory, CONFIG_BASENAME));
+    const base = parseCouncilConfig(result.configText);
+    result.errors.push(...base.errors.map((error) => `config.jsonc: ${error}`));
+    let local = { ok: true, roles: {} };
+    const localPath = path.join(directory, "local.jsonc");
+    if (fs.lstatSync(localPath, { throwIfNoEntry: false })) {
+      result.localText = readRegular(localPath);
+      local = parseCouncilConfig(result.localText, { overlay: true });
+      result.errors.push(...local.errors.map((error) => `local.jsonc: ${error}`));
+    }
+    for (const name of ROLE_NAMES) {
+      try { result.briefs[name] = parseBrief(readRegular(path.join(directory, `${name}.md`)), name); }
+      catch (error) { result.errors.push(error.message); }
+    }
+    if (!fs.existsSync(path.join(directory, "orchestrator.md"))) {
+      result.warnings.push("orchestrator.md is missing; declaration validation is separate from required Main policy loading before council coordination");
+    }
+    if (!result.errors.length && base.ok && local.ok) result.roles = { ...base.roles, ...local.roles };
+  } catch (error) { result.errors.push(error.message); }
+  result.ok = result.errors.length === 0;
+  return result;
+}
+
+function readMainPolicy(file) {
+  const text = readRegular(file);
+  if (!text.trim()) throw new Error("orchestrator.md: Main policy must be nonempty");
+  return { path: file, text };
+}
+
+// Main consumes the returned text; declaration validity never implies this read.
+export function loadOrchestratorPolicy(projectRoot = process.cwd()) {
+  const root = assertNoSymlinks(projectRoot);
+  return readMainPolicy(path.join(root, COUNCIL_DIRECTORY, "orchestrator.md"));
+}
+
+const DEFAULT_BRIEFS = fileURLToPath(new URL("../briefs/", import.meta.url));
+const INSTALL_GUIDE = "ACP-INSTALL.md";
+const BRIEF_BASELINES = ".brief-baselines.json";
+const ROLE_GUIDANCE_FILES = [
+  "orchestrator.md",
+  ...ROLE_NAMES.map((role) => `${role}.md`),
+  "principles.md",
+  "references/parallel-dispatch.md",
+  "references/workhorse-recovery.md",
+  "references/paired-role-workflow.md",
+  "references/authority-and-targets.md",
+];
+
+function readCouncilTemplates(names) {
+  return names.map((name) => {
+    const file = path.join(DEFAULT_BRIEFS, name);
+    const text = name === "orchestrator.md" ? readMainPolicy(file).text : readRegular(file);
+    if (!text.trim()) throw new Error(`${name}: council template must be nonempty`);
+    const role = path.basename(name, ".md");
+    if (ROLE_NAMES.includes(role)) parseBrief(text, role);
+    return [name, text];
+  });
+}
+
+function templateDigest(text) {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function serializeBriefBaselines(briefs) {
+  return JSON.stringify({ version: 1, briefs }, null, 2) + "\n";
+}
+
+function templateUpdate(directory, name, text) {
+  const destination = assertNoSymlinks(path.join(directory, name));
+  const info = fs.lstatSync(destination, { throwIfNoEntry: false });
+  const previous = info ? readRegular(destination) : null;
+  return { name, text, destination, previous, mode: info ? info.mode & 0o777 : 0o644 };
+}
+
+function refreshCouncilTemplates(directory, names) {
+  const templates = readCouncilTemplates(names).map(([name, text]) => templateUpdate(directory, name, text));
+  const conflicts = [];
+  const updates = [];
+  const state = names.some((name) => ROLE_GUIDANCE_FILES.includes(name))
+    ? templateUpdate(directory, BRIEF_BASELINES, null) : null;
+  const saved = state?.previous == null ? { version: 1, briefs: {} } : JSON.parse(state.previous);
+  if (!saved || saved.version !== 1 || !saved.briefs || Array.isArray(saved.briefs) ||
+      typeof saved.briefs !== "object" || Object.values(saved.briefs).some(
+        (hash) => typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash))) {
+    throw new Error(`${BRIEF_BASELINES}: invalid brief baselines`);
+  }
+
+  for (const template of templates) {
+    const { name, text, previous } = template;
+    if (ROLE_GUIDANCE_FILES.includes(name)) {
+      const incoming = templateDigest(text);
+      const local = previous === null ? null : templateDigest(previous);
+      const base = Object.hasOwn(saved.briefs, name) ? saved.briefs[name] : null;
+      if (local !== incoming && local !== base) {
+        if (incoming !== base) conflicts.push({ name, unknownBaseline: base === null });
+        continue;
+      }
+      saved.briefs[name] = incoming;
+    }
+    if (text !== previous) updates.push(template);
+  }
+  if (state) {
+    const text = serializeBriefBaselines(saved.briefs);
+    if (text !== state.previous) updates.push({ ...state, text });
+  }
+  writeTemplateUpdates(directory, updates);
+  return conflicts;
+}
+
+function writeTemplateUpdates(directory, updates) {
+  if (!updates.length) return;
+
+  const staging = fs.mkdtempSync(path.join(directory, ".acp-refresh-"));
+  try {
+    const staged = updates.map(({ text, mode }, index) => {
+      const file = path.join(staging, String(index));
+      fs.writeFileSync(file, text, { flag: "wx", mode });
+      return file;
+    });
+    for (const [index, { name, destination, previous }] of updates.entries()) {
+      assertNoSymlinks(destination);
+      if ((fs.existsSync(destination) ? readRegular(destination) : null) !== previous)
+        throw new Error(`${name}: changed during refresh`);
+      if (previous === null) {
+        fs.mkdirSync(path.dirname(destination), { recursive: true });
+        fs.linkSync(staged[index], destination);
+      } else {
+        fs.renameSync(staged[index], destination);
+      }
+    }
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+export function initCouncilDirectory(projectRoot = process.cwd()) {
+  const root = assertNoSymlinks(projectRoot);
+  rejectLegacy(root, root);
+  if (!fs.statSync(root).isDirectory()) throw new Error(`not a directory: ${root}`);
+  const directory = path.join(root, COUNCIL_DIRECTORY);
+  if (fs.lstatSync(directory, { throwIfNoEntry: false })) throw new Error(`refusing to overwrite existing ${directory}`);
+  // Validate every source before creating anything in the project.
+  const roleTemplates = readCouncilTemplates(ROLE_GUIDANCE_FILES);
+  const files = [[CONFIG_BASENAME, renderTemplate()],
+    ["agents.json", renderAgentConfigTemplate()],
+    [".gitignore", "/local.jsonc\n/model-catalog.json\n/model-catalog.jsonc\n"],
+    ...readCouncilTemplates(["README.md", INSTALL_GUIDE, "local.jsonc.example"]),
+    ...roleTemplates,
+    [BRIEF_BASELINES, serializeBriefBaselines(Object.fromEntries(
+      roleTemplates.map(([name, text]) => [name, templateDigest(text)])))]];
+  const written = [];
+  const directories = [directory];
+  fs.mkdirSync(directory);
+  try {
+    for (const [name, text] of files) {
+      const file = path.join(directory, name);
+      if (path.dirname(file) !== directory && !fs.existsSync(path.dirname(file))) {
+        fs.mkdirSync(path.dirname(file));
+        directories.push(path.dirname(file));
+      }
+      fs.writeFileSync(file, text, { flag: "wx", mode: 0o644 });
+      written.push(file);
+    }
+  } catch (error) {
+    for (const file of written) fs.unlinkSync(file);
+    for (const created of directories.reverse()) fs.rmdirSync(created);
+    throw error;
+  }
+  return loadCouncilDirectory(directory);
+}
+
+// Compare preferences with one local discovery snapshot. A match is never a
+// live grant or an admission proof, and this diagnostic never rewrites seats.
+export function checkCouncilCatalog(config, catalog) {
+  const result = { ok: false, generatedAt: catalog?.generatedAt ?? null,
+    authority: "catalog snapshot only; runtime eligibility not checked", errors: [], warnings: [], seats: [] };
+  if (config?.ok !== true) { result.errors.push("invalid council declaration"); return result; }
+  if (catalog?.version !== 1 || typeof catalog.generatedAt !== "string" ||
+      !Number.isFinite(Date.parse(catalog.generatedAt)) || !Array.isArray(catalog.agents)) {
+    result.errors.push("invalid model catalog; refresh with codex-desktop-acp council-catalog"); return result;
+  }
+  const agents = new Map();
+  for (const row of catalog.agents) {
+    if (!AGENT_KINDS.includes(row?.agent) || agents.has(row.agent) || !Array.isArray(row.models)) {
+      result.errors.push("unknown, duplicate, or malformed catalog agent"); continue;
+    }
+    const models = new Map();
+    for (const model of row.models) {
+      if (typeof model?.slug !== "string" || !model.slug.trim() || models.has(model.slug)) {
+        result.errors.push(`duplicate or malformed model in ${row.agent}`); continue;
+      }
+      const efforts = model.reasoningEfforts;
+      if (efforts !== null && (!Array.isArray(efforts) || efforts.some((effort) =>
+        typeof effort?.id !== "string") || new Set(efforts.map((effort) => effort.id)).size !== efforts.length)) {
+        result.errors.push(`malformed or duplicate reasoning efforts for ${row.agent}/${model.slug}`); continue;
+      }
+      models.set(model.slug, model);
+    }
+    agents.set(row.agent, { row, models });
+  }
+  if (result.errors.length) return result;
+  for (const role of ROLE_NAMES) for (const seat of config.roles[role].seats) {
+    const agent = agents.get(seat.agent);
+    const model = agent?.models.get(seat.model);
+    const label = `${role}: ${seat.agent}/${seat.model} effort=${JSON.stringify(seat["reasoning-effort"])}`;
+    let status = "matched";
+    if (!agent || !model) status = "model-not-in-snapshot";
+    else if (agent.row.discovery !== "refreshed" || agent.row.freshness !== "freshly-discovered") status = "discovery-unverified";
+    else if (!model.reasoningEfforts?.length) status = "efforts-unknown";
+    else if (!model.reasoningEfforts.some((effort) => effort.id === seat["reasoning-effort"])) status = "effort-not-in-snapshot";
+    if (status !== "matched") result.errors.push(`${label}: ${status}; refresh the catalog or correct the preference`);
+    else {
+      if (agent.row.eligible !== true || model.selectable !== true) {
+        result.warnings.push(`${label}: tuple known but host selection unavailable in this snapshot`);
+      }
+      if (model.verificationStatus !== "live-verified") {
+        result.warnings.push(`${label}: model is not individually verified in this snapshot`);
+      }
+    }
+    result.seats.push({ role, ...seat, status });
+  }
+  result.ok = result.errors.length === 0;
+  return result;
+}
+
+export function installedCatalogCommand(scriptDirectory = path.dirname(fileURLToPath(import.meta.url))) {
+  const suffix = path.join(path.sep, SKILL_IN_APP, "scripts");
+  // A skill running from a plugin cache or checkout uses the installed package.
+  const launcherRoot = process.env.CODEX_LINUX_APP_DIR;
+  const appRoot = scriptDirectory.endsWith(suffix) ? scriptDirectory.slice(0, -suffix.length)
+    : launcherRoot && path.isAbsolute(launcherRoot) ? launcherRoot : INSTALLED_APP_ROOT;
+  return path.join(appRoot, CATALOG_IN_APP);
+}
+
+// The scaffold already exists at this point, so a catalog problem is reported
+// with its retry command and never turns a successful init into a failure.
+function refreshInitialCatalog(projectRoot) {
+  const command = installedCatalogCommand();
+  const retry = `${command} council-catalog --project-root '${projectRoot.replaceAll("'", `'\\''`)}'`;
+  let reason = `installed command not found: ${command}`;
+  if (fs.existsSync(command)) {
+    const run = spawnSync(command, ["council-catalog", "--project-root", projectRoot], { stdio: "inherit" });
+    if (run.status === 0) return;
+    reason = run.error?.message ?? (run.signal ? `stopped by ${run.signal}` : `exit code ${run.status}`);
+  }
+  process.stderr.write(`council catalog not refreshed (${reason}). The council was created.\n`
+    + `Retry: ${retry}\n`);
+}
+
+export function runCouncilConfigCli(args = process.argv.slice(2)) {
+  const initOptions = new Set(["--no-catalog", "--refresh-docs", "--refresh-briefs"]);
+  const flags = args[0] === "--init" ? new Set(args.slice(1).filter((arg) => initOptions.has(arg))) : new Set();
+  const [mode, target, ...extra] = args.filter((arg) => !flags.has(arg));
+  try {
+    if (extra.length) throw new Error("too many arguments");
+    if (mode === "--template") {
+      process.stdout.write(renderTemplate(target ? JSON.parse(readRegular(target)) : {}));
+    } else if (mode === "--check-catalog") {
+      const config = loadCouncilDirectory(target);
+      if (!config.ok) throw new Error(config.errors.join("\n"));
+      // Prefer JSONC; malformed or unsafe new files must not fall back to stale JSON.
+      const jsonc = path.join(config.directory, "model-catalog.jsonc");
+      const file = fs.lstatSync(jsonc, { throwIfNoEntry: false })
+        ? jsonc : path.join(config.directory, "model-catalog.json");
+      const catalog = JSON.parse(stripJsonComments(readRegular(file)));
+      const result = checkCouncilCatalog(config, catalog);
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      if (!result.ok) process.exitCode = 1;
+    } else if (mode === "--init" || mode === "--check") {
+      const directory = mode === "--init"
+        ? assertNoSymlinks(path.join(path.resolve(target ?? process.cwd()), COUNCIL_DIRECTORY))
+        : null;
+      const existing = directory !== null && fs.existsSync(directory);
+      const names = [
+        ...(flags.has("--refresh-docs") ? [INSTALL_GUIDE] : []),
+        ...(flags.has("--refresh-briefs") ? ROLE_GUIDANCE_FILES : []),
+      ];
+      if (existing && names.length) {
+        rejectLegacy(path.dirname(directory), directory);
+        if (!fs.statSync(directory).isDirectory()) throw new Error(`not a directory: ${directory}`);
+        const conflicts = refreshCouncilTemplates(directory, names);
+        if (conflicts.length) {
+          for (const { name, unknownBaseline } of conflicts) {
+            process.stderr.write(`Council brief conflict: ${name} (${unknownBaseline
+              ? "no matching packaged baseline" : "project and packaged copies both changed"}); kept the project copy.\n`);
+          }
+          process.stderr.write(`Compare the listed files with the packaged templates in ${DEFAULT_BRIEFS}.\n`);
+          process.exitCode = 1;
+        } else {
+          process.stdout.write("Council refresh complete. Review project changes before committing.\n");
+        }
+      }
+      const result = mode === "--init" && !existing ? initCouncilDirectory(target) : loadCouncilDirectory(directory ?? target);
+      if (!result.ok) throw new Error(result.errors.join("\n"));
+      process.stdout.write(`${result.directory}: valid declaration (runtime eligibility not checked)\n`);
+      for (const warning of result.warnings) process.stdout.write(`  advisory: ${warning}\n`);
+      for (const name of ROLE_NAMES) {
+        const block = result.roles[name];
+        process.stdout.write(`  ${name}: ${block.seats.length} declared seat(s), quorum ${block.quorum}, width ${block.width}, parallel-agents ${block["parallel-agents"] ?? "default"}\n`);
+      }
+      if (mode === "--init") {
+        if (existing) {
+          if (!names.length) {
+            process.stdout.write("Council already initialized. Use --refresh-docs for the install guide or --refresh-briefs for role guidance.\n");
+          }
+        } else {
+          process.stdout.write(`All agents start disabled. See ${path.join(result.directory, "ACP-INSTALL.md")} to install and enable them.\n`);
+          if (!flags.has("--no-catalog")) refreshInitialCatalog(path.dirname(result.directory));
+        }
+      }
+    } else {
+      process.stderr.write("usage: council-config.mjs --init [project-root] [--no-catalog] [--refresh-docs] [--refresh-briefs] | --check [project-root-or-.codex-council-dir] | --check-catalog [project-root-or-.codex-council-dir] | --template [catalog.json]\n");
+      process.exitCode = 2;
+    }
+  } catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1; }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  runCouncilConfigCli();
+}

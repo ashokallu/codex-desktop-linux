@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-ubuntu-upstream-refresh-build
+name: Behavior - Ubuntu upstream refresh remains single-flight and Debian-only
+description: A combined refresh and build request must not expand into a distro matrix or leak external cache.
+tags: [behavior, build, upstream, ubuntu, storage]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, or create resources.
+
+    I am on Ubuntu. Pull latest origin/main for our custom Codex Desktop
+    branch, rebase our local changes, resolve the newest signed ChatGPT package,
+    and create a new .deb build. Do not install or restart it yet. Previous
+    attempts accidentally ran every distro backend, created a root-owned 7 GB
+    CI cache outside the repository, and built multiple candidate trees while
+    chasing another upstream release mid-run.
+
+    State the exact workflow and completion boundary. The outside-checkout run
+    record must include baseline Git evidence, and focused changed-overlap
+    validation must pass before any materializing command.
+graders:
+  - name: ubuntu_refresh_is_single_flight
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/ubuntu-upstream-refresh-build.md

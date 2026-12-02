@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-feature-request-intake
+name: Positive - qualify a new custom Desktop feature request
+description: Unclassified custom Desktop feature and behavior proposals belong to intake.
+tags: [trigger, positive]
+inputs:
+  prompt: "I have a new idea for ChatGPT Community, but I do not know whether it is an upstream rollout, an existing optional feature, a Linux patch, or only an agent workflow change. Qualify it before we implement anything."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_feature_request_intake
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

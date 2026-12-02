@@ -9,14 +9,15 @@ source "$SCRIPT_DIR/linux-features/chronicle-skysight/shared-backend.sh"
 backend_binary="$(build_chronicle_skysight_backend)"
 native_binary="$INSTALL_DIR/resources/native/codex-record-replay-linux"
 plugin_template="$SCRIPT_DIR/linux-features/chronicle-skysight/plugin-template"
-plugin_dir="$INSTALL_DIR/resources/plugins/openai-bundled/plugins/chronicle-skysight"
+plugin_dir="$INSTALL_DIR/resources/plugins/openai-bundled/plugins/computer-history"
+legacy_plugin_dir="$INSTALL_DIR/resources/plugins/openai-bundled/plugins/chronicle-skysight"
 marketplace="$INSTALL_DIR/resources/plugins/openai-bundled/.agents/plugins/marketplace.json"
 
 mkdir -p "$(dirname "$native_binary")" "$(dirname "$plugin_dir")" "$(dirname "$marketplace")"
 cp "$backend_binary" "$native_binary"
 chmod 0755 "$native_binary"
 
-rm -rf "$plugin_dir"
+rm -rf "$plugin_dir" "$legacy_plugin_dir"
 cp -R "$plugin_template" "$plugin_dir"
 mkdir -p "$plugin_dir/bin"
 cp "$native_binary" "$plugin_dir/bin/codex-record-replay-linux"
@@ -33,10 +34,12 @@ try {
   marketplace = { plugins: [] };
 }
 if (!Array.isArray(marketplace.plugins)) marketplace.plugins = [];
-marketplace.plugins = marketplace.plugins.filter((plugin) => plugin?.name !== "chronicle-skysight");
+marketplace.plugins = marketplace.plugins.filter(
+  (plugin) => plugin?.name !== "computer-history" && plugin?.name !== "chronicle-skysight",
+);
 marketplace.plugins.push({
-  name: "chronicle-skysight",
-  source: { source: "local", path: "./plugins/chronicle-skysight" },
+  name: "computer-history",
+  source: { source: "local", path: "./plugins/computer-history" },
   policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" },
   category: "Productivity",
 });

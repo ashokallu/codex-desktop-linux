@@ -1,7 +1,7 @@
 {
   "id": "automation-extensions",
   "title": "Automation Extensions",
-  "description": "Optional multi-time scheduling and eager automation_update tool exposure.",
+  "description": "Optional multi-time scheduling, paused creation, secret-safe automation readback, and eager automation_update exposure.",
   "defaultEnabled": false,
   "catalogSubfeatures": [
     {

@@ -131,6 +131,24 @@ test("descriptor factories validate the fresh descriptor contract", () => {
   );
 });
 
+test("a descriptor order must be a finite number", () => {
+  // A fractional order takes the slot between two neighbours without
+  // renumbering them, so it is accepted.
+  assert.equal(mainBundlePatch({ id: "split", order: 150.5, apply: (source) => source }).order, 150.5);
+  for (const order of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, "150"]) {
+    assert.throws(
+      () => mainBundlePatch({ id: "bad-order", order, apply: (source) => source }),
+      /order must be a finite number/,
+      `order ${String(order)}`,
+    );
+    assert.throws(
+      () => normalizePatchDescriptors([{ id: "raw-bad-order", order, apply: (source) => source }]),
+      /order must be a finite number/,
+      `order ${String(order)}`,
+    );
+  }
+});
+
 test("missing required phase remains fail-closed", () => {
   const [descriptor] = normalizePatchDescriptors([mainBundlePatch({
     id: "required-main",

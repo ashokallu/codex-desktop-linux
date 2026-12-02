@@ -1,0 +1,37 @@
+{
+  "name": "acp-client",
+  "version": "0.1.0-linux-alpha7",
+  "description": "Orchestrate owner-selected ACP agents in Codex Desktop tasks.",
+  "author": {
+    "name": "avifenesh"
+  },
+  "homepage": "https://github.com/ilysenko/codex-desktop-linux",
+  "license": "MIT",
+  "keywords": [
+    "acp",
+    "agent-client-protocol",
+    "task-orchestration"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "ACP Client",
+    "shortDescription": "Coordinate selected ACP agents in tasks",
+    "longDescription": "Codex can plan, delegate bounded work to owner-selected ACP agents, inspect their activity and results, and integrate verified outcomes. The owner controls each turn's allowed agents and model, effort, and target choices.",
+    "developerName": "avifenesh",
+    "category": "Productivity",
+    "capabilities": [
+      "ACP child tasks",
+      "Agent orchestration",
+      "Project Codex Council setup"
+    ],
+    "websiteURL": "https://github.com/ilysenko/codex-desktop-linux",
+    "privacyPolicyURL": "https://openai.com/policies/row-privacy-policy/",
+    "termsOfServiceURL": "https://openai.com/policies/row-terms-of-use/",
+    "defaultPrompt": [
+      "Coordinate this task with my selected ACP agents",
+      "Set up Codex Council for this repo"
+    ],
+    "brandColor": "#5145B9",
+    "screenshots": []
+  }
+}

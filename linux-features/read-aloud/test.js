@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { drainStrategies } = require("../../scripts/patches/strategy-telemetry.js");
 const {
   applyAssistantRenderPatch,
   applyGeneralSettingsPatch,
@@ -1325,11 +1326,13 @@ test("assistant render patch rejects mixed patched and unpatched topology withou
   assert.notEqual(firstWrapperStart, -1);
   assert.notEqual(secondWrapperSeparator, -1);
   const mixed = `${patched.slice(0, firstWrapperStart)}${fixture.sourceTurnCall}${patched.slice(secondWrapperSeparator)}`;
+  drainStrategies();
   const { result, warnings } = captureWarnings(() => applyAssistantRenderPatch(mixed));
 
   assert.equal(result, mixed);
   assert.equal(matchesAssistantRuntimeContract(mixed), false);
   assert.equal(warnings.length, 1);
+  assert.deepEqual(drainStrategies(), [{ group: "assistant-runtime", strategy: "none" }]);
 });
 
 test("assistant runtime descriptor targets the current assistant render chunk by content", () => {
@@ -1441,6 +1444,8 @@ test("assistant runtime descriptor reports applied then already-applied for the 
     assert.doesNotMatch(patched, /codexLinuxReadAloudVersion/);
     assert.equal(firstReport.patches[0].status, "applied");
     assert.equal(secondReport.patches[0].status, "already-applied");
+    assert.deepEqual(firstReport.patches[0].strategies, [{ group: "assistant-runtime", strategy: "upstream" }]);
+    assert.deepEqual(secondReport.patches[0].strategies, [{ group: "assistant-runtime", strategy: "already-applied" }]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1810,3 +1815,29 @@ test(
     }
   },
 );
+
+test("an exited read-aloud child does not receive a group kill", () => {
+  const source = fs.readFileSync(path.join(__dirname, "patch.js"), "utf8");
+  const start = source.indexOf("function codexLinuxReadAloudStop()");
+  const marker = "return codexLinuxReadAloudReport({stopped:!0})}";
+  const end = source.indexOf(marker, start);
+  assert.ok(start >= 0 && end > start);
+  const fnSource = source.slice(start, end + marker.length).replace(/\\`/g, "`");
+  const stop = new Function(
+    "codexLinuxReadAloudProc",
+    "codexLinuxReadAloudReport",
+    "process",
+    `${fnSource}\nreturn codexLinuxReadAloudStop();`,
+  );
+  const report = (value) => value;
+  const exitedKills = [];
+  const exited = { pid: 4242, exitCode: 0, signalCode: null, kill() { exitedKills.push("child"); } };
+  const exitedResult = stop(exited, report, { kill() { exitedKills.push("group"); } });
+  assert.deepEqual(exitedKills, []);
+  assert.equal(exitedResult.stopped, true);
+  const liveKills = [];
+  const live = { pid: 4242, exitCode: null, signalCode: null };
+  const liveResult = stop(live, report, { kill(pid, signal) { liveKills.push([pid, signal]); } });
+  assert.deepEqual(liveKills, [[-4242, "SIGTERM"]]);
+  assert.equal(liveResult.stopped, true);
+});

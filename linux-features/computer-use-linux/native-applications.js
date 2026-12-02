@@ -1,9 +1,15 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+const { escapeRegExp, findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+const { countBindingUses } = require("./unified.js");
+
 const MARKER = "/* linux-native-applications */";
-// The desktop-services factory owns one inline native metadata provider and
-// publishes that same binding to the fetch handler.
-const FACTORY = /(?<binding>[A-Za-z_$][\w$]*)=function\(\)\{(?<patched>\/\* linux-native-applications \*\/if\("linux"===process\.platform\)return codexLinuxNativeApplications\(\);)?(?<original>if\("darwin"===process\.platform\|\|"win32"===process\.platform\)return\{getByBundleId:async (?<id>[\w$]+)=>await [\w$]+\(\k<id>\)\?\?await (?:\(0,[\w$.]+\)|[\w$.]+)\(\k<id>\),list:[\w$.]+,getIcon:async\(\{appPath:(?<app>[\w$]+),size:(?<size>[\w$]+)\}\)=>"medium"===\k<size>\?\{iconSmall:null,iconMedium:await [\w$]+\(\k<app>\)\}:\{iconSmall:await [\w$]+\(\k<app>\)\}\})\}\(\)/g;
+// The rspack main process initializes the fetch handler's metadata service with
+// an inline factory expression in a class field.
+const FACTORY_BODY = String.raw`(?<patched>\/\* linux-native-applications \*\/if\("linux"===process\.platform\)return codexLinuxNativeApplications\(\);)?(?<original>if\("darwin"===process\.platform\|\|"win32"===process\.platform\)return\{getByBundleId:async (?<id>[\w$]+)=>await [\w$]+\(\k<id>\)\?\?await (?:\(0,[\w$.]+\)|[\w$.]+)\(\k<id>\),list:[\w$.]+,getIcon:async\(\{appPath:(?<app>[\w$]+),size:(?<size>[\w$]+)\}\)=>"medium"===\k<size>\?\{iconSmall:null,iconMedium:await [\w$]+\(\k<app>\)\}:\{iconSmall:await [\w$]+\(\k<app>\)\}\})`;
+const LEGACY_FACTORY = new RegExp(`nativeApplications=\\(function\\(\\)\\{${FACTORY_BODY}\\}\\)\\(\\)`, "g");
+const DESKTOP_FACTORY = new RegExp(`(?<variable>[\\w$]+)=function\\(\\)\\{${FACTORY_BODY}\\}\\(\\)`, "g");
 // Chunk files are CommonJS modules, so the injected runtime uses Node's require.
 const DEPENDENCIES = {
   childProcessVar: "codexLinuxNativeApplicationsChildProcess",
@@ -27,7 +33,7 @@ function linuxNativeDesktopAppsHelper({ childProcessVar, fsVar, osVar, pathVar }
     `function codexLinuxNativeDesktopAppsDesktopScore(e,t){let n=[t.app_id,t.wm_class,t.name].map(codexLinuxNativeDesktopAppsNorm).filter(Boolean),r=codexLinuxNativeDesktopAppsNorm(e.id),i=codexLinuxNativeDesktopAppsNorm(e.startupWmClass),a=codexLinuxNativeDesktopAppsNorm(e.name);let o=0;for(let e of n){r===e&&(o=Math.max(o,90));r===\`\${e}.desktop\`&&(o=Math.max(o,90));r.endsWith(\`.\${e}\`)&&(o=Math.max(o,70));i===e&&(o=Math.max(o,100));a===e&&(o=Math.max(o,45))}return o}`,
     `function codexLinuxNativeDesktopAppsDesktopFor(e,t){let n=null,r=0;for(let i of t){let t=codexLinuxNativeDesktopAppsDesktopScore(i,e);t>r&&(n=i,r=t)}return n}`,
     `function codexLinuxNativeDesktopAppsTitle(e){let t=String(e??\`\`).trim().split(/[._-]+/).filter(Boolean).map(e=>e.charAt(0).toUpperCase()+e.slice(1)).join(\` \`);return t||\`Desktop app\`}`,
-    `function codexLinuxNativeDesktopAppsCandidate(e,t){let n=codexLinuxNativeDesktopAppsDesktopFor(e,t),r=String(e.app_id??\`\`).trim(),i=String(e.wm_class??\`\`).trim(),a=n?.id||r||i||(e.pid!=null?\`pid:\${e.pid}\`:\`\`);if(!a)return null;let o=n?.name||codexLinuxNativeDesktopAppsTitle(r||i||e.name||e.title),s=n?.path||\`linux:\${a}\`;return{bundleId:a,appPath:s,displayName:o,description:e.title?\`Window: \${e.title}\`:\`Linux desktop app\`,iconSmall:\`\`,linuxAppId:r||null,wmClass:i||null,pid:e.pid??null,windowId:e.window_id??null,focused:e.focused===!0,backend:e.backend??null,clientType:e.client_type??null}}`,
+    `function codexLinuxNativeDesktopAppsCandidate(e,t){let n=codexLinuxNativeDesktopAppsDesktopFor(e,t),r=String(e.app_id??\`\`).trim(),i=String(e.wm_class??\`\`).trim(),a=n?.id||r||i||(e.pid!=null?\`pid:\${e.pid}\`:\`\`);if(!a)return null;let o=n?.name||codexLinuxNativeDesktopAppsTitle(r||i||e.name||e.title),s=n?.path||\`linux:\${a}\`;return{bundleId:a,appPath:s,displayName:o,description:e.title?\`Window: \${e.title}\`:\`Linux desktop app\`,iconSmall:\`\`,windowId:e.window_id??null,focused:e.focused===!0}}`,
     `function codexLinuxNativeDesktopAppsAdd(e,t){if(t==null)return;let n=codexLinuxNativeDesktopAppsNorm(t.bundleId||t.appPath||t.displayName),r=e.get(n);if(r==null||t.focused&&!r.focused||r.appPath.startsWith(\`linux:\`)&&!t.appPath.startsWith(\`linux:\`))e.set(n,t)}`,
     `function codexLinuxNativeDesktopAppsFromWindows(e,t){let n=new Map;for(let r of Array.isArray(e)?e:[])codexLinuxNativeDesktopAppsAdd(n,codexLinuxNativeDesktopAppsCandidate(r,t));return[...n.values()].sort((e,t)=>Number(t.focused)-Number(e.focused)||e.displayName.localeCompare(t.displayName)).slice(0,20)}`,
     `async function codexLinuxNativeDesktopApps(){let e=codexLinuxNativeDesktopAppsRun([\`windows\`]),t=codexLinuxNativeDesktopAppsDesktopEntries(),n=codexLinuxNativeDesktopAppsFromWindows(e?.windows,t);return{apps:n}}`,
@@ -53,32 +59,74 @@ function runtimeSource() {
 }
 
 function applyNativeApplicationsPatch(source) {
-  const fail = () => { throw new Error("Linux native Applications contract drift: missing, duplicate, or partial native metadata owner"); };
-  const downstream = [...source.matchAll(/nativeApplications:this\.desktopServices\.nativeApplications/g)];
-  const owners = [...source.matchAll(FACTORY)];
-  if (downstream.length === 0 && owners.length === 0) {
+  const fail = () => { recordStrategy("native-applications", "none"); throw new Error("Linux native Applications contract drift: missing, duplicate, or partial native metadata owner"); };
+  const legacyExposures = [...source.matchAll(/nativeApplications:this\.fetchHandler\.nativeApplications/g)];
+  const desktopExposures = [...source.matchAll(/nativeApplications:this\.desktopServices\.nativeApplications/g)];
+  const assignments = [...source.matchAll(/(?<![\w$.])nativeApplications=/g)];
+  const properties = [...source.matchAll(/nativeApplications:(?!this\.)([\w$]+)/g)];
+  if (legacyExposures.length === 0 && desktopExposures.length === 0 && assignments.length === 0 && properties.length === 0) {
     // Only the chunk holding the fetch handler owns this metadata service.
     console.warn("WARN: Could not find the native Applications metadata owner - skipping Linux native Applications patch");
     return source;
   }
-  if (owners.length !== 1 || downstream.length !== 1) fail();
-  const owner = owners[0];
-  const binding = owner.groups.binding.replace(/[$]/g, "\\$");
-  const published = [...source.matchAll(new RegExp(`nativeApplications:${binding},workspaceRoots:`, "g"))];
-  if (published.length !== 1) fail();
+  const legacyOwners = [...source.matchAll(LEGACY_FACTORY)];
+  const desktopOwners = [...source.matchAll(DESKTOP_FACTORY)];
+  const legacy = legacyOwners.length === 1 && legacyExposures.length === 1 && assignments.length === 1 &&
+    desktopExposures.length === 0 && properties.length === 0 && desktopOwners.length === 0;
+  let desktop = false;
+  if (desktopOwners.length === 1 && desktopExposures.length === 1 && legacyOwners.length === 0 &&
+      legacyExposures.length === 0 && assignments.length === 0 && properties.length === 1) {
+    // The current factory is a local in the function that creates desktop
+    // services. Verify the same binding is returned and exposed downstream.
+    const serviceOwners = [...source.matchAll(/this\.desktopServices=function\(\{/g)];
+    if (serviceOwners.length === 1) {
+      const parameterOpen = serviceOwners[0].index + "this.desktopServices=function(".length;
+      const parameterClose = findMatchingBrace(source, parameterOpen);
+      const bodyOpen = parameterClose + 2;
+      const bodyClose = source.slice(parameterClose, bodyOpen + 1) === "}){" ? findMatchingBrace(source, bodyOpen) : -1;
+      const owner = desktopOwners[0];
+      if (bodyClose > bodyOpen && owner.index > bodyOpen && owner.index < bodyClose &&
+          properties[0].index > owner.index && properties[0].index < bodyClose &&
+          properties[0][1] === owner.groups.variable) {
+        const body = source.slice(bodyOpen, bodyClose + 1);
+        desktop = countBindingUses(body, owner.groups.variable) === 2;
+      }
+    }
+    // Some bundles define the desktop-services factory as a named function
+    // and assign its result to the handler instead of invoking it inline.
+    if (!desktop && serviceOwners.length === 0) {
+      const owner = desktopOwners[0];
+      const declarations = [...source.slice(0, owner.index).matchAll(/function (?<name>[A-Za-z_$][\w$]*)\([^{}]*\)\{/g)].reverse();
+      for (const declaration of declarations) {
+        const open = declaration.index + declaration[0].length - 1;
+        const close = findMatchingBrace(source, open);
+        if (close <= properties[0].index) continue;
+        const name = declaration.groups.name;
+        const assignments = [...source.matchAll(new RegExp(`this\\.desktopServices=${escapeRegExp(name)}\\(`, "g"))];
+        const body = source.slice(open, close + 1);
+        desktop = assignments.length === 1 && properties[0].index > owner.index &&
+          properties[0][1] === owner.groups.variable && countBindingUses(body, owner.groups.variable) === 2;
+        break;
+      }
+    }
+  }
+  if (!legacy && !desktop) fail();
+  const owner = legacy ? legacyOwners[0] : desktopOwners[0];
   const runtime = runtimeSource();
   const markerCount = source.split(MARKER).length - 1;
   const runtimeCount = source.split(runtime).length - 1;
   if (owner.groups.patched != null) {
     if (markerCount !== 1 || runtimeCount !== 1) fail();
+    recordStrategy("native-applications", "already-applied");
     return source;
   }
   if (markerCount !== 0 || runtimeCount !== 0 || source.includes("codexLinuxNativeApplications") || source.includes("codexLinuxNativeDesktopApps(")) fail();
-  const insertAt = owner.index + owner[0].indexOf("function(){") + "function(){".length;
+  const insertAt = owner.index + (legacy ? "nativeApplications=(function(){".length : `${owner.groups.variable}=function(){`.length);
   const patched = source.slice(0, insertAt) +
     `${MARKER}if("linux"===process.platform)return codexLinuxNativeApplications();` +
     source.slice(insertAt);
   // Top-level declarations in a CommonJS chunk are visible to its module factories.
+  recordStrategy("native-applications", "upstream");
   return runtime + patched;
 }
 

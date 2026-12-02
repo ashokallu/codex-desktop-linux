@@ -1,8 +1,12 @@
 "use strict";
 
+const { rspackModules } = require("../../scripts/patches/lib/rspack-modules.js");
+
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+
 const fs = require("node:fs");
 const path = require("node:path");
-const { findMainProcessChunks, listWebviewScriptAssets } = require("../../scripts/patches/lib/assets.js");
+const { listWebviewScriptAssets } = require("../../scripts/patches/lib/assets.js");
 const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
 
 const DEVICE_KEY_CLIENT_MARKER = "codexLinuxRemoteControlDeviceKeyClient";
@@ -46,18 +50,35 @@ const REMOTE_CONTROL_LOAD_GATE_PATCHED =
   /(?<prefix>(?:[A-Za-z_$][\w$]*:)?function)(?: (?<functionName>[A-Za-z_$][\w$]*))?\(\)\{return codexLinuxRemoteControlLoadGateEnabled\(\)\|\|\(0,(?<gateHook>[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*)\)\("1042620455"\)\}function codexLinuxRemoteControlLoadGateEnabled\(\)\{/gu;
 const REMOTE_CONTROL_LOAD_GATE_PATCHED_INLINE =
   /(?<prefix>[A-Za-z_$][\w$]*:function)\(\)\{return codexLinuxRemoteControlLoadGateEnabled\(\)\|\|\(0,(?<gateHook>[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*)\)\("1042620455"\);function codexLinuxRemoteControlLoadGateEnabled\(\)\{/gu;
+const REMOTE_CONTROL_LOAD_GATE_BINDING = /(?<binding>[A-Za-z_$][\w$]*)="1042620455",/gu;
+
+function boundRemoteControlLoadGate(source) {
+  const bindings = [...source.matchAll(REMOTE_CONTROL_LOAD_GATE_BINDING)];
+  if (bindings.length !== 1) return null;
+  const owner = rspackModules(source).find(module => module.start < bindings[0].index && bindings[0].index < module.end);
+  if (!owner?.body.includes('"features.remote_connections"')) return null;
+  const binding = bindings[0].groups.binding.replace(/[$]/g, "\\$");
+  const marker = REMOTE_CONTROL_LOAD_GATE_MARKER;
+  const gate = new RegExp(`mC:function\\(\\)\\{return(?<patched> ${marker}\\(\\)\\|\\|)?` +
+    `\\(0,[\\w$]+\\.[\\w$]+\\)\\(${binding}\\)` +
+    `(?<helper>;function ${marker}\\(\\)\\{return"undefined"!=typeof navigator&&navigator\\.userAgent\\.includes\\("Linux"\\)\\})?\\}`, "g");
+  const matches = [...owner.body.matchAll(gate)];
+  if (matches.length !== 1 || Boolean(matches[0].groups.patched) !== Boolean(matches[0].groups.helper)) return null;
+  return { text: matches[0][0], index: owner.start + matches[0].index, patched: Boolean(matches[0].groups.patched) };
+}
 const REMOTE_MOBILE_REASONING_SUMMARY_MARKER = "codexLinuxRemoteMobileReasoningSummaryNone";
 const REMOTE_MOBILE_CONVERSATION_HYDRATION_MARKER =
   "codexLinuxRemoteMobileConversationHydration";
-const REMOTE_CONTROL_ENABLEMENT_BRIDGE_MARKER = "codexLinuxRemoteControlEnablementBridge";
 const REMOTE_CONTROL_ENABLE_FOR_HOST_PARAMS_MARKER = "codexLinuxRemoteControlEnableForHostParams";
+const REMOTE_CONTROL_ENABLEMENT_BRIDGE_MARKER = "codexLinuxRemoteControlEnablementBridge";
+
 const REMOTE_CONTROL_AUTO_CONNECT_CLEANUP_MARKER = "codexLinuxRemoteControlAutoConnectCleanup";
-const REMOTE_MOBILE_ACTIVE_STATUS_MARKER = "codexLinuxRemoteMobileActiveStatus";
 const REMOTE_CONTROL_STATUS_READ_GUARD_MARKER = "codexLinuxRemoteControlShouldReadStatus";
 const REMOTE_CONTROL_STATUS_WAIT_MARKER = "codexLinuxRemoteControlStatusWaitMs";
 const REMOTE_CONTROL_REVOKE_SETUP_RESET_MARKER = "codexLinuxRemoteControlResetMobileSetupAfterRevoke";
 const REMOTE_CONTROL_VISIBILITY_MARKER = "codexLinuxRemoteControlVisibilityEnabled";
 const REMOTE_CONTROL_UI_VISIBILITY_MARKER = "codexLinuxRemoteControlUiVisibilityEnabled";
+const REMOTE_MOBILE_ACTIVE_STATUS_MARKER = "codexLinuxRemoteMobileActiveStatus";
 const REMOTE_CONTROL_COPY_MARKER = "codexLinuxRemoteControlCopy";
 const REMOTE_MOBILE_APP_SERVER_REMOTE_CONTROL_MARKER = "codexLinuxRemoteMobileLocalAppServerArgs";
 const REMOTE_MOBILE_APP_SERVER_BASE_ARGS_NEEDLE = '["-c","features.code_mode_host=true"]';
@@ -237,9 +258,11 @@ function deviceKeyPatchState(source) {
 function applyLinuxRemoteControlDeviceKeyPatch(source) {
   const state = deviceKeyPatchState(source);
   if (state.kind === "patched") {
+    recordStrategy("linux-remote-control-device-key", "already-applied");
     return source;
   }
   if (state.kind !== "current") {
+    recordStrategy("linux-remote-control-device-key", "none");
     if (source.includes(DEVICE_KEY_CLIENT_MARKER) || source.includes(DEVICE_KEY_ADDON_MARKER)) {
       console.warn("WARN: Found incomplete Linux remote-control device-key patch - refusing partial state");
     } else {
@@ -259,11 +282,17 @@ function applyLinuxRemoteControlDeviceKeyPatch(source) {
     ? source.slice(0, construction.index) + patchedConstruction + source.slice(constructionEnd)
     : null;
   if (withConstruction == null) {
+    recordStrategy("linux-remote-control-device-key", "none");
     console.warn("WARN: Remote-control device-key client is constructed before its provider - skipping Linux remote-control device-key patch");
     return source;
   }
   const patched = withConstruction.slice(0, providerStart) + providerSource + withConstruction.slice(providerStart);
-  return deviceKeyPatchState(patched).kind === "patched" ? patched : source;
+  if (deviceKeyPatchState(patched).kind !== "patched") {
+    recordStrategy("linux-remote-control-device-key", "none");
+    return source;
+  }
+  recordStrategy("linux-remote-control-device-key", "upstream");
+  return patched;
 }
 
 const REMOTE_CONTROL_KEY_MATERIAL_403_MESSAGE =
@@ -285,6 +314,7 @@ function applyLinuxRemoteControlClientRevocationRecoveryPatch(source) {
     match.groups.checks.split("||").includes(messageCheck(REMOTE_CONTROL_KEY_MATERIAL_403_MESSAGE, match.groups.error)),
   );
   if (predicates.length !== 1) {
+    recordStrategy("linux-remote-control-client-revocation-recovery", "none");
     console.warn(
       `WARN: Expected one remote-control recoverable error predicate, found ${predicates.length} - skipping revoked-client recovery patch`,
     );
@@ -297,16 +327,32 @@ function applyLinuxRemoteControlClientRevocationRecoveryPatch(source) {
     .map((message) => messageCheck(message, error))
     .filter((check) => !existing.includes(check));
   if (missing.length === 0) {
+    recordStrategy("linux-remote-control-client-revocation-recovery", "already-applied");
     return source;
   }
   const start = predicate.index + 1;
-  return source.slice(0, start) + [checks, ...missing].join("||") + source.slice(start + checks.length);
+  const patched = source.slice(0, start) + [checks, ...missing].join("||") +
+    source.slice(start + checks.length);
+  recordStrategy("linux-remote-control-client-revocation-recovery", "upstream");
+  return patched;
 }
 
 function applyLinuxRemoteMobileAppServerRemoteControlPatch(source) {
+  if (!supportedStartupArgumentConsumers(source)) return source;
   return applyLinuxRemoteMobileStartupCommandArgsGuard(
     applyLinuxRemoteMobileAppServerRemoteControlLaunchPatch(source),
   );
+}
+
+function supportedStartupArgumentConsumers(source) {
+  const matches = [...source.matchAll(REMOTE_MOBILE_APP_SERVER_STARTUP_ARGS_PATTERN)];
+  if (matches.length <= 1) return true;
+  if (matches.length !== 2) return false;
+  // Current upstream has one local launch and one WSL launch. Both use the
+  // same arguments; the helper is a no-op on the Windows host used for WSL.
+  const contexts = matches.map((match) => source.slice(Math.max(0, match.index - 120), match.index));
+  return contexts.some((prefix) => /return\{executablePath:[\w$]+\.executablePath,args:\[$/u.test(prefix)) &&
+    contexts.some((prefix) => /let [\w$]+=\[$/u.test(prefix));
 }
 
 function applyLinuxRemoteMobileStartupCommandArgsGuard(source) {
@@ -316,6 +362,8 @@ function applyLinuxRemoteMobileStartupCommandArgsGuard(source) {
   ) {
     return source;
   }
+  const startupArgs = [...source.matchAll(REMOTE_MOBILE_APP_SERVER_STARTUP_ARGS_PATTERN)];
+  if (startupArgs.length === 0 || !supportedStartupArgumentConsumers(source)) return source;
   const guarded = source.replace(
     REMOTE_MOBILE_APP_SERVER_STARTUP_ARGS_PATTERN,
     (_match, launch, options) =>
@@ -363,6 +411,8 @@ function applyLinuxRemoteMobileAppServerRemoteControlLaunchPatch(source) {
     return source;
   }
 
+  // Patch the argument consumer as well as the normal server-argument producer.
+  // The one-shot args are appended here, after the producer has already run.
   const launchReturn = launchReturnMatches[0];
   const functionIndex = source.lastIndexOf("function ", launchReturn.index);
   const nextFunctionIndex = source.indexOf("}function", functionIndex);
@@ -403,9 +453,8 @@ function applyLinuxRemoteMobileAppServerRemoteControlExtractedAppPatch(extracted
   const filePath = path.join(extractedDir, ".vite", "build", "app-server-host.js");
   if (!fs.existsSync(filePath)) {
     const reason = "missing app-server utility-host bundle";
-    console.warn(
-      `WARN: ${reason} - skipping remote mobile app-server remote-control patch`,
-    );
+    console.warn(`WARN: ${reason} - skipping remote mobile app-server remote-control patch`);
+    recordStrategy("linux-remote-mobile-app-server-remote-control", "none");
     return { matched: 0, changed: 0, reason };
   }
   const source = fs.readFileSync(filePath, "utf8");
@@ -413,11 +462,16 @@ function applyLinuxRemoteMobileAppServerRemoteControlExtractedAppPatch(extracted
   if (!hasLinuxRemoteMobileLocalAppServerRemoteControlPatch(patched)) {
     const reason = "incomplete app-server utility-host remote-control patch";
     console.warn(`WARN: ${reason}`);
+    recordStrategy("linux-remote-mobile-app-server-remote-control", "none");
     return { matched: 0, changed: 0, reason };
   }
-  if (patched === source) return { matched: 1, changed: 0 };
-  fs.writeFileSync(filePath, patched, "utf8");
-  return { matched: 1, changed: 1 };
+  const changed = Number(patched !== source);
+  if (changed) fs.writeFileSync(filePath, patched, "utf8");
+  recordStrategy(
+    "linux-remote-mobile-app-server-remote-control",
+    changed > 0 ? "upstream" : "already-applied",
+  );
+  return { matched: 1, changed };
 }
 
 // Global-state key of the mobile setup completion flag (upstream
@@ -469,11 +523,15 @@ function applyLinuxRemoteControlClientRevokeSetupResetPatch(source) {
     const calls = source.split(`${REMOTE_CONTROL_REVOKE_SETUP_RESET_MARKER}(`).length - 1;
     if (calls !== 2) {
       console.warn("WARN: Found an incomplete remote-control revoke setup-reset patch - skipping setup reset patch");
+      recordStrategy("linux-remote-control-client-revoke-setup-reset", "none");
+    } else {
+      recordStrategy("linux-remote-control-client-revoke-setup-reset", "already-applied");
     }
     return source;
   }
   const contract = revokeSetupResetContract(source);
   if (contract == null) {
+    recordStrategy("linux-remote-control-client-revoke-setup-reset", "none");
     console.warn("WARN: Could not find remote-control revoke success handler - skipping setup reset patch");
     return source;
   }
@@ -486,8 +544,10 @@ function applyLinuxRemoteControlClientRevokeSetupResetPatch(source) {
   const replacement =
     `onRevoked:${clientIdVar}=>{${queryVar}.setData(${dataVar}=>${REMOTE_CONTROL_REVOKE_SETUP_RESET_MARKER}(${dataVar},${clientIdVar},${localClientVar})),${queryVar}.invalidate()}`;
   const helperAt = factory.bodyStart + (source.startsWith('"use strict";', factory.bodyStart) ? '"use strict";'.length : 0);
-  return source.slice(0, helperAt) + helper + source.slice(helperAt, revoke.index) + replacement +
+  const patched = source.slice(0, helperAt) + helper + source.slice(helperAt, revoke.index) + replacement +
     source.slice(revoke.index + needle.length);
+  recordStrategy("linux-remote-control-client-revoke-setup-reset", "upstream");
+  return patched;
 }
 
 // The gate bridge component reads the remote-control rollout gate and pushes
@@ -551,55 +611,58 @@ function validateLinuxRemoteControlAutoConnectContract(extractedDir) {
     fs.existsSync(buildDir) ? fs.readdirSync(buildDir).filter((name) => name.endsWith(".js")).sort() : [],
     /setAutoConnect\((?<params>[A-Za-z_$][\w$]*)\)\{return this\.(?<service>[A-Za-z_$][\w$]*)\.setRemoteConnectionAutoConnect\(\k<params>\.hostId,\k<params>\.autoConnect\)\}/u,
   );
-  const callerMatches = findSemanticMatches(
-    path.join(extractedDir, "webview", "assets"),
-    listWebviewScriptAssets(extractedDir),
-    /async function [A-Za-z_$][\w$]*\((?<choice>[A-Za-z_$][\w$]*)\)\{let (?<service>[A-Za-z_$][\w$]*)=[A-Za-z_$][\w$]*\.appServices\.remoteConnections;if\(null==\k<service>\)throw Error\("Remote connections are unavailable"\);return \k<service>\.setAutoConnect\(\k<choice>\)\}/u,
-  );
-  const currentServiceOwnerMatches = findSemanticMatches(
-    buildDir,
-    fs.existsSync(buildDir) ? fs.readdirSync(buildDir).filter((name) => name.endsWith(".js")).sort() : [],
-    /async setRemoteControlEnabled\([A-Za-z_$][\w$]*\)\{[\s\S]{0,1000}?"Remote control connections are unavailable"[\s\S]{0,1000}?\}getState\([A-Za-z_$][\w$]*\)\{return this\.[A-Za-z_$][\w$]*\.appServerConnectionState\([A-Za-z_$][\w$]*\)\}setAutoConnect\((?<params>[A-Za-z_$][\w$]*)\)\{return this\.(?<service>[A-Za-z_$][\w$]*)\.setRemoteConnectionAutoConnect\(\k<params>\.hostId,\k<params>\.autoConnect\)\}/u,
-  );
-  const callerCount = callerMatches.length + currentServiceOwnerMatches.length;
+  const assets = path.join(extractedDir, "webview", "assets");
+  const scripts = listWebviewScriptAssets(extractedDir);
+  const callerMatches = [
+    ...findSemanticMatches(assets, scripts,
+      /async function [A-Za-z_$][\w$]*\((?<choice>[A-Za-z_$][\w$]*)\)\{let (?<service>[A-Za-z_$][\w$]*)=[A-Za-z_$][\w$]*\.appServices\.remoteConnections;if\(null==\k<service>\)throw Error\("Remote connections are unavailable"\);return \k<service>\.setAutoConnect\(\k<choice>\)\}/u),
+    ...findSemanticMatches(assets, scripts,
+      /async function [A-Za-z_$][\w$]*\((?<choice2>[A-Za-z_$][\w$]*)\)\{let\{hostId:(?<host>[A-Za-z_$][\w$]*),autoConnect:(?<auto>[A-Za-z_$][\w$]*)\}=\k<choice2>,(?<service2>[A-Za-z_$][\w$]*)=[A-Za-z_$][\w$]*\.appServices\.remoteConnections;if\(null==\k<service2>\)throw Error\("Remote connections are unavailable"\);return \k<service2>\.setAutoConnect\(\{hostId:\k<host>,autoConnect:\k<auto>\}\)\}/u),
+  ];
+  const callerCount = callerMatches.length;
   if (serviceMatches.length !== 1 || callerCount !== 1) {
+    recordStrategy("linux-remote-control-auto-connect-contract", "none");
     const reason = `could not uniquely resolve upstream auto-connect service and caller (service=${serviceMatches.length}, caller=${callerCount})`;
     console.warn(`WARN: ${reason}`);
     return { matched: false, changed: false, reason };
   }
+  recordStrategy("linux-remote-control-auto-connect-contract", "upstream-native");
   return { matched: true, changed: false };
 }
 
 function matchesLinuxRemoteControlLoadGateContract(source) {
+  if (boundRemoteControlLoadGate(source)) return true;
   return [...source.matchAll(REMOTE_CONTROL_LOAD_GATE_NEEDLE)].length +
     [...source.matchAll(REMOTE_CONTROL_LOAD_GATE_PATCHED)].length +
     [...source.matchAll(REMOTE_CONTROL_LOAD_GATE_PATCHED_INLINE)].length === 1;
 }
 
-const REMOTE_CONTROL_CONFIG_FALLBACK =
-  /function ([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*)\)\{if\(!0===\2\?\.\["features\.remote_connections"\]\)return!0;let ([A-Za-z_$][\w$]*)=\2\?\.features;return null==\4\|\|"object"!=typeof \4\|\|Array\.isArray\(\4\)\?\3:Object\.getOwnPropertyDescriptor\(\4,"remote_connections"\)\?\.value===!0\|\|\3\}/gu;
-
 function applyLinuxRemoteControlLoadGatePatch(source) {
+  const bound = boundRemoteControlLoadGate(source);
+  if (bound) {
+    const helper = `function ${REMOTE_CONTROL_LOAD_GATE_MARKER}(){return"undefined"!=typeof navigator&&navigator.userAgent.includes("Linux")}`;
+    const markers = source.split(REMOTE_CONTROL_LOAD_GATE_MARKER).length - 1;
+    if (bound.patched && markers === 2) {
+      recordStrategy("linux-remote-control-load-gate", "already-applied");
+      return source;
+    }
+    if (markers !== 0) return source;
+    const replacement = bound.text.replace("return", `return ${REMOTE_CONTROL_LOAD_GATE_MARKER}()||`).slice(0, -1) + ";" + helper + "}";
+    recordStrategy("linux-remote-control-load-gate", "upstream");
+    return source.slice(0, bound.index) + replacement + source.slice(bound.index + bound.text.length);
+  }
   const pristine = [...source.matchAll(REMOTE_CONTROL_LOAD_GATE_NEEDLE)];
   const patched = [
     ...source.matchAll(REMOTE_CONTROL_LOAD_GATE_PATCHED),
     ...source.matchAll(REMOTE_CONTROL_LOAD_GATE_PATCHED_INLINE),
   ];
   const markers = source.split(REMOTE_CONTROL_LOAD_GATE_MARKER).length - 1;
-  const configFallbacks = [...source.matchAll(REMOTE_CONTROL_CONFIG_FALLBACK)];
-  if (pristine.length === 0 && patched.length === 0 && markers === 0 && configFallbacks.length === 1) {
-    return source.replace(
-      REMOTE_CONTROL_CONFIG_FALLBACK,
-      (match) => match.replace(
-        "{if(",
-        `{if("undefined"!=typeof navigator&&navigator.userAgent.includes("Linux"))return!0;/*${REMOTE_CONTROL_LOAD_GATE_MARKER}*/if(`,
-      ),
-    );
+  if (pristine.length === 0 && patched.length === 1 && markers === 2) {
+    recordStrategy("linux-remote-control-load-gate", "already-applied");
+    return source;
   }
-  if (pristine.length === 0 && patched.length === 0 && markers === 1 &&
-      source.includes('navigator.userAgent.includes("Linux"))return!0;')) return source;
-  if (pristine.length === 0 && patched.length === 1 && markers === 2) return source;
   if (pristine.length !== 1 || patched.length !== 0 || markers !== 0) {
+    recordStrategy("linux-remote-control-load-gate", "none");
     console.warn("WARN: Could not find unique remote-control loader rollout gate - skipping Linux remote-control load gate patch");
     return source;
   }
@@ -610,7 +673,9 @@ function applyLinuxRemoteControlLoadGatePatch(source) {
   const replacement = functionName == null
     ? `${declaration}(){return ${REMOTE_CONTROL_LOAD_GATE_MARKER}()||(0,${gateHook})("1042620455");${helper}}`
     : `${declaration}(){return ${REMOTE_CONTROL_LOAD_GATE_MARKER}()||(0,${gateHook})("1042620455")}${helper}`;
-  return source.slice(0, match.index) + replacement + source.slice(match.index + match[0].length);
+  const patchedSource = source.slice(0, match.index) + replacement + source.slice(match.index + match[0].length);
+  recordStrategy("linux-remote-control-load-gate", "upstream");
+  return patchedSource;
 }
 
 // The main process syncs experimental feature enablement to every connected
@@ -636,9 +701,13 @@ function applyLinuxRemoteControlFeatureSyncPatch(source) {
   const patched = [...source.matchAll(remoteControlFeatureSyncPattern(true))];
   const helpers = source.split(REMOTE_CONTROL_FEATURE_SYNC_HELPER).length - 1;
   const markers = source.split(REMOTE_CONTROL_FEATURE_SYNC_MARKER).length - 1;
-  if (pristine.length === 0 && patched.length === 1 && helpers === 1 && markers === 2) return source;
+  if (pristine.length === 0 && patched.length === 1 && helpers === 1 && markers === 2) {
+    recordStrategy("linux-remote-control-feature-sync", "already-applied");
+    return source;
+  }
   if (pristine.length !== 1 || patched.length !== 0 || markers !== 0 ||
       !source.includes("async sendEnablement(") || !source.includes(".remote_plugin=")) {
+    recordStrategy("linux-remote-control-feature-sync", "none");
     console.warn(
       "WARN: Could not find unique app-server experimental feature enablement sync - skipping Linux remote-control feature sync patch",
     );
@@ -653,7 +722,9 @@ function applyLinuxRemoteControlFeatureSyncPatch(source) {
   // visible to every module factory in the chunk.
   const strict = '"use strict";';
   const insertAt = withSync.startsWith(strict) ? strict.length : 0;
-  return withSync.slice(0, insertAt) + REMOTE_CONTROL_FEATURE_SYNC_HELPER + withSync.slice(insertAt);
+  const patchedSource = withSync.slice(0, insertAt) + REMOTE_CONTROL_FEATURE_SYNC_HELPER + withSync.slice(insertAt);
+  recordStrategy("linux-remote-control-feature-sync", "upstream");
+  return patchedSource;
 }
 
 // rspack duplicates the visibility module into every async chunk that uses
@@ -667,15 +738,19 @@ function remoteControlVisibilityContract(source) {
   const [, , stateVar, slingshotVar, body] = owner;
   const current =
     `return ${slingshotVar}&&(${stateVar}?.available??!0)&&${stateVar}?.accessRequired!==!0`;
-  const patchedMarker = `${REMOTE_CONTROL_VISIBILITY_MARKER}(?:\\*/\\*${REMOTE_CONTROL_UI_VISIBILITY_MARKER})?`;
-  const patchedPattern = new RegExp(
-    `^let ([A-Za-z_$][\\w$]*)=typeof navigator!=\`undefined\`&&navigator\\.userAgent\\.includes\\(\`Linux\`\\);` +
-      `/\\*${patchedMarker}\\*/return\\(\\1\\|\\|${escapeRegExp(slingshotVar)}\\)&&` +
-      `\\(\\1\\|\\|\\(${escapeRegExp(stateVar)}\\?\\.available\\?\\?!0\\)\\)&&` +
-      `${escapeRegExp(stateVar)}\\?\\.accessRequired!==!0$`,
-    "u",
+  const linuxVar = body.match(
+    /^let ([A-Za-z_$][\w$]*)=typeof navigator!=`undefined`&&navigator\.userAgent\.includes\(`Linux`\);/u,
+  )?.[1];
+  const patchedBody = linuxVar == null ? null :
+    `let ${linuxVar}=typeof navigator!=\`undefined\`&&navigator.userAgent.includes(\`Linux\`);` +
+    `/*${REMOTE_CONTROL_VISIBILITY_MARKER}*/return(${linuxVar}||${slingshotVar})&&` +
+    `(${linuxVar}||(${stateVar}?.available??!0))&&${stateVar}?.accessRequired!==!0`;
+  const uiPatchedBody = patchedBody?.replace(
+    `/*${REMOTE_CONTROL_VISIBILITY_MARKER}*/`,
+    `/*${REMOTE_CONTROL_VISIBILITY_MARKER}*//*${REMOTE_CONTROL_UI_VISIBILITY_MARKER}*/`,
   );
-  const state = body === current ? "current" : patchedPattern.test(body) ? "patched" : null;
+  const state = body === current ? "current" :
+    body === patchedBody || body === uiPatchedBody ? "patched" : null;
   if (state == null) return null;
 
   return {
@@ -690,10 +765,14 @@ function remoteControlVisibilityContract(source) {
 function applyLinuxRemoteControlVisibilityPatch(source) {
   const contract = remoteControlVisibilityContract(source);
   if (contract == null) {
-    console.warn("WARN: Could not find unique remote-control visibility gate - skipping Linux remote-control visibility patch");
+    recordStrategy("linux-remote-control-visibility", "none");
+    if (source.includes("remoteControlConnectionsState") || source.includes(REMOTE_CONTROL_VISIBILITY_MARKER)) {
+      console.warn("WARN: Could not find unique remote-control visibility gate - skipping Linux remote-control visibility patch");
+    }
     return source;
   }
   if (contract.state === "patched") {
+    recordStrategy("linux-remote-control-visibility", "already-applied");
     return source;
   }
 
@@ -704,6 +783,7 @@ function applyLinuxRemoteControlVisibilityPatch(source) {
     `let ${linux}=typeof navigator!=\`undefined\`&&navigator.userAgent.includes(\`Linux\`);` +
     `/*${REMOTE_CONTROL_VISIBILITY_MARKER}*/return(${linux}||${slingshotVar})&&` +
     `(${linux}||(${stateVar}?.available??!0))&&${stateVar}?.accessRequired!==!0`;
+  recordStrategy("linux-remote-control-visibility", "upstream");
   return source.slice(0, bodyIndex) + replacement + source.slice(bodyIndex + body.length);
 }
 
@@ -724,8 +804,10 @@ function applyLinuxRemoteControlCopyPatch(source) {
   const { patched, changed } = replaceLinuxRemoteControlCopy(source);
   if (!changed) {
     if (hasMarker) {
+      recordStrategy("linux-remote-control-copy", "already-applied");
       return source;
     }
+    recordStrategy("linux-remote-control-copy", "none");
     if (
       !source.includes("this Mac") &&
       !source.includes("Keep this Mac awake") &&
@@ -738,6 +820,7 @@ function applyLinuxRemoteControlCopyPatch(source) {
     console.warn("WARN: Could not find remote-control Mac copy - skipping Linux remote-control copy patch");
     return source;
   }
+  recordStrategy("linux-remote-control-copy", "upstream");
   return hasMarker ? patched : `/*${REMOTE_CONTROL_COPY_MARKER}*/${patched}`;
 }
 
@@ -745,6 +828,15 @@ function applyLinuxRemoteControlSettingsUxPatch(source) {
   let patched = replaceLinuxRemoteControlCopy(source).patched;
   patched = applyLinuxRemoteControlOutboundTabGatePatch(patched);
 
+  if (patched === source) {
+    const alreadyApplied = source.includes(REMOTE_CONTROL_OUTBOUND_TAB_GATE_MARKER);
+    recordStrategy(
+      "linux-remote-control-settings-ux",
+      alreadyApplied ? "already-applied" : "none",
+    );
+    return patched;
+  }
+  recordStrategy("linux-remote-control-settings-ux", "upstream");
   return patched;
 }
 
@@ -754,16 +846,15 @@ function applyLinuxRemoteControlOutboundTabGatePatch(source) {
   }
 
   const gates = [...source.matchAll(/([A-Za-z_$][\w$]*)=\(0,[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\)\("782640499"\)/gu)];
-  const currentGate = /(?<state>[A-Za-z_$][\w$]*)&&!?(?<getter>[A-Za-z_$][\w$]*)\((?<gate>[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*),(?<id>[A-Za-z_$][\w$]*)\)&&(?<items>[A-Za-z_$][\w$]*)\.push\((?<route>[A-Za-z_$][\w$]*)\("access-other-devices",(?<platform>[A-Za-z_$][\w$]*)\)\)/gu;
-  const current = [...source.matchAll(currentGate)].filter((match) =>
-    source.includes(`let ${match.groups.id}="782640499"`),
-  );
-  if (gates.length === 0 && current.length === 1) {
-    const match = current[0];
-    const g = match.groups;
-    return source.slice(0, match.index) +
-      `${g.state}&&/*${REMOTE_CONTROL_OUTBOUND_TAB_GATE_MARKER}*/(typeof navigator!=\`undefined\`&&navigator.userAgent.includes(\`Linux\`)||!${g.getter}(${g.gate},${g.id}))&&${g.items}.push(${g.route}("access-other-devices",${g.platform}))` +
-      source.slice(match.index + match[0].length);
+  if (gates.length === 0 && source.includes('"settings.remoteConnections.tabs.accessOtherDevices"')) {
+    const bindings = [...source.matchAll(/(?<gate>[\w$]+)="782640499",/gu)];
+    if (bindings.length === 1) {
+      const gate = escapeRegExp(bindings[0].groups.gate);
+      const predicate = new RegExp(`(?<=&&)![\\w$]+\\([\\w$]+\\.[\\w$]+,${gate}\\)(?=&&[\\w$]+\\.push\\([\\w$]+\\("access-other-devices",[\\w$]+\\)\\))`, "gu");
+      const consumers = [...source.matchAll(predicate)];
+      if (consumers.length === 1) return source.replace(predicate, match =>
+        `(/*${REMOTE_CONTROL_OUTBOUND_TAB_GATE_MARKER}*/typeof navigator!=="undefined"&&navigator.userAgent.includes("Linux")||${match})`);
+    }
   }
   if (gates.length !== 1) {
     console.warn("WARN: Could not find unique remote-control outbound tab gate - skipping Linux outbound tab gate patch");
@@ -791,6 +882,7 @@ function applyLinuxRemoteControlOutboundTabGatePatch(source) {
 // refreshes when the window becomes visible, focused, online, or resumes.
 function applyLinuxRemoteConnectionsRefreshPatch(source) {
   if (source.includes(REMOTE_CONNECTIONS_REFRESH_MARKER)) {
+    recordStrategy("linux-remote-connections-refresh", "already-applied");
     return source;
   }
 
@@ -804,16 +896,17 @@ function applyLinuxRemoteConnectionsRefreshPatch(source) {
     matches = [...source.matchAll(modernEffectPattern)];
     modern = matches.length === 1;
   }
-  if (matches.length !== 1) {
+  if (matches.length !== 1 || (modern && source.includes("codexLinuxRemoteConnectionsRefreshTick"))) {
     console.warn("WARN: Could not find unique remote-connections auto-refresh effect - skipping Linux remote-connections refresh patch");
     return source;
   }
 
+  const match = matches[0];
   const needle = matches[0][0];
   const effectVar = matches[0][1];
   const abortVar = matches[0][2];
   const pendingVar = matches[0][3];
-  const refreshVar = modern ? "codexLinuxRemoteConnectionsRefresh" : matches[0][4];
+  const refreshVar = modern ? "codexLinuxRemoteConnectionsRefreshTick" : matches[0][4];
   const intervalVar = modern ? matches[0][4] : matches[0][6];
   const refreshEventVar = modern ? matches[0][5] : matches[0][5];
   const replacement =
@@ -831,35 +924,19 @@ function applyLinuxRemoteConnectionsRefreshPatch(source) {
     `window.removeEventListener(\`online\`,${REMOTE_CONNECTIONS_REFRESH_MARKER}),` +
     `window.removeEventListener(\`resume\`,${REMOTE_CONNECTIONS_REFRESH_MARKER})}}`;
 
-  return source.slice(0, matches[0].index) + replacement + source.slice(matches[0].index + needle.length);
+  const patchedSource = source.slice(0, match.index) + replacement +
+    source.slice(match.index + needle.length);
+  recordStrategy("linux-remote-connections-refresh", "upstream");
+  return patchedSource;
 }
 
 // rspack chunks hold many module factories keyed by hashed ids:
 // `__webpack_modules__={abCd(e,t,n){...},...}`. Returns the body bounds of the
 // factory that contains `index`, so injected helpers share its module scope.
 function moduleFactoryAt(source, index) {
-  const objectStart = source.indexOf("__webpack_modules__={");
-  if (objectStart === -1) return null;
-  const header = /([A-Za-z0-9_$]+|"[^"]*")(?:(?:\(([A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*){0,2})?\))|(?::(\()?function\(([A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*){0,2})?\)))\{/y;
-  let cursor = objectStart + "__webpack_modules__={".length;
-  while (cursor < source.length) {
-    header.lastIndex = cursor;
-    const match = header.exec(source);
-    if (!match) return null;
-    const open = cursor + match[0].length - 1;
-    const end = findMatchingBrace(source, open);
-    if (end === -1) return null;
-    if (index > open && index < end) {
-      return { bodyStart: open + 1, end, require: (match[2] ?? match[4] ?? "").split(",")[2] ?? null };
-    }
-    cursor = end + 1;
-    if (match[3] != null && source[cursor] === ")") cursor += 1;
-    if (source[cursor] !== ",") return null;
-    cursor += 1;
-  }
-  return null;
+  const owner = rspackModules(source).find(module => index > module.start && index < module.end - 1);
+  return owner ? { bodyStart: owner.start + 1, end: owner.end - 1, require: owner.params[2] ?? null } : null;
 }
-
 const REMOTE_USER_INPUT_REQUEST_HELPER =
   "function codexLinuxRemoteHasUserInputRequest(e){try{return Array.isArray(e)&&e.some(e=>e?.method===`item/tool/requestUserInput`||e?.method===`item/tool/requestOptionPicker`||e?.method===`item/tool/requestSetupCodexContextPicker`||e?.method===`item/tool/call`&&(e?.params?.tool===`request_onboarding_input`||e?.params?.tool===`request_option_picker`||e?.params?.tool===`setup_codex_context_picker`||e?.params?.tool===`setup_codex_step`))}catch{return!1}}";
 const REMOTE_TERMINAL_STATUS_PATTERN =
@@ -886,11 +963,13 @@ function applyLinuxRemoteTerminalStatusRecoveryPatch(source) {
   const helpers = source.split(REMOTE_USER_INPUT_REQUEST_HELPER).length - 1;
   if (terminal.length === 0 && patchedTerminal.length === 1 && calls.length === 0 &&
       patchedCalls.length === 2 && pending.length === 1 && pristinePending.length === 0 && helpers > 0) {
+    recordStrategy("linux-remote-terminal-status-recovery", "already-applied");
     return source;
   }
   if (terminal.length !== 1 || patchedTerminal.length !== 0 || calls.length !== 2 || patchedCalls.length !== 0 ||
       pending.length !== 1 || pristinePending.length !== 1 || helpers !== 0 ||
       source.includes("codexLinuxRemoteTerminalStatus")) {
+    recordStrategy("linux-remote-terminal-status-recovery", "none");
     console.warn(
       "WARN: Could not find unique remote terminal status, pending-request, and caller contracts - skipping Linux remote terminal status recovery patch",
     );
@@ -925,6 +1004,7 @@ function applyLinuxRemoteTerminalStatusRecoveryPatch(source) {
   for (const index of [...calls.map((call) => call.index), pristinePending[0].index]) {
     const factory = moduleFactoryAt(source, index);
     if (factory == null) {
+      recordStrategy("linux-remote-terminal-status-recovery", "none");
       console.warn("WARN: Remote terminal status caller is outside an rspack module factory - skipping Linux remote terminal status recovery patch");
       return source;
     }
@@ -935,23 +1015,25 @@ function applyLinuxRemoteTerminalStatusRecoveryPatch(source) {
     edits.push({ index: at, length: 0, replacement: REMOTE_USER_INPUT_REQUEST_HELPER });
   }
   edits.sort((left, right) => right.index - left.index);
-  return edits.reduce(
+  const patchedSource = edits.reduce(
     (patched, edit) => patched.slice(0, edit.index) + edit.replacement + patched.slice(edit.index + edit.length),
     source,
   );
+  recordStrategy("linux-remote-terminal-status-recovery", "upstream");
+  return patchedSource;
 }
-
 const REMOTE_CONTROL_STATUS_READ_HELPER =
   `function ${REMOTE_CONTROL_STATUS_READ_GUARD_MARKER}(e){return !(typeof navigator!=\`undefined\`&&navigator.userAgent.includes(\`Linux\`)&&typeof e==\`string\`&&(e.startsWith(\`remote-ssh\`)||e.startsWith(\`remote-control:\`)))}`;
 
 function remoteControlStatusReadPattern(patched = false) {
   const I = DEVICE_KEY_IDENT;
   const guard = patched ? `${REMOTE_CONTROL_STATUS_READ_GUARD_MARKER}\\(\\k<host>\\)\\?` : "";
+  const localHelper = patched ? `(?:${escapeRegExp(REMOTE_CONTROL_STATUS_READ_HELPER)})?` : "";
   const blocked = patched
     ? `:\\(\\k<active>\\(\\)&&\\k<setter>\\(\\k<store>,\\k<host>,\\{status:\\x60disabled\\x60,available:!1,accessRequired:!1\\}\\),void 0\\)`
     : "";
   return new RegExp(
-    String.raw`function (?<fn>${I})\((?<store>${I}),(?<host>${I}),(?<client>${I}),(?<current>${I})\)\{let (?<resolved>${I});if\(\(0,${I}\.${I}\)\(\k<host>\)\)return\(\)=>\{\}` +
+    String.raw`function(?: (?<fn>${I}))?\((?<store>${I}),(?<host>${I}),(?<client>${I}),(?<current>${I})\)\{${localHelper}let (?<resolved>${I});if\(\(0,${I}\.${I}\)\(\k<host>\)\)return\(\)=>\{\}` +
       String.raw`;let (?<abort>${I})=new AbortController,(?<active>${I})=\(\)=>!\k<abort>\.signal\.aborted&&\(\k<current>\?\.\(\)\?\?!0\),(?<initial>${I})=\k<store>\.get\((?<atom>${I}),\k<host>\)` +
       String.raw`,(?<subscription>${I})=\k<client>\.subscribe\(\{type:"notification",key:\{hostId:\k<host>\},methods:"remoteControl/status/changed",listener:\(\{params:(?<params>${I})\}\)=>\{\k<active>\(\)&&(?<setter>${I})\(\k<store>,\k<host>,\k<params>\)\}\}\)` +
       String.raw`,(?<cleanup>${I})=\(\)=>\{\k<abort>\.signal\.aborted\|\|\(\k<abort>\.abort\(\),\k<subscription>\[Symbol\.dispose\]\(\),\k<resolved>\?\.\[Symbol\.dispose\]\(\)\)\}` +
@@ -970,6 +1052,7 @@ function applyLinuxRemoteControlStatusReadGuardPatch(source) {
   const helperCount = source.split(REMOTE_CONTROL_STATUS_READ_HELPER).length - 1;
   const markerCount = source.split(REMOTE_CONTROL_STATUS_READ_GUARD_MARKER).length - 1;
   if (pristine.length === 0 && patched.length === 1 && helperCount === 1 && markerCount === 2) {
+    recordStrategy("linux-remote-control-status-read-guard", "already-applied");
     return source;
   }
   if (
@@ -1028,6 +1111,7 @@ function applyLinuxRemoteControlStatusReadGuardPatch(source) {
     }
   }
   if (pristine.length !== 1 || patched.length !== 0 || markerCount !== 0) {
+    recordStrategy("linux-remote-control-status-read-guard", "none");
     console.warn("WARN: Could not find unique complete remote-control status subscription - skipping Linux remote-control status guard patch");
     return source;
   }
@@ -1035,9 +1119,13 @@ function applyLinuxRemoteControlStatusReadGuardPatch(source) {
   const { host, active, setter, store, read } = match.groups;
   const guardedRead = `${REMOTE_CONTROL_STATUS_READ_GUARD_MARKER}(${host})?${read}:` +
     `(${active}()&&${setter}(${store},${host},{status:\`disabled\`,available:!1,accessRequired:!1}),void 0)`;
-  // The helper is a statement-level declaration in the subscription's module.
-  return source.slice(0, match.index) + REMOTE_CONTROL_STATUS_READ_HELPER +
-    match[0].replace(read, guardedRead) + source.slice(match.index + match[0].length);
+  recordStrategy("linux-remote-control-status-read-guard", "upstream");
+  // Anonymous rspack exports need the helper inside the function body.
+  const replacement = match[0].replace(read, guardedRead);
+  return match.groups.fn
+    ? source.slice(0, match.index) + REMOTE_CONTROL_STATUS_READ_HELPER + replacement + source.slice(match.index + match[0].length)
+    : source.slice(0, match.index) + replacement.replace("{", "{" + REMOTE_CONTROL_STATUS_READ_HELPER) +
+      source.slice(match.index + match[0].length);
 }
 
 const REMOTE_CONTROL_STATUS_WAIT_PATTERN =
@@ -1047,20 +1135,25 @@ function applyLinuxRemoteControlStatusWaitPatch(source) {
   const markers = source.split(REMOTE_CONTROL_STATUS_WAIT_MARKER).length - 1;
   const matches = [...source.matchAll(REMOTE_CONTROL_STATUS_WAIT_PATTERN)];
   if (markers === 1 && matches.length === 0) {
+    recordStrategy("linux-remote-control-status-wait", "already-applied");
     return source;
   }
   if (markers !== 0 || matches.length !== 1 || !source.includes('methods:"remoteControl/status/changed"')) {
+    recordStrategy("linux-remote-control-status-wait", "none");
     console.warn("WARN: Could not find unique remote-control status wait timeout - skipping Linux remote-control status wait patch");
     return source;
   }
-  return source.replace(
+  const patched = source.replace(
     REMOTE_CONTROL_STATUS_WAIT_PATTERN,
     `$1typeof navigator!=\`undefined\`&&navigator.userAgent.includes(\`Linux\`)?3e4:5e3/*${REMOTE_CONTROL_STATUS_WAIT_MARKER}*/)`,
   );
+  recordStrategy("linux-remote-control-status-wait", "upstream");
+  return patched;
 }
 
 function applyLinuxRemoteControlEnablementBridgePatch(source) {
   if (!matchesLinuxRemoteControlEnablementBridgeContract(source)) {
+    recordStrategy("linux-remote-control-enablement-bridge", "none");
     console.warn(
       `WARN: Could not uniquely resolve current remote-control enablement bridge owner (owners=${findLinuxRemoteControlEnablementOwners(source).length}) - skipping Linux remote-control bridge patch`,
     );
@@ -1068,8 +1161,12 @@ function applyLinuxRemoteControlEnablementBridgePatch(source) {
   }
   const [owner] = findLinuxRemoteControlEnablementOwners(source);
   const { gate, enabled, bridge } = owner.groups;
-  if (bridge != null) return source;
+  if (bridge != null) {
+    recordStrategy("linux-remote-control-enablement-bridge", "already-applied");
+    return source;
+  }
   if (source.includes(REMOTE_CONTROL_ENABLEMENT_BRIDGE_MARKER)) {
+    recordStrategy("linux-remote-control-enablement-bridge", "none");
     console.warn("WARN: Found an incomplete remote-control enablement bridge patch - skipping Linux remote-control bridge patch");
     return source;
   }
@@ -1077,7 +1174,9 @@ function applyLinuxRemoteControlEnablementBridgePatch(source) {
   const needleIndex = owner.index + owner[0].lastIndexOf(needle);
   const replacement =
     `let ${enabled}=${gate}||/*${REMOTE_CONTROL_ENABLEMENT_BRIDGE_MARKER}*/typeof navigator!=\`undefined\`&&navigator.userAgent.includes(\`Linux\`);return `;
-  return source.slice(0, needleIndex) + replacement + source.slice(needleIndex + needle.length);
+  const patched = source.slice(0, needleIndex) + replacement + source.slice(needleIndex + needle.length);
+  recordStrategy("linux-remote-control-enablement-bridge", "upstream");
+  return patched;
 }
 
 const REMOTE_CONTROL_ENABLE_FOR_HOST_PATTERN =
@@ -1088,43 +1187,52 @@ const REMOTE_CONTROL_ENABLE_FOR_HOST_PATTERN =
 function applyLinuxRemoteControlEnableForHostParamsPatch(source) {
   const markers = source.split(REMOTE_CONTROL_ENABLE_FOR_HOST_PARAMS_MARKER).length - 1;
   const matches = [...source.matchAll(REMOTE_CONTROL_ENABLE_FOR_HOST_PATTERN)];
-  if (markers === 1 && matches.length === 0) return source;
+  if (markers === 1 && matches.length === 0) {
+    recordStrategy("linux-remote-control-enable-for-host-params", "already-applied");
+    return source;
+  }
   if (markers !== 0 || matches.length !== 1) {
+    recordStrategy("linux-remote-control-enable-for-host-params", "none");
     console.warn("WARN: Could not find unique remote-control enable-for-host request - skipping Linux remote-control host params patch");
     return source;
   }
-  return source.replace(
+  const patched = source.replace(
     REMOTE_CONTROL_ENABLE_FOR_HOST_PATTERN,
     `$1void 0/*${REMOTE_CONTROL_ENABLE_FOR_HOST_PARAMS_MARKER}*/)`,
   );
+  recordStrategy("linux-remote-control-enable-for-host-params", "upstream");
+  return patched;
 }
 
 const REMOTE_MOBILE_ACTIVE_STATUS_PATTERN =
   /function\(\{latestTurnStatus:([A-Za-z_$][\w$]*),resumeState:([A-Za-z_$][\w$]*),streamRole:([A-Za-z_$][\w$]*),threadRuntimeStatus:([A-Za-z_$][\w$]*)\}\)\{return null==\3\?"needs_resume"===\2\?"needs-resume":"read-only":"follower"===\3\.role\?"follower":\4\?\.type==="active"\|\|"inProgress"===\1\?"active":"inactive"\}/gu;
-const REMOTE_MOBILE_HISTORY_STATUS_PATTERN =
-  /function\(\{latestTurnStatus:([A-Za-z_$][\w$]*),resumeState:([A-Za-z_$][\w$]*),historyAttached:([A-Za-z_$][\w$]*),threadRuntimeStatus:([A-Za-z_$][\w$]*)\}\)\{return \3\?\4\?\.type==="active"\|\|"inProgress"===\1\?"active":"inactive":"needs_resume"===\2\?"needs-resume":"read-only"\}/gu;
+const REMOTE_MOBILE_ATTACHED_STATUS_PATTERN =
+  /function\(\{latestTurnStatus:([\w$]+),resumeState:([\w$]+),historyAttached:([\w$]+),threadRuntimeStatus:([\w$]+)\}\)\{return \3\?\4\?\.type==="active"\|\|"inProgress"===\1\?"active":"inactive":"needs_resume"===\2\?"needs-resume":"read-only"\}/gu;
 
 // Mobile-started turns on the local host have no stream role yet; report them
 // as active from the runtime status instead of "needs resume"/"read-only".
 function applyLinuxRemoteMobileActiveStatusPatch(source) {
   const markers = source.split(REMOTE_MOBILE_ACTIVE_STATUS_MARKER).length - 1;
-  const matches = [...source.matchAll(REMOTE_MOBILE_ACTIVE_STATUS_PATTERN)];
-  const historyMatches = [...source.matchAll(REMOTE_MOBILE_HISTORY_STATUS_PATTERN)];
-  if (markers === 0 && matches.length === 0 && historyMatches.length === 1) {
-    return source.replace(
-      REMOTE_MOBILE_HISTORY_STATUS_PATTERN,
-      `function({latestTurnStatus:$1,resumeState:$2,historyAttached:$3,threadRuntimeStatus:$4}){/*${REMOTE_MOBILE_ACTIVE_STATUS_MARKER}*/return $4?.type==="active"||"inProgress"===$1?"active":$3?"inactive":"needs_resume"===$2?"needs-resume":"read-only"}`,
-    );
+  const matches = [...source.matchAll(REMOTE_MOBILE_ACTIVE_STATUS_PATTERN), ...source.matchAll(REMOTE_MOBILE_ATTACHED_STATUS_PATTERN)];
+  if (markers === 1 && matches.length === 0) {
+    recordStrategy("linux-remote-mobile-active-status", "already-applied");
+    return source;
   }
-  if (markers === 1 && matches.length === 0) return source;
   if (markers !== 0 || matches.length !== 1) {
+    recordStrategy("linux-remote-mobile-active-status", "none");
     console.warn("WARN: Could not find unique active-status renderer - skipping remote mobile active-status patch");
     return source;
   }
-  return source.replace(
-    REMOTE_MOBILE_ACTIVE_STATUS_PATTERN,
-    `function({latestTurnStatus:$1,resumeState:$2,streamRole:$3,threadRuntimeStatus:$4}){/*${REMOTE_MOBILE_ACTIVE_STATUS_MARKER}*/return $3?.role==="follower"?"follower":$4?.type==="active"||"inProgress"===$1?"active":null==$3?"needs_resume"===$2?"needs-resume":"read-only":"inactive"}`,
-  );
+  const [match] = matches;
+  const active = `${match[4]}?.type==="active"||"inProgress"===${match[1]}`;
+  const inactiveOrReadOnly = `"needs_resume"===${match[2]}?"needs-resume":"read-only"`;
+  const result = match[0].includes("historyAttached:")
+    ? `${active}?"active":${match[3]}?"inactive":${inactiveOrReadOnly}`
+    : `${match[3]}?.role==="follower"?"follower":${active}?"active":null==${match[3]}?${inactiveOrReadOnly}:"inactive"`;
+  const patched = source.replace(match[0], () =>
+    match[0].slice(0, match[0].indexOf("return ")) + `/*${REMOTE_MOBILE_ACTIVE_STATUS_MARKER}*/return ${result}}`);
+  recordStrategy("linux-remote-mobile-active-status", "upstream");
+  return patched;
 }
 
 // Upstream discovers unknown conversations only on cloud hosts and only for
@@ -1133,20 +1241,38 @@ function applyLinuxRemoteMobileActiveStatusPatch(source) {
 // item/completed notifications until the thread is hydrated.
 function remoteMobileConversationHydrationGuardPattern({ patched = false, flags = "u" } = {}) {
   const I = DEVICE_KEY_IDENT;
-  const methods = patched
-    ? `(?:/\\*${REMOTE_MOBILE_CONVERSATION_HYDRATION_MARKER}\\*/)?` +
-      `\\("turn/started"===(?<notification>${I})\\.method\\|\\|"turn/completed"===\\k<notification>\\.method\\|\\|` +
-      `"local"===this\\.manager\\.getHostId\\(\\)&&\\("item/started"===\\k<notification>\\.method\\|\\|` +
-      `"item/completed"===\\k<notification>\\.method\\)\\)`
+  const marker = patched
+    ? `\\/\\*${REMOTE_MOBILE_CONVERSATION_HYDRATION_MARKER}\\*\\/`
+    : "";
+  // Upstream now discovers a conversation only for turn level events and only
+  // for a cloud or remote control host. A local Linux host is neither, so the
+  // Linux port adds the local host and the item level events it hydrates from.
+  const methodGuard = patched
+    ? `\\("turn/started"===(?<notification>${I})\\.method\\|\\|"turn/completed"===\\k<notification>\\.method` +
+      `\\|\\|\\("local"===this\\.manager\\.getHostId\\(\\)&&\\("item/started"===\\k<notification>\\.method` +
+      `\\|\\|"item/completed"===\\k<notification>\\.method\\)\\)\\)`
     : `\\("turn/started"===(?<notification>${I})\\.method\\|\\|"turn/completed"===\\k<notification>\\.method\\)`;
-  const hosts = patched
-    ? `\\(!!this\\.manager\\.isCloudHost\\|\\|!!\\(0,(?<hostNamespace>${I})\\.(?<hostPredicate>${I})\\)\\(this\\.manager\\.getHostId\\(\\)\\)\\|\\|` +
-      `"local"===this\\.manager\\.getHostId\\(\\)\\)`
-    : `\\(!!this\\.manager\\.isCloudHost\\|\\|!!\\(0,(?<hostNamespace>${I})\\.(?<hostPredicate>${I})\\)\\(this\\.manager\\.getHostId\\(\\)\\)\\)`;
+  const localHost = patched
+    ? `(?:\\|\\|"local"===this\\.manager\\.getHostId\\(\\))?`
+    : "";
+  // Upstream dropped the "unknown conversation" restriction from the notification
+  // path and now discovers a known conversation again. The Linux port keeps that
+  // restriction for the local host, so a conversation the local host already
+  // loaded keeps taking the direct notification path upstream uses for it.
+  const unknownGuard = patched
+    ? `&&\\(!\\("local"===this\\.manager\\.getHostId\\(\\)\\)` +
+      `\\|\\|\\(!this\\.context\\.threadStore\\.conversations\\.has\\((?<conversation>${I})\\)` +
+      `&&!this\\.context\\.threadStore\\.isConversationSuppressed\\(\\k<conversation>\\)\\)\\)`
+    : "";
+  const discoveryGuard = patched
+    ? `&&\\(this\\.beginDiscovery\\(\\k<conversation>,\\k<ignore>\\),this\\.buffer\\.buffer\\(\\k<delivery>,\\k<ignore>\\)\\)`
+    : `&&\\(this\\.beginDiscovery\\((?<conversation>${I}),\\k<ignore>\\),this\\.buffer\\.buffer\\(\\k<delivery>,\\k<ignore>\\)\\)`;
   return new RegExp(
     `return null!=(?<pending>${I})\\?\\(\\k<pending>\\.ignored\\.add\\((?<ignore>${I})\\),this\\.buffer\\.buffer\\((?<delivery>${I}),\\k<ignore>\\)\\):` +
-      `${methods}&&${hosts}&&` +
-      `\\(this\\.beginDiscovery\\((?<conversation>${I}),\\k<ignore>\\),this\\.buffer\\.buffer\\(\\k<delivery>,\\k<ignore>\\)\\)\\}`,
+      `${marker}${methodGuard}` +
+      `&&\\((?<host>[^;]{0,160}?this\\.manager\\.getHostId\\(\\)\\)${localHost})\\)` +
+      `${unknownGuard}` +
+      discoveryGuard,
     flags,
   );
 }
@@ -1190,21 +1316,34 @@ function matchesRemoteMobileConversationHydrationContract(source) {
 function applyLinuxRemoteMobileConversationHydrationPatch(source) {
   const contract = remoteMobileConversationHydrationContract(source);
   if (contract == null) {
-    console.warn(
-      "WARN: Could not find unique complete conversation-hydration lifecycle - skipping Linux remote mobile hydration patch",
-    );
+    recordStrategy("linux-remote-mobile-conversation-hydration", "none");
+    if (
+      source.includes(REMOTE_MOBILE_CONVERSATION_HYDRATION_MARKER) ||
+      source.includes("Failed to discover thread from event") ||
+      source.includes("Received item/completed for unknown conversation")
+    ) {
+      console.warn(
+        "WARN: Could not find unique complete conversation-hydration lifecycle - skipping Linux remote mobile hydration patch",
+      );
+    }
     return source;
   }
-  if (contract.state === "patched") return source;
+  if (contract.state === "patched") {
+    recordStrategy("linux-remote-mobile-conversation-hydration", "already-applied");
+    return source;
+  }
 
-  const { conversation, notification, pending, ignore, delivery, hostNamespace, hostPredicate } = contract.match.groups;
+  const { conversation, notification, pending, ignore, delivery, host } = contract.match.groups;
   const replacement =
     `return null!=${pending}?(${pending}.ignored.add(${ignore}),this.buffer.buffer(${delivery},${ignore})):` +
     `/*${REMOTE_MOBILE_CONVERSATION_HYDRATION_MARKER}*/` +
     `("turn/started"===${notification}.method||"turn/completed"===${notification}.method||` +
-    `"local"===this.manager.getHostId()&&("item/started"===${notification}.method||"item/completed"===${notification}.method))&&` +
-    `(!!this.manager.isCloudHost||!!(0,${hostNamespace}.${hostPredicate})(this.manager.getHostId())||"local"===this.manager.getHostId())&&` +
-    `(this.beginDiscovery(${conversation},${ignore}),this.buffer.buffer(${delivery},${ignore}))}`;
+    `("local"===this.manager.getHostId()&&("item/started"===${notification}.method||"item/completed"===${notification}.method)))` +
+    `&&(${host}||"local"===this.manager.getHostId())` +
+    `&&(!("local"===this.manager.getHostId())||` +
+    `(!this.context.threadStore.conversations.has(${conversation})&&!this.context.threadStore.isConversationSuppressed(${conversation})))` +
+    `&&(this.beginDiscovery(${conversation},${ignore}),this.buffer.buffer(${delivery},${ignore}))`;
+  recordStrategy("linux-remote-mobile-conversation-hydration", "upstream");
   return source.slice(0, contract.match.index) + replacement +
     source.slice(contract.match.index + contract.match[0].length);
 }
@@ -1215,12 +1354,14 @@ function applyLinuxRemoteMobileReasoningSummaryPatch(source) {
     (match) => match.index,
   );
   if (logIndexes.length === 0) {
+    recordStrategy("linux-remote-mobile-reasoning-summary-none", "none");
     console.warn(
       "WARN: Could not find reasoning-summary turn-start log marker - skipping Linux remote mobile summary patch",
     );
     return source;
   }
   if (logIndexes.length !== 1) {
+    recordStrategy("linux-remote-mobile-reasoning-summary-none", "none");
     console.warn(
       "WARN: Found ambiguous reasoning-summary resolver/caller contracts - skipping Linux remote mobile summary patch",
     );
@@ -1236,12 +1377,14 @@ function applyLinuxRemoteMobileReasoningSummaryPatch(source) {
     ...turnStartPrefix.matchAll(new RegExp(currentSummaryPattern.source, "gu")),
   ];
   if (summaryMatches.length === 0) {
+    recordStrategy("linux-remote-mobile-reasoning-summary-none", "none");
     console.warn(
       "WARN: Could not find reasoning-summary turn-start resolver - skipping Linux remote mobile summary patch",
     );
     return source;
   }
   if (summaryMatches.length !== 1) {
+    recordStrategy("linux-remote-mobile-reasoning-summary-none", "none");
     console.warn(
       "WARN: Found ambiguous reasoning-summary resolver/caller contracts - skipping Linux remote mobile summary patch",
     );
@@ -1307,6 +1450,7 @@ function applyLinuxRemoteMobileReasoningSummaryPatch(source) {
   const functionHeader = turnStartPrefix.match(/async function ([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*)[,)]/u);
   const helperName = functionHeader?.[1];
   if (helperName == null) {
+    recordStrategy("linux-remote-mobile-reasoning-summary-none", "none");
     console.warn(
       "WARN: Could not find reasoning-summary turn-start helper - skipping Linux remote mobile summary patch",
     );
@@ -1330,12 +1474,52 @@ function applyLinuxRemoteMobileReasoningSummaryPatch(source) {
   );
   const patchedCallerMatches = [...source.matchAll(patchedCallerPattern)];
 
+  // Current upstream inlines the seven-argument resolver as an immediately
+  // invoked async function. Bind its call to the enclosing resolver rather
+  // than guessing a separately named function.
+  const inlinePrefix =
+    `(?<prefix>\\((?<manager>[A-Za-z_$][\\w$]*),` +
+      `[A-Za-z_$][\\w$]*,[A-Za-z_$][\\w$]*,[A-Za-z_$][\\w$]*,[A-Za-z_$][\\w$]*,` +
+      `(?<conversation>[A-Za-z_$][\\w$]*),\\{)`;
+  const inlineCurrent = new RegExp(`^${inlinePrefix}${callerContract}`, "u");
+  const inlinePatched = new RegExp(
+    `^${inlinePrefix}codexLinuxRemoteMobileHost:(?<patchedClassifier>\\(0,[A-Za-z_$][\\w$]*\\.[A-Za-z_$][\\w$]*\\))` +
+      `\\(\\k<manager>\\.getHostId\\(\\)\\)&&"durable"===\\k<conversation>\\.mode,` +
+      `(?=canUseProjectlessWorkspace:!\\k<patchedClassifier>\\(\\k<manager>\\.getHostId\\(\\)\\),[\\s\\S]{0,1000}?` +
+      `reasoningSummaryOverride:!0===\\k<manager>\\.getDefaultFeatureOverride\\("concurrent_reasoning_summaries"\\)\\|\\|[A-Za-z_$][\\w$]*\\?"detailed":null)`,
+    "u",
+  );
+  const inlineHeaders = /async function\((?<params>[A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*){6})\)\{/gu;
+  for (const header of turnStartPrefix.matchAll(inlineHeaders)) {
+    if (header.groups.params.split(",")[6] !== summaryMatch.groups.runtime) continue;
+    const open = functionStart + header.index + header[0].length - 1;
+    const end = findMatchingBrace(source, open);
+    if (end <= logIndex) continue;
+    const tail = source.slice(end + 1, end + 1600);
+    for (const [pattern, candidates] of [[inlineCurrent, pristineCallerMatches], [inlinePatched, patchedCallerMatches]]) {
+      const match = pattern.exec(tail);
+      if (match) candidates.push({ ...match, index: end + 1 });
+    }
+  }
+
   const patchedResolverSuffix =
     `/*${REMOTE_MOBILE_REASONING_SUMMARY_MARKER}*/` +
     `navigator.userAgent.includes("Linux")&&${summaryMatch.groups.runtime}.codexLinuxRemoteMobileHost&&void 0===${requestVar}.summary&&(${summaryVar}="none");`;
   const absoluteMatchStart = functionStart + summaryMatch.index;
   const absoluteMatchEnd = absoluteMatchStart + summaryMatch[0].length;
   const resolverIsPatched = source.startsWith(patchedResolverSuffix, absoluteMatchEnd);
+  const requestPayloadStart = absoluteMatchEnd + (resolverIsPatched ? patchedResolverSuffix.length : 0);
+  const hasRequestPayload = new RegExp(
+    `(?:let |,)[A-Za-z_$][\\w$]*=\\{threadId:[A-Za-z_$][\\w$]*,[^;]{0,2000}?summary:${escapeRegExp(summaryVar)},`,
+    "u",
+  ).test(source.slice(requestPayloadStart, logIndex));
+  const returnsSummary = new RegExp(`return\\{summary:${escapeRegExp(summaryVar)}\\}`, "u")
+    .test(source.slice(logIndex, logIndex + 1000));
+  if (!hasRequestPayload && !returnsSummary) {
+    recordStrategy("linux-remote-mobile-reasoning-summary-none", "none");
+    console.warn("WARN: Could not find reasoning-summary turn-start request payload - skipping Linux remote mobile summary patch");
+    return source;
+  }
   const markerCount = source.split(REMOTE_MOBILE_REASONING_SUMMARY_MARKER).length - 1;
   const completePristinePair =
     !resolverIsPatched &&
@@ -1349,9 +1533,11 @@ function applyLinuxRemoteMobileReasoningSummaryPatch(source) {
     patchedCallerMatches.length === 1;
 
   if (completePatchedPair) {
+    recordStrategy("linux-remote-mobile-reasoning-summary-none", "already-applied");
     return source;
   }
   if (!completePristinePair) {
+    recordStrategy("linux-remote-mobile-reasoning-summary-none", "none");
     console.warn(
       "WARN: Found ambiguous or incomplete reasoning-summary resolver/caller contract - skipping Linux remote mobile summary patch",
     );
@@ -1370,6 +1556,7 @@ function applyLinuxRemoteMobileReasoningSummaryPatch(source) {
     { index: absoluteMatchStart, length: summaryMatch[0].length, replacement },
     { index: currentCallerMatch.index, length: currentCallerMatch[0].length, replacement: callerReplacement },
   ].sort((left, right) => right.index - left.index);
+  recordStrategy("linux-remote-mobile-reasoning-summary-none", "upstream");
   return edits.reduce(
     (patched, edit) =>
       `${patched.slice(0, edit.index)}${edit.replacement}${patched.slice(edit.index + edit.length)}`,
@@ -1383,7 +1570,7 @@ module.exports = [
   {
     id: "linux-remote-control-device-key",
     phase: "main-bundle",
-    order: 20_100,
+    order: 20_101,
     ciPolicy: "optional",
     apply: applyLinuxRemoteControlDeviceKeyPatch,
   },
@@ -1405,6 +1592,8 @@ module.exports = [
     id: "linux-remote-control-load-gate",
     phase: "webview-asset",
     assetNeedles: ['"1042620455"', '"features.remote_connections"'],
+    assetMatch: matchesLinuxRemoteControlLoadGateContract,
+    allowMultipleAssets: true,
     order: 20_118,
     ciPolicy: "optional",
     missingDescription: "remote-control loader gate bundle",
@@ -1433,7 +1622,10 @@ module.exports = [
     // The remote connections settings page and the mobile setup dialog.
     id: "linux-remote-control-copy",
     phase: "webview-asset",
-    assetNeedles: ["this Mac"],
+    pattern: /\.js$/,
+    assetMatch: source => (source.includes('"settings.remoteConnections.') || source.includes('"codexMobile.setupDialog.')) &&
+      (source.includes(REMOTE_CONTROL_COPY_MARKER) || replaceLinuxRemoteControlCopy(source).changed),
+    allowMultipleAssets: true,
     order: 20_130,
     ciPolicy: "optional",
     missingDescription: "remote-control settings or mobile setup bundle",
@@ -1443,7 +1635,10 @@ module.exports = [
   {
     id: "linux-remote-control-settings-ux",
     phase: "webview-asset",
-    assetNeedles: ['"782640499"', '"settings.remoteConnections.refresh"'],
+    assetNeedles: ['"782640499"'],
+    assetMatch: source => source.includes('"settings.remoteConnections.refresh"') ||
+      source.includes('"settings.remoteConnections.tabs.accessOtherDevices"'),
+    allowMultipleAssets: true,
     order: 20_135,
     ciPolicy: "optional",
     missingDescription: "remote connections settings bundle",
@@ -1467,6 +1662,9 @@ module.exports = [
     assetNeedles: ['"settings.remoteConnections.refresh"', "window.setInterval("],
     order: 20_140,
     ciPolicy: "optional",
+    // It owns the remote connections Settings bundle and no other, so it may
+    // share its order with a descriptor that owns a different bundle.
+    patchScope: "webview:remote-connections-settings",
     missingDescription: "remote connections settings bundle",
     skipDescription: "Linux remote-connections refresh patch",
     apply: applyLinuxRemoteConnectionsRefreshPatch,
@@ -1554,9 +1752,12 @@ module.exports = [
   {
     id: "linux-remote-mobile-active-status",
     phase: "webview-asset",
-    assetNeedles: ['"Read-only snapshot"', "threadRuntimeStatus:"],
+    assetNeedles: ['"Read-only snapshot"', "latestTurnStatus:"],
     order: 20_160,
     ciPolicy: "optional",
+    // It owns the app main bundle and no other, so it may share its order
+    // with a descriptor that owns a different bundle.
+    patchScope: "webview:app-main-bundle",
     missingDescription: "app main bundle",
     skipDescription: "Linux remote-mobile active status patch",
     apply: applyLinuxRemoteMobileActiveStatusPatch,
@@ -1572,6 +1773,8 @@ module.exports.applyLinuxRemoteMobileReasoningSummaryPatch = applyLinuxRemoteMob
 module.exports.applyLinuxRemoteMobileConversationHydrationPatch =
   applyLinuxRemoteMobileConversationHydrationPatch;
 module.exports.applyLinuxRemoteTerminalStatusRecoveryPatch = applyLinuxRemoteTerminalStatusRecoveryPatch;
+module.exports.applyLinuxRemoteMobileActiveStatusPatch = applyLinuxRemoteMobileActiveStatusPatch;
+
 module.exports.applyLinuxRemoteControlStatusReadGuardPatch = applyLinuxRemoteControlStatusReadGuardPatch;
 module.exports.applyLinuxRemoteControlStatusWaitPatch = applyLinuxRemoteControlStatusWaitPatch;
 module.exports.applyLinuxRemoteControlEnablementBridgePatch = applyLinuxRemoteControlEnablementBridgePatch;
@@ -1581,7 +1784,6 @@ module.exports.validateLinuxRemoteControlAutoConnectContract =
   validateLinuxRemoteControlAutoConnectContract;
 module.exports.applyLinuxRemoteControlEnableForHostParamsPatch =
   applyLinuxRemoteControlEnableForHostParamsPatch;
-module.exports.applyLinuxRemoteMobileActiveStatusPatch = applyLinuxRemoteMobileActiveStatusPatch;
 module.exports.applyLinuxRemoteControlClientRevocationRecoveryPatch =
   applyLinuxRemoteControlClientRevocationRecoveryPatch;
 module.exports.applyLinuxRemoteControlClientRevokeSetupResetPatch =
@@ -1589,6 +1791,7 @@ module.exports.applyLinuxRemoteControlClientRevokeSetupResetPatch =
 module.exports.applyLinuxRemoteControlLoadGatePatch = applyLinuxRemoteControlLoadGatePatch;
 module.exports.applyLinuxRemoteConnectionsRefreshPatch = applyLinuxRemoteConnectionsRefreshPatch;
 module.exports.applyLinuxRemoteControlFeatureSyncPatch = applyLinuxRemoteControlFeatureSyncPatch;
+
 module.exports.applyLinuxRemoteControlVisibilityPatch = applyLinuxRemoteControlVisibilityPatch;
 module.exports.applyLinuxRemoteControlCopyPatch = applyLinuxRemoteControlCopyPatch;
 module.exports.applyLinuxRemoteControlSettingsUxPatch = applyLinuxRemoteControlSettingsUxPatch;

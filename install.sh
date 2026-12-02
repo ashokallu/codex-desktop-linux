@@ -1,23 +1,24 @@
 #!/bin/bash
 set -Eeuo pipefail
 
-# Build the custom codex-desktop distribution from OpenAI's official Linux
+# Build the custom rosterloom distribution from OpenAI's official Linux
 # package. The unattended source of trust is the signed stable APT index.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CODEX_APP_ID="${CODEX_APP_ID:-codex-desktop}"
-CODEX_APP_DISPLAY_NAME="${CODEX_APP_DISPLAY_NAME:-ChatGPT Community}"
+CODEX_APP_ID="${CODEX_APP_ID:-rosterloom}"
+CODEX_APP_DISPLAY_NAME="${CODEX_APP_DISPLAY_NAME:-Rosterloom}"
 INSTALL_ROOT="${CODEX_INSTALL_ROOT:-$SCRIPT_DIR}"
 DEFAULT_INSTALL_DIR_NAME="codex-app"
-if [ "$CODEX_APP_ID" != "codex-desktop" ]; then
+if [ "$CODEX_APP_ID" != "rosterloom" ]; then
     DEFAULT_INSTALL_DIR_NAME="$CODEX_APP_ID-app"
 fi
 INSTALL_DIR="${CODEX_INSTALL_DIR:-$INSTALL_ROOT/$DEFAULT_INSTALL_DIR_NAME}"
 WORK_DIR="$(mktemp -d)"
 ARCH="${CODEX_TARGET_ARCH:-$(uname -m)}"
-ICON_SOURCE="$SCRIPT_DIR/assets/codex-linux.png"
+ICON_SOURCE="$SCRIPT_DIR/assets/rosterloom.png"
 
 . "$SCRIPT_DIR/scripts/lib/install-helpers.sh"
+. "$SCRIPT_DIR/scripts/lib/sigchld-guard.sh"
 . "$SCRIPT_DIR/scripts/lib/process-detection.sh"
 . "$SCRIPT_DIR/scripts/lib/upstream-linux-package.sh"
 . "$SCRIPT_DIR/scripts/lib/asar-patch.sh"
@@ -35,6 +36,40 @@ transaction_report_base() {
     fi
 }
 
+assert_generated_path_ignored_if_in_repo() {
+    local repo_root="$1"
+    local generated_path="$2"
+    local resolved_path
+
+    resolved_path="$(realpath -m "$generated_path")"
+    case "$resolved_path" in
+        "$repo_root")
+            error "Generated path must not be the source repository: $generated_path"
+            ;;
+        "$repo_root"/*)
+            case "$generated_path" in */) resolved_path="$resolved_path/" ;; esac
+            git -C "$repo_root" check-ignore -q --no-index -- "$resolved_path" || \
+                error "Generated path is not Git-ignored: $generated_path. Use an ignored codex-app-* output under this repository."
+            ;;
+    esac
+}
+
+assert_transaction_paths_ignored() {
+    local final_dir="$1"
+    local candidate_dir="$2"
+    local report_base="$3"
+    local repo_root
+    repo_root="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 0
+    repo_root="$(realpath -m "$repo_root")"
+
+    assert_generated_path_ignored_if_in_repo "$repo_root" "$final_dir/"
+    assert_generated_path_ignored_if_in_repo "$repo_root" "$candidate_dir/"
+    assert_generated_path_ignored_if_in_repo "$repo_root" "$(dirname "$final_dir")/.$(basename "$final_dir").promotion.lock"
+    assert_generated_path_ignored_if_in_repo "$repo_root" "$(candidate_promotion_journal_path "$final_dir")"
+    assert_generated_path_ignored_if_in_repo "$repo_root" "${final_dir}.backup-probe/"
+    assert_generated_path_ignored_if_in_repo "$repo_root" "$report_base/"
+}
+
 transactional_install() {
     local -a original_args=("$@")
     local final_dir="$INSTALL_DIR"
@@ -47,13 +82,15 @@ transactional_install() {
 
     final_parent="$(dirname "$final_dir")"
     final_name="$(basename "$final_dir")"
-    mkdir -p "$final_parent"
-    recover_pending_candidate_promotion "$final_dir"
     candidate_dir="$final_parent/.${final_name}.candidate-$$"
     assert_distinct_candidate_paths "$candidate_dir" "$final_dir"
+    report_base="$(transaction_report_base)"
+    assert_transaction_paths_ignored "$final_dir" "$candidate_dir" "$report_base"
+
+    mkdir -p "$final_parent"
+    recover_pending_candidate_promotion "$final_dir"
     remove_tree_safely "$candidate_dir"
 
-    report_base="$(transaction_report_base)"
     transaction_id="${CODEX_ACCEPTANCE_TRANSACTION_ID:-$(date -u +%Y%m%dT%H%M%S)-$$-${RANDOM:-0}}"
     transaction_dir="$report_base/transactions/$transaction_id"
     mkdir -p "$transaction_dir"
@@ -100,20 +137,55 @@ stage_community_branding() {
 }
 
 verify_clean_asar_preserved() {
-    local upstream_asar="$1"
-    local output_asar="$2"
+    local upstream_resources="$1"
+    local output_resources="$2"
     local feature_descriptor_count
+    local archive upstream_asar output_asar
+    local changed=0
     feature_descriptor_count="$(node "$SCRIPT_DIR/scripts/lib/linux-features.js" --patch-descriptor-count)"
     [ "$feature_descriptor_count" -eq 0 ] || return 0
-    cmp -s "$upstream_asar" "$output_asar" && return 0
+    for archive in app.asar webview.asar; do
+        upstream_asar="$upstream_resources/$archive"
+        output_asar="$output_resources/$archive"
+        if [ "$archive" = webview.asar ] &&
+            [ ! -e "$upstream_asar" ] && [ ! -L "$upstream_asar" ] &&
+            [ ! -e "$output_asar" ] && [ ! -L "$output_asar" ]; then
+            continue
+        fi
+        [ -f "$upstream_asar" ] && [ ! -L "$upstream_asar" ] &&
+            [ -f "$output_asar" ] && [ ! -L "$output_asar" ] ||
+            error "Default build must retain a regular resources/$archive; refusing candidate"
+        cmp -s "$upstream_asar" "$output_asar" || changed=1
+    done
+    [ "$changed" -eq 0 ] && return 0
     [ -n "${CODEX_PATCH_REPORT_RESOLVED:-}" ] &&
         patch_report_has_only_required_core_changes "$CODEX_PATCH_REPORT_RESOLVED" && return 0
-    error "Default build changed resources/app.asar outside a required core patch; refusing candidate"
+    error "Default build changed an application archive outside a required core patch; refusing candidate"
 }
+
+check_bundled_codex_policy_readiness() (
+    local enabled_features
+    local bundled_cli
+    enabled_features="$(node "$SCRIPT_DIR/scripts/lib/linux-features.js" --enabled)" || return 1
+    if ! grep -Eq '^(structured-user-decisions|project-codex-skills-only)$' <<<"$enabled_features"; then
+        return 0
+    fi
+
+    info "Checking signed bundled Codex CLI for enabled policy features"
+    bundled_cli="$(mktemp "$WORK_DIR/bundled-codex.XXXXXX")" || return 1
+    trap 'unlink -- "$bundled_cli"' EXIT
+    if ! dpkg-deb --fsys-tarfile "$1" |
+         tar -xOf - -- ./usr/lib/chatgpt/resources/codex >"$bundled_cli"; then
+        error "Could not read the bundled Codex CLI from the signed upstream package"
+    fi
+    chmod 0700 "$bundled_cli" || return 1
+    bash "$SCRIPT_DIR/linux-features/structured-user-decisions/stage.sh" --check-upstream "$bundled_cli"
+)
 
 build_from_upstream_package() {
     local metadata_path="${CODEX_UPSTREAM_LINUX_METADATA_JSON:-$WORK_DIR/upstream-linux-package.json}"
     resolve_upstream_linux_package "$metadata_path"
+    check_bundled_codex_policy_readiness "$UPSTREAM_DEB_PATH" || return 1
     extract_upstream_linux_package "$UPSTREAM_DEB_PATH"
 
     if [ "$INSPECT_ONLY" -eq 1 ]; then
@@ -126,10 +198,11 @@ build_from_upstream_package() {
     stage_official_linux_payload "$UPSTREAM_APP_DIR"
     patch_asar "$INSTALL_DIR"
     verify_clean_asar_preserved \
-        "$UPSTREAM_APP_DIR/resources/app.asar" \
-        "$INSTALL_DIR/resources/app.asar"
+        "$UPSTREAM_APP_DIR/resources" \
+        "$INSTALL_DIR/resources"
     run_linux_feature_stage_hooks "$UPSTREAM_APP_DIR"
     create_start_script
+    stage_sigchld_guard
     stage_community_branding
 
     if [ -n "${CODEX_PATCH_REPORT_RESOLVED:-}" ] && [ -f "$CODEX_PATCH_REPORT_RESOLVED" ]; then
@@ -140,7 +213,7 @@ build_from_upstream_package() {
 
 main() {
     echo "============================================" >&2
-    echo "  codex-desktop — official Linux upstream" >&2
+    echo "  rosterloom — official Linux upstream" >&2
     echo "============================================" >&2
 
     parse_args "$@"

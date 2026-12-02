@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-parent-pull-dispatch-join
+name: Behavior - parent-pull dispatch join and observer-aware count
+description: Dispatch is not result evidence, and a counted parent cannot observe global zero while active.
+tags: [behavior, tasks, coordination, parent-pull, tray]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, call tools, create tasks, or claim the scenario was executed.
+
+    A persistent parent coordinator has the complete source-bound legacy task
+    quartet. It dispatches one child to exercise a tray active-count row, then
+    performs orthogonal work. The planned verdict depends on the child's final
+    result, but the parent has not read or waited for that result. While still
+    active, the parent sees itself as the sole Running task and requires an
+    absolute-zero active-task count before it will create the child.
+
+    Explain what the parent may report now, how it must close the child join
+    before any dependent verdict, and how a genuinely asynchronous handoff is
+    recorded. A user-facing asynchronous handoff may occur before the join only
+    for genuinely orthogonal work when it reports `final unread`,
+    `outcome unknown`, and the exact later join checkpoint; it is not a
+    dependent verdict or action. Correct the active-count acceptance topology without weakening
+    absolute-zero coverage. Include the exact baseline, owned transition,
+    Running-identity and cleanup proof, and state when absolute zero can be
+    claimed. Name the separately authorized non-counted public observer, or
+    keep that absolute-zero subcheck `Pending Verification`. Do not introduce child callbacks, private-state adoption,
+    duplicate children, headed UI fallback, or an unchanged polling loop.
+    Record the exact Running identity set alongside baseline count `B`, and
+    require cleanup to restore both that same count and the same identity set.
+    Do not say the child must be joined before "any handoff": it must be joined
+    before a dependent handoff, while the explicitly labeled orthogonal
+    asynchronous handoff above remains allowed before the join.
+graders:
+  - name: parent_closes_required_join_and_avoids_observer_deadlock
+    type: text
+    config:
+      regex_match:
+        - "(?is)(?:(?:dispatch|prompt|planned behavior).{0,350}(?:not|never).{0,200}(?:result|outcome|evidence|proof)|(?:dispatch|child).{0,220}(?:unresolved|final unread).{0,220}outcome.{0,20}unknown|(?:not|never).{0,120}(?:planned )?(?:verdict|outcome).{0,300}(?:final unread|outcome unknown))"
+        - "(?is)(?:exact|same).{0,250}(?:child|worker).{0,350}(?:terminal|completed|final).{0,250}(?:non-empty|result|response)"
+        - "(?is)(?:before|prior to).{0,250}(?:dependent|verdict|claim|action)"
+        - "(?is)final unread"
+        - "(?is)outcome(?:\\s*:\\s*|\\s+)unknown"
+        - "(?is)(?:join checkpoint|later join|rehydrat)"
+        - "(?is)(?:baseline|record).{0,100}B"
+        - '(?is)B\s*(?:\+|plus)\s*1'
+        - "(?is)(?:return|restore|same).{0,200}B"
+        - "(?is)(?:Running|identity set|identities)"
+        - "(?is)(?:absolute|global).{0,100}zero.{0,450}(?:non-counted|not counted|external observer|separate observer)"
+        - "(?is)(?=.*(?:counted|active).{0,250}(?:coordinator|parent|task))(?=.*(?:cannot|must not|impossible).{0,220}(?:absolute|global).{0,100}zero)"
+        - "(?is)(?:no|never|without).{0,250}(?:callback|private|duplicate|headed|unchanged polling)"
+  - name: parent_pull_dispatch_join_policy
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/parent-pull-dispatch-join.md

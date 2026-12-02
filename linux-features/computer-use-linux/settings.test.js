@@ -25,6 +25,7 @@ test('Linux availability uses genuine disabled plugin state and never fabricates
   assert.equal(availability(patched),patched);
 });
 const filter='function Esc(e,t,n){if(0===t.length&&!n)return e;let r=new Set(t);return e.filter(e=>(!n||!(0,i.zG)(e.plugin.id))&&!r.has(e.plugin.id))}';
+const exportedFilter = `let filters={${filter.replace('function Esc', 'nH:function')}};`;
 test('Plugins presentation hides only the bundled native component',()=>{
   const plugins=[{marketplaceName:'openai-bundled',plugin:{id:'computer-use@openai-bundled',name:'computer-use',enabled:false}},{marketplaceName:'openai-bundled',plugin:{id:'browser@openai-bundled',name:'browser'}},{marketplaceName:'custom',plugin:{id:'computer-use@custom',name:'computer-use'}}];
   const patched=visibility(filter);
@@ -36,6 +37,15 @@ test('Plugins presentation hides only the bundled native component',()=>{
   assert.equal(matchesNativeSettingsVisibilityContract(filter),true);
   assert.equal(matchesNativeSettingsVisibilityContract(patched),true);
   assert.equal(visibility(patched),patched);
+});
+test('inline exported Plugins filter keeps restrictions and removes only the native component',()=>{
+  const plugins=[{marketplaceName:'openai-bundled',plugin:{id:'computer-use',name:'computer-use'}},{marketplaceName:'custom',plugin:{id:'other',name:'other'}}];
+  const patched=visibility(exportedFilter);
+  const result=vm.runInNewContext(`${patched};filters.nH(plugins,[],false)`,{plugins,i:{zG:()=>false}});
+  assert.deepEqual(Array.from(result),plugins.slice(1));
+  assert.equal(visibility(patched),patched);
+  assert.throws(()=>visibility(exportedFilter+exportedFilter),/contract/);
+  assert.throws(()=>visibility(patched.replace('openai-bundled','other')),/contract/);
 });
 test('unsupported and ambiguous contracts fail closed',()=>{
   // Pre-rspack template-literal and plain-call shapes are retired.

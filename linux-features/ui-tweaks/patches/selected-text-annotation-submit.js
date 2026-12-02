@@ -1,6 +1,8 @@
 "use strict";
 
 const fs = require("node:fs");
+
+const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.js");
 const path = require("node:path");
 
 const RUNTIME_MARKER = "codex-linux-selected-text-annotation-submit:runtime";
@@ -222,6 +224,7 @@ function applyAnnotationSubmit(extractedDir, context = {}) {
     for (const { asset, result } of patched) {
       if (result !== asset.source) fs.writeFileSync(path.join(assets, asset.name), result);
     }
+    recordStrategy("selected-text-annotation-submit", patched.some(({ asset, result }) => result !== asset.source) ? "upstream" : "already-applied");
     return {
       matched: owners.length,
       changed: patched.filter(({ asset, result }) => result !== asset.source).length,
@@ -230,6 +233,7 @@ function applyAnnotationSubmit(extractedDir, context = {}) {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     console.warn(`WARN: Could not restore selected-text annotation submit: ${reason} - skipping ui-tweaks patch`);
+    recordStrategy("selected-text-annotation-submit", "none");
     return { matched: 0, changed: 0, reason };
   }
 }

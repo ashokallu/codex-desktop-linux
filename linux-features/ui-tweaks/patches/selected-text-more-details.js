@@ -1,6 +1,8 @@
 "use strict";
 
 const fs = require("node:fs");
+
+const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.js");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const {
@@ -886,11 +888,13 @@ function applySelectedTextMoreDetails(extractedDir, context = {}) {
     if (result.applied && changed.length > 0) throw new Error("Unexpected selected-text re-patch");
     for (const name of changed) fs.writeFileSync(path.join(assets, name), result.chunks[name]);
     const patchedNames = Object.keys(targets).filter((name) => hasPatchSpans(result.chunks[name])).sort();
+    recordStrategy("selected-text-more-details", result.applied ? "already-applied" : "upstream");
     return { matched: patchedNames.length, changed: changed.length,
       targets: patchedNames.map((name) => path.join("webview", "assets", name)) };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     console.warn(`WARN: Could not restore selected-text More details: ${reason} - skipping ui-tweaks patch`);
+    recordStrategy("selected-text-more-details", "none");
     return { matched: 0, changed: 0, reason };
   }
 }

@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-positive-native-ui-navigation
+name: Positive - repair native Electron UI navigation
+description: Custom-build diagnosis of a task-unbound Electron surface belongs to the skill.
+tags: [trigger, positive]
+inputs:
+  prompt: "Our ChatGPT Community Settings action keeps opening with route_kind=other. Trace the real renderer/main Electron path, repair it without screenshots, build one rapid alpha, and rerun only the affected round trip."
+expected:
+  should_trigger: true
+graders:
+  - name: should_trigger_native_ui_navigation_repair
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: positive
+      threshold: 0.4

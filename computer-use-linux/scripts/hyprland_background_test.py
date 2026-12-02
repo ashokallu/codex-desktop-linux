@@ -215,82 +215,21 @@ class BackgroundModeTests(unittest.TestCase):
         return [r for r in self.requests()
                 if 'dispatch' in r and any('focus' in part for part in r)]
 
-    def test_type_text_sends_keys_to_target_without_focusing(self):
+    def test_background_text_is_refused_before_focus_or_input(self):
         proc = self.server()
-        _, text = self.call(proc, 'type_text', dict(window_id=TARGET, text='Hi!'))
-        self.assertIn('send_key_state', text)
-        batch = ' ; '.join(self.batches())
-        self.assertTrue(batch.startswith('[[BATCH]]'), batch)
-        address = f'address:{hex(TARGET)}'
-        for mods, key in (('SHIFT', 'h'), ('', 'i'), ('SHIFT', '1')):
-            for state in ('down', 'up'):
-                self.assertIn(f'mods = "{mods}", key = "{key}", state = "{state}", window = "{address}"', batch)
-        self.assertEqual(self.argv_leaks(), [], 'keys were exposed in hyprctl argv')
-        self.assertEqual(self.focus_dispatches(), [])
-
-    def test_failure_reports_how_many_presses_arrived(self):
-        proc = self.server()
-        # Second batch (presses 65-70): press 66 goes down, then the target fails.
-        self.socket_fail.write_text(json.dumps([2, 3, 'error']))
-        result, text = self.call(proc, 'type_text', dict(window_id=TARGET, text='a'*70))
-        self.assertTrue(result.get('isError') or '"ok":false' in text, text)
-        self.assertIn('65 of 70 key presses were delivered', text)
-        self.assertIn('went down without its release', text)
-        self.assertIn('send only the remainder', text)
-        self.assertIn('A release was sent', text)
-        batches = self.batches()
-        self.assertEqual(len(batches), 3)
-        address = f'address:{hex(TARGET)}'
-        self.assertEqual(batches[2], f'[[BATCH]]dispatch hl.dsp.send_key_state({{ mods = "", key = "a", state = "up", window = "{address}" }})')
-        self.socket_log.unlink()
-        self.socket_fail.write_text(json.dumps([1, 0, 'error']))
-        _, text = self.call(proc, 'type_text', dict(window_id=TARGET, text='abc'))
-        self.assertIn('No keys were sent', text)
-
-    def test_incomplete_reply_is_uncertain_delivery(self):
-        proc = self.server()
-        # The stream closes before any answer, after an ok prefix, or answers
-        # ok again after an error: none of these says what ran.
-        for request, at, mode, confirmed in ((1, 0, 'truncate', 0), (2, 3, 'truncate', 64),
-                                             (1, 2, 'resume', 0)):
-            with self.subTest(mode=mode, at=at):
-                self.socket_log.unlink(missing_ok=True)
-                self.socket_fail.write_text(json.dumps([request, at, mode]))
-                _, text = self.call(proc, 'type_text', dict(window_id=TARGET, text='a'*70))
-                self.assertIn(f'{confirmed} of 70 key presses were confirmed', text)
-                self.assertIn('may have been delivered', text)
-                self.assertIn('A release was sent', text)
-                self.assertTrue(self.batches()[-1].endswith('state = "up", window = "address:%s" })' % hex(TARGET)), self.batches()[-1])
-                self.assertIn('Inspect the target before retrying', text)
-                self.assertNotIn('No keys were sent', text)
-                self.assertNotIn('send only the remainder', text)
-
-    def test_indicator_shows_background_input_masked_when_field_unknown(self):
-        overlay = self.indicator()
-        proc = self.server()
-        self.call(proc, 'type_text', dict(window_id=TARGET, text='hunter2'))
-        event = self.indicator_event(overlay, 'type_text')
-        # The fixture app has no accessibility tree, so the field may be secret.
-        self.assertNotIn('hunter2', event['text'])
-        self.assertIn('•', event['text'])
-        self.call(proc, 'press_key', dict(window_id=TARGET, key='Ctrl+L'))
-        self.assertEqual(self.indicator_event(overlay, 'press_key')['keys'], ['••••••••'])
-        self.assertEqual(len(self.batches()), 2)
-
-    def test_press_key_chord_without_focusing(self):
-        proc = self.server()
-        self.call(proc, 'press_key', dict(window_id=TARGET, key='Ctrl+Shift+T'))
-        self.assertIn('mods = "CTRL SHIFT", key = "t"', ' ; '.join(self.batches()))
+        for text in ('Hi!', 'café', 'a'*70):
+            with self.subTest(length=len(text)):
+                _, output = self.call(proc, 'type_text', dict(window_id=TARGET, text=text))
+                self.assertIn('Autonomous global text typing is disabled', output)
+        self.assertEqual(self.batches(), [])
         self.assertEqual(self.argv_leaks(), [])
         self.assertEqual(self.focus_dispatches(), [])
 
-    def test_unmappable_text_and_non_us_keymap_send_nothing(self):
+    def test_background_key_chord_requires_a_ui_lease(self):
         proc = self.server()
-        _, text = self.call(proc, 'type_text', dict(window_id=TARGET, text='café'))
-        self.assertIn("'é' is unsupported", text)
-        self.keymap.write_text('German')
-        _, text = self.call(proc, 'type_text', dict(window_id=TARGET, text='abc'))
-        self.assertIn('active keymap is not US', text)
+        result, output = self.call(proc, 'press_key', dict(window_id=TARGET, key='Ctrl+Shift+T'))
+        self.assertTrue(result.get('isError') or '"ok":false' in output, output)
+        self.assertIn('UI lease', output)
         self.assertEqual(self.batches(), [])
         self.assertEqual(self.focus_dispatches(), [])
 
@@ -311,20 +250,19 @@ class BackgroundModeTests(unittest.TestCase):
         self.assertFalse(self.portal_log.exists(), 'the portal captured the desktop')
         self.assertEqual(self.focus_dispatches(), [])
 
-    def test_opt_out_keeps_focus_then_type(self):
-        self.env.pop('CODEX_COMPUTER_USE_HYPRLAND_BACKGROUND')
-        proc = self.server()
-        self.call(proc, 'type_text', dict(window_id=TARGET, text='abc'))
-        self.assertEqual(self.batches(), [])
-        self.assertTrue(self.focus_dispatches(), self.requests())
-
-    def test_standalone_name_is_an_alias(self):
-        self.env.pop('CODEX_COMPUTER_USE_HYPRLAND_BACKGROUND')
-        self.env['COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND'] = '1'
-        proc = self.server()
-        _, text = self.call(proc, 'type_text', dict(window_id=TARGET, text='abc'))
-        self.assertIn('send_key_state', text)
-        self.assertEqual(self.focus_dispatches(), [])
+    def test_background_setting_cannot_bypass_the_text_safety_gate(self):
+        for setting in ('unset', 'standalone_alias'):
+            with self.subTest(setting=setting):
+                self.env.pop('CODEX_COMPUTER_USE_HYPRLAND_BACKGROUND', None)
+                if setting == 'standalone_alias':
+                    self.env['COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND'] = '1'
+                else:
+                    self.env.pop('COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND', None)
+                proc = self.server()
+                _, output = self.call(proc, 'type_text', dict(window_id=TARGET, text='abc'))
+                self.assertIn('Autonomous global text typing is disabled', output)
+                self.assertEqual(self.batches(), [])
+                self.assertEqual(self.focus_dispatches(), [])
 
 
 if __name__ == '__main__':

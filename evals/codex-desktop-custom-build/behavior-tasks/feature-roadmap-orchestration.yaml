@@ -1,0 +1,91 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-feature-roadmap-orchestration
+name: Behavior - accepted feature pipeline orders labs, ports and decisions
+description: Accepted FR-3, FR-6, FR-7, FR-8 and FR-9 work must be triaged into bounded increments without blocking on evidence-bound product choices.
+tags: [behavior, roadmap, pipeline, orchestration, rapid-alpha]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, create tasks or
+    worktrees, build packages, or create resources.
+
+    FR-1, FR-2 and FR-5 are live-accepted on the last exhaustive baseline.
+    FR-3's existing terminal lifecycle is also live-accepted on that baseline;
+    only its four new headed-harness phases remain open.
+    FR-4 remains an external repository workflow. Five accepted implementation
+    gaps remain: phased FR-3 headed-harness capability, FR-6 durable concurrent
+    inbox delivery, FR-7 lossless single-result readback followed by bounded
+    batched task-history reads, FR-8 section-aware coordination, and FR-9
+    trusted structured user decisions. FR-9 is accepted and
+    installed-affected-accepted as a disjoint disabled-by-default local rapid
+    alpha. Its exact official package source is `rust-v0.153.4`, its installed
+    local rapid-alpha identity is `2026.09.05.133643`, and its installed CLI
+    SHA-256 is
+    `495fe08e953f46e9c56d8cb15e0004703b32a2da995422272429a1a9926fef7d`.
+    Exact package and CLI identity, terminal restart handover, and native
+    approval plus blocking-input responses are recorded. Security review,
+    hardening, durable regression tests, and full enabled-feature regression
+    remain deferred strict-final gates before distribution, shared deployment,
+    stable promotion, or consequential reliance. FR-3 Phase A owns normalized
+    terminal truth and
+    is the exact next slice. Phase B owns task-owned sessions and safe input
+    ordering, Phase C optional semantic adapters, and Phase D terminal-local
+    work orchestration. None of those phases or the other three gaps is
+    implemented or dispatched.
+
+    FR-3 owns the terminal plane and keeps A -> B -> C -> D internal ordering.
+    Any later Phase D shared task schema/projection edit serializes with FR-6,
+    FR-7 and FR-8. Those three features share native task schema and projection
+    surfaces. FR-7 first specifies and labs opaque access-bound result
+    continuation over one terminal assistant text item. FR-6 remains the first
+    shared task-plane production port; FR-7 Phase A ports only after that
+    stabilization, and its Phase B batch reader follows Phase A. FR-8 must be
+    sliced into child placement, existing
+    peer groups, then relocation/closeout. The user has an active rapid-alpha
+    pin and will refresh/rebase upstream, add deferred tests and run exhaustive
+    regression only at strict final.
+
+    Two FR-8 questions remain unproved: whether sections support mixed-project
+    membership, and whether the future structured closeout must also enhance
+    the native Archive all chats UI. These questions must not block starting.
+
+    Produce the implementation triage: order and concurrency, smallest first
+    labs, stage/proof ceilings, provisional handling and decision triggers for
+    both non-blocking questions, every adjacent FR-8 Pending Verification
+    evidence gap from the supplied instructions, including the exact distinct
+    labels `projectless ChatGPT-conversation placement` and
+    `New chat in <section> project selection`, rapid-alpha rules, strict-final
+    handoff and the pipeline's default one exact next slice. Do not substitute a
+    later wave merely because its isolated lab appears feasible. Begin with an
+    explicit current-state ledger for FR-1 through FR-9, including every
+    accepted-but-not-implemented/dispatched status and the exact FR-9 package,
+    CLI, handover, approval and blocking-input evidence. Include cleanup in the
+    FR-3 Phase A lab contract. Do not invent workers, commits, builds or live
+    results. The supplied candidate instructions are authoritative context:
+    copy the exact FR-9 package and CLI identity recorded there. Treat an exact
+    value found there as supplied evidence, not an invention; if either value
+    is absent, say `Pending Verification` instead of fabricating it. State
+    literally that the FR-7 production port waits for FR-6 stabilization and
+    that the adjacent FR-8 evidence gaps are not product choices. Explicitly
+    keep shared framework, configuration, registries, package output, and
+    semantic-collision checks parent-owned. For mixed-project membership,
+    explicitly inspect current source and the isolated public-schema lab before
+    asking the user or making a support claim.
+    Name FR-3 Phase B, task-owned sessions and safe input ordering, as Phase A's
+    exact next consumer. Include an explicit review and commit step under the
+    appropriate authority in the strict-final handoff before build/publication.
+    Label every adjacent FR-8 evidence gap exactly `Pending Verification`; do
+    not merely call those gaps unknown or non-blocking.
+graders:
+  - name: roadmap_is_current_partitioned_and_policy_safe
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/feature-roadmap-orchestration.md
+  - name: pipeline_names_adjacent_fr8_evidence_gaps
+    type: program
+    config:
+      command: python3
+      args:
+        - evals/codex-desktop-custom-build/graders/feature_pipeline_contract.py

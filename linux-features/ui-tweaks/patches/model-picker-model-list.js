@@ -1,6 +1,8 @@
 "use strict";
 
-const MODEL_PICKER_STATE_ASSET_PATTERN = /^app-initial-[^.]+\.js$/;
+const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.js");
+
+const MODEL_PICKER_STATE_ASSET_PATTERN = /^app-(?:initial|primary)-[^.]+\.js$/;
 const MODEL_PICKER_INLINE_ASSET_PATTERN = MODEL_PICKER_STATE_ASSET_PATTERN;
 const MODEL_PICKER_EFFORT_ASSET_PATTERN = MODEL_PICKER_STATE_ASSET_PATTERN;
 const SIMPLE_MENU_VIEW_PATTERN =
@@ -62,16 +64,22 @@ function chatMenuViewContract(source) {
     "g",
   );
   const matches = [...section.matchAll(pattern)];
-  if (matches.length !== 1) {
-    return null;
-  }
-
-  const match = matches[0];
+  const latestPattern = new RegExp(
+    `(\\[${JS_IDENT},${JS_IDENT}\\]=\\(0,${JS_IDENT}\\.useState\\)\\()` +
+      "`(simple|advanced)`(\\))",
+    "g",
+  );
+  const latestMatches = [...section.matchAll(latestPattern)];
+  const match = matches.length === 1 ? matches[0] : latestMatches.length === 1
+    ? latestMatches[0] : null;
+  if (match == null) return null;
+  const viewIndex = matches.length === 1 ? 3 : 2;
+  const suffixIndex = matches.length === 1 ? 4 : 3;
   return {
     end: functionStart + match.index + match[0].length,
-    replacement: `${match[1]}\`advanced\`${match[4]}`,
+    replacement: `${match[1]}\`advanced\`${match[suffixIndex]}`,
     start: functionStart + match.index,
-    view: match[3],
+    view: match[viewIndex],
   };
 }
 
@@ -82,13 +90,14 @@ function advancedViewContract(source) {
     source.match(new RegExp(ADVANCED_MENU_VIEW_PATTERN.source, "g")) ?? []
   ).length;
   const chat = chatMenuViewContract(source);
-  if (simplePersistedCount + advancedPersistedCount !== 1 || chat == null) {
+  const persistedCount = simplePersistedCount + advancedPersistedCount;
+  if (chat == null || persistedCount > 1) {
     return "drifted";
   }
-  if (simplePersistedCount === 1 && chat.view === "simple") {
+  if ((persistedCount === 0 || simplePersistedCount === 1) && chat.view === "simple") {
     return "current";
   }
-  if (advancedPersistedCount === 1 && chat.view === "advanced") {
+  if ((persistedCount === 0 || advancedPersistedCount === 1) && chat.view === "advanced") {
     return "applied";
   }
   return "mixed";
@@ -98,6 +107,7 @@ function applyDefaultAdvancedViewPatch(source, context = {}) {
   try {
     if (typeof source !== "string") {
       warn("Asset source is not a string");
+      recordStrategy("model-picker-default-advanced-view", "none");
       return source;
     }
     if (!enabled(context)) {
@@ -105,29 +115,36 @@ function applyDefaultAdvancedViewPatch(source, context = {}) {
     }
     const contract = advancedViewContract(source);
     if (contract === "applied") {
+      recordStrategy("model-picker-default-advanced-view", "already-applied");
       return source;
     }
     if (contract !== "current") {
       if (context.warnOnMissingMarkers === true) {
         warn("Could not find the persisted model picker view marker and Chat state atomically");
       }
+      recordStrategy("model-picker-default-advanced-view", "none");
       return source;
     }
 
-    const persistedPatched = source.replace(
-      SIMPLE_MENU_VIEW_PATTERN,
-      '$1=$2(`composer-model-picker-menu-view-v2`,`advanced`)',
-    );
+    const persistedPatched = source.includes("composer-model-picker-menu-view-v1")
+      ? source.replace(
+        SIMPLE_MENU_VIEW_PATTERN,
+        '$1=$2(`composer-model-picker-menu-view-v2`,`advanced`)',
+      )
+      : source;
     const chat = chatMenuViewContract(persistedPatched);
     if (chat == null || chat.view !== "simple") {
       if (context.warnOnMissingMarkers === true) {
         warn("Could not find the persisted model picker view marker and Chat state atomically");
       }
+      recordStrategy("model-picker-default-advanced-view", "none");
       return source;
     }
+    recordStrategy("model-picker-default-advanced-view", "upstream");
     return persistedPatched.slice(0, chat.start) + chat.replacement + persistedPatched.slice(chat.end);
   } catch (error) {
     warn(`Unexpected error: ${error instanceof Error ? error.message : String(error)}`);
+    recordStrategy("model-picker-default-advanced-view", "none");
     return source;
   }
 }
@@ -199,13 +216,34 @@ function inlineModelListContract(source) {
   };
 }
 
+function hasNativeInlineModelListContract(source) {
+  const markerIndex = source.indexOf(CHAT_MODEL_PICKER_MARKER);
+  if (markerIndex < 0 || source.indexOf(CHAT_MODEL_PICKER_MARKER, markerIndex + 1) >= 0) {
+    return false;
+  }
+  const nativeList = source.match(
+    /function ([A-Za-z_$][\w$]*)\([^)]*\)\{[^]*?modelListConfig:[A-Za-z_$][\w$]*[^]*?\.options\.map\([A-Za-z_$][\w$]*\)[^]*?data-model-picker-view/u,
+  );
+  return nativeList != null;
+}
+
 function applyInlineModelListPatch(source, context = {}) {
   try {
     if (typeof source !== "string") {
       warn("Asset source is not a string");
+      recordStrategy("model-picker-inline-model-list", "none");
       return source;
     }
-    if (!enabled(context) || source.includes(INLINE_MODEL_LIST_RUNTIME_MARKER)) {
+    if (!enabled(context)) {
+      return source;
+    }
+    if (source.includes(INLINE_MODEL_LIST_RUNTIME_MARKER)) {
+      recordStrategy("model-picker-inline-model-list", "already-applied");
+      return source;
+    }
+    if (hasNativeInlineModelListContract(source)) {
+      // Upstream already renders the model options inline.
+      recordStrategy("model-picker-inline-model-list", "upstream-native");
       return source;
     }
 
@@ -214,6 +252,7 @@ function applyInlineModelListPatch(source, context = {}) {
       if (context.warnOnMissingMarkers === true) {
         warn("Could not find the current advanced model submenu contract");
       }
+      recordStrategy("model-picker-inline-model-list", "none");
       return source;
     }
 
@@ -244,16 +283,18 @@ function applyInlineModelListPatch(source, context = {}) {
       `${inlineModelList},${cache}[${modelIndex}]=${config}.model,` +
       `${cache}[${hideIndex}]=${hide},${cache}[${resultIndex}]=${result})` +
       `:${result}=${cache}[${resultIndex}]`;
+    recordStrategy("model-picker-inline-model-list", "upstream");
     return source.replace(original, replacement);
   } catch (error) {
     warn(`Unexpected error: ${error instanceof Error ? error.message : String(error)}`);
+    recordStrategy("model-picker-inline-model-list", "none");
     return source;
   }
 }
 
 function findDynamicPowerSelectionsFunction(source) {
   const pattern = new RegExp(
-    `function (${JS_IDENT})\\((${JS_IDENT})\\)\\{return \\2\\?\\.flatMap\\(\\(\\{` +
+    `function (${JS_IDENT})\\((${JS_IDENT})(?:,[^)]{0,200})?\\)\\{return \\2\\?\\.flatMap\\(\\(\\{` +
       `displayName:${JS_IDENT},model:${JS_IDENT},supportedReasoningEfforts:${JS_IDENT}` +
       `\\}\\)=>`,
   );
@@ -264,9 +305,20 @@ function applyDynamicSupportedReasoningEffortsPatch(source, context = {}) {
   try {
     if (typeof source !== "string") {
       warn("Asset source is not a string");
+      recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "none");
       return source;
     }
-    if (!enabled(context) || source.includes(DYNAMIC_POWER_EFFORTS_RUNTIME_MARKER)) {
+    if (!enabled(context)) {
+      return source;
+    }
+    if (source.includes(DYNAMIC_POWER_EFFORTS_RUNTIME_MARKER)) {
+      if (!source.includes("codexLinuxPresetHasSol") ||
+          !source.includes("codexLinuxPowerCandidates")) {
+        if (context.warnOnMissingMarkers === true) warn("Partial Power selection patch found");
+        recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "none");
+        return source;
+      }
+      recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "already-applied");
       return source;
     }
 
@@ -275,59 +327,97 @@ function applyDynamicSupportedReasoningEffortsPatch(source, context = {}) {
       if (context.warnOnMissingMarkers === true) {
         warn("Could not find the supported reasoning effort mapper");
       }
+      recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "none");
       return source;
     }
 
-    const powerSelectionPattern = new RegExp(
-      `function (${JS_IDENT})\\((${JS_IDENT}),\\{includeUltraInSlider:(${JS_IDENT})=!1,` +
-        `removeXHigh:(${JS_IDENT})=!1\\}=\\{\\}\\)\\{let (${JS_IDENT})=(${JS_IDENT})` +
-        `\\((.+?\\.filter\\(\\(\\{reasoningEffort:(${JS_IDENT})\\}\\)=>!\\4\\|\\|\\8!==` +
-        "`xhigh`\\))" +
-        `,\\2\\);if\\(\\5\\.length>=3\\)return \\5;let (${JS_IDENT})=\\6` +
-        `\\((.+?\\.filter\\(\\(\\{reasoningEffort:(${JS_IDENT})\\}\\)=>!\\4\\|\\|\\11!==` +
-        "`xhigh`\\))" +
-        `,\\2\\);return \\9\\.length>=3\\?\\9:\\[\\]\\}`,
+    // Both configured presets and the compact fallback must use the offered
+    // Sol efforts. Presets use the live mapper but only select exact configured
+    // efforts; a newly enabled effort such as max is otherwise omitted.
+    const resolverPattern = new RegExp(
+      `function (${JS_IDENT})\\((${JS_IDENT}),\\{removeXHigh:(${JS_IDENT})=!1,` +
+        `sliderModelsConfig:(${JS_IDENT}),stripGptPrefix:(${JS_IDENT})=!0\\}=\\{\\}\\)\\{`,
+      "gu",
     );
-    const match = source.match(powerSelectionPattern);
-    if (match == null) {
+    const resolvers = [...source.matchAll(resolverPattern)];
+    if (resolvers.length !== 1) {
       if (context.warnOnMissingMarkers === true) {
         warn("Could not find the compact Power selection resolver");
       }
+      recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "none");
       return source;
     }
-
-    const [
-      original,
-      resolverFunction,
-      modelsVar,
-      includeUltraVar,
-      removeXHighVar,
-      primarySelectionsVar,
-      supportedSelectionsFilter,
-      primaryCandidates,
-      _primaryEffortVar,
-      fallbackSelectionsVar,
-      fallbackCandidates,
-      _fallbackEffortVar,
-    ] = match;
-    const patched =
-      `function ${resolverFunction}(${modelsVar},{includeUltraInSlider:${includeUltraVar}=!1,` +
-      `removeXHigh:${removeXHighVar}=!1}={}){` +
-      `let codexLinuxCandidates=[...(${primaryCandidates}).filter(({model:codexLinuxModel})=>` +
+    const [, , modelsVar, removeXHighVar, sliderConfigVar, stripGptPrefixVar] = resolvers[0];
+    const start = resolvers[0].index;
+    const end = source.indexOf("function ", start + resolvers[0][0].length);
+    if (end < 0) {
+      recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "none");
+      return source;
+    }
+    const section = source.slice(start, end);
+    const mapperAnchor = new RegExp(
+      `let (${JS_IDENT})=${dynamicPowerSelectionsFunction}\\(${modelsVar},` +
+        `\\{stripGptPrefix:${stripGptPrefixVar}\\}\\);for\\(`,
+      "gu",
+    );
+    const mappers = [...section.matchAll(mapperAnchor)];
+    const presetPattern = new RegExp(
+      `for\\(let (${JS_IDENT}) of ${sliderConfigVar}\\.presets\\)\\{let (${JS_IDENT})=` +
+      `([\\s\\S]{50,600}?),(${JS_IDENT})=\\(0,`,
+      "gu",
+    );
+    const presets = [...section.matchAll(presetPattern)];
+    if (mappers.length !== 1 || presets.length !== 1 ||
+        !presets[0][3].startsWith(`${presets[0][1]}.filter(`) ||
+        !presets[0][3].includes(".flatMap(") || !presets[0][3].includes(".find(")) {
+      if (context.warnOnMissingMarkers === true) warn("Could not bind the compact Power preset");
+      recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "none");
+      return source;
+    }
+    const fallbackPattern = new RegExp(
+      `let (${JS_IDENT})=(${JS_IDENT})\\((${JS_IDENT})\\.filter\\(\\(\\{reasoningEffort:` +
+        `(${JS_IDENT})\\}\\)=>!(${JS_IDENT})\\|\\|\\4!==\`xhigh\`\\),` +
+        `(${JS_IDENT}),(${JS_IDENT})\\);if\\(\\1\\.length>=3\\)return \\1;`,
+      "gu",
+    );
+    const fallbacks = [...section.matchAll(fallbackPattern)];
+    if (fallbacks.length !== 1 || fallbacks[0][5] !== removeXHighVar ||
+        fallbacks[0][6] !== modelsVar || fallbacks[0][7] !== stripGptPrefixVar) {
+      if (context.warnOnMissingMarkers === true) warn("Could not bind the compact Power fallback");
+      recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "none");
+      return source;
+    }
+    const [original, selectionsVar, filterFunction, candidateList, effortVar] = fallbacks[0];
+    const replacement =
+      `let codexLinuxPowerCandidates=[...${candidateList}.filter(({model:codexLinuxModel})=>` +
       `codexLinuxModel!==\`gpt-5.6-sol\`),...${dynamicPowerSelectionsFunction}(` +
-      `${modelsVar}?.filter(({model:codexLinuxModel})=>codexLinuxModel===\`gpt-5.6-sol\`))` +
-      `.filter(({reasoningEffort:codexLinuxEffort})=>` +
-      `(${includeUltraVar}||codexLinuxEffort!==\`ultra\`)&&` +
-      `(!${removeXHighVar}||codexLinuxEffort!==\`xhigh\`))]` +
-      `/*${DYNAMIC_POWER_EFFORTS_RUNTIME_MARKER}*/,` +
-      `${primarySelectionsVar}=${supportedSelectionsFilter}(codexLinuxCandidates,${modelsVar});` +
-      `if(${primarySelectionsVar}.length>=3)return ${primarySelectionsVar};` +
-      `let ${fallbackSelectionsVar}=${supportedSelectionsFilter}(${fallbackCandidates},${modelsVar});` +
-      `return ${fallbackSelectionsVar}.length>=3?${fallbackSelectionsVar}:[]}`;
-
-    return source.replace(original, patched);
+      `${modelsVar},{stripGptPrefix:${stripGptPrefixVar}}).filter(({model:codexLinuxModel})=>` +
+      `codexLinuxModel===\`gpt-5.6-sol\`)]/*${DYNAMIC_POWER_EFFORTS_RUNTIME_MARKER}*/,` +
+      `${selectionsVar}=${filterFunction}(codexLinuxPowerCandidates.filter(` +
+      `({reasoningEffort:${effortVar}})=>!${removeXHighVar}||${effortVar}!==\`xhigh\`),` +
+      `${modelsVar},${stripGptPrefixVar});if(${selectionsVar}.length>=3)return ${selectionsVar};`;
+    const [presetOriginal, presetVar, presetChoicesVar, presetChoices, nextVar] = presets[0];
+    const presetReplacement =
+      `for(let ${presetVar} of ${sliderConfigVar}.presets){let ${presetChoicesVar}=` +
+      `${presetChoices},codexLinuxPresetHasSol=${presetVar}.some(` +
+      `({model:codexLinuxPresetModel})=>codexLinuxPresetModel===\`gpt-5.6-sol\`),` +
+      `codexLinuxSolExtras=codexLinuxPresetHasSol?${mappers[0][1]}.filter(` +
+      `({model:codexLinuxModel,reasoningEffort:codexLinuxEffort,id:codexLinuxId})=>` +
+      `codexLinuxModel===\`gpt-5.6-sol\`&&(!${removeXHighVar}||` +
+      `codexLinuxEffort!==\`xhigh\`)&&!${presetChoicesVar}.some(` +
+      `({id:codexLinuxExistingId})=>codexLinuxExistingId===codexLinuxId)):[],` +
+      `codexLinuxSolLast=${presetChoicesVar}.findLastIndex(` +
+      `({model:codexLinuxModel})=>codexLinuxModel===\`gpt-5.6-sol\`);` +
+      `codexLinuxPresetHasSol&&${presetChoicesVar}.splice(` +
+      `codexLinuxSolLast<0?${presetChoicesVar}.length:codexLinuxSolLast+1,0,` +
+      `...codexLinuxSolExtras);let ${nextVar}=(0,`;
+    const patchedSection = section.replace(presetOriginal, presetReplacement)
+      .replace(original, replacement);
+    recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "upstream");
+    return source.slice(0, start) + patchedSection + source.slice(end);
   } catch (error) {
     warn(`Unexpected error: ${error instanceof Error ? error.message : String(error)}`);
+    recordStrategy("model-picker-dynamic-supported-reasoning-efforts", "none");
     return source;
   }
 }
@@ -347,6 +437,7 @@ const descriptors = [
     ciPolicy: "optional",
     enabled,
     pattern: MODEL_PICKER_STATE_ASSET_PATTERN,
+    assetMatch: (source) => advancedViewContract(source) !== "drifted",
     missingDescription: "composer model picker state bundle",
     skipDescription: "ui-tweaks model picker default advanced view patch",
     apply: (source, context = {}) =>
@@ -359,6 +450,8 @@ const descriptors = [
     ciPolicy: "optional",
     enabled,
     pattern: MODEL_PICKER_INLINE_ASSET_PATTERN,
+    assetMatch: (source) => inlineModelListContract(source) != null ||
+      hasNativeInlineModelListContract(source),
     missingDescription: "composer model picker menu bundle",
     skipDescription: "ui-tweaks model picker inline model list patch",
     apply: (source, context = {}) =>
@@ -371,6 +464,9 @@ const descriptors = [
     ciPolicy: "optional",
     enabled,
     pattern: MODEL_PICKER_EFFORT_ASSET_PATTERN,
+    assetMatch: (source) => findDynamicPowerSelectionsFunction(source) != null &&
+      (source.includes(DYNAMIC_POWER_EFFORTS_RUNTIME_MARKER) ||
+        source.includes("sliderModelsConfig:")),
     missingDescription: "composer model picker menu bundle",
     skipDescription: "ui-tweaks dynamic supported reasoning efforts patch",
     apply: (source, context = {}) =>

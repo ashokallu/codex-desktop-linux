@@ -1,6 +1,121 @@
 use crate::http_listen::{self, ListenConfig};
-use crate::{abs_pointer, atspi_tree, diagnostics, gnome_extension, screenshot, server, windows};
+use crate::{
+    abs_pointer, atspi_tree, desktop_context_ready, diagnostics, gnome_extension,
+    legacy_thread_broker, screenshot, server, windowing::WindowBounds, windows,
+};
 use anyhow::{Context, Result};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+fn ensure_packaged_appshot_entry(path: &Path, directory: bool) -> Result<fs::Metadata> {
+    let link_metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("packaged AppShot entry is unavailable: {}", path.display()))?;
+    anyhow::ensure!(
+        !link_metadata.file_type().is_symlink(),
+        "packaged AppShot entries must not be symbolic links"
+    );
+    let metadata = fs::metadata(path)
+        .with_context(|| format!("packaged AppShot entry is unavailable: {}", path.display()))?;
+    anyhow::ensure!(
+        if directory {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        },
+        "packaged AppShot entry has the wrong file type"
+    );
+    anyhow::ensure!(
+        metadata.uid() == 0 && metadata.permissions().mode() & 0o022 == 0,
+        "packaged AppShot entry is not root-owned and immutable to ordinary users"
+    );
+    Ok(metadata)
+}
+
+fn ensure_direct_community_parent_for_appshot() -> Result<()> {
+    let configured_app_dir =
+        PathBuf::from(std::env::var_os("CODEX_LINUX_APP_DIR").ok_or_else(|| {
+            anyhow::anyhow!("CODEX_LINUX_APP_DIR is required for AppShot capture")
+        })?);
+    anyhow::ensure!(
+        configured_app_dir.is_absolute(),
+        "CODEX_LINUX_APP_DIR must be absolute for AppShot capture"
+    );
+    ensure_packaged_appshot_entry(&configured_app_dir, true)?;
+    let app_dir = fs::canonicalize(&configured_app_dir)
+        .with_context(|| "the packaged ChatGPT Community directory is unavailable")?;
+    let resources_dir = app_dir.join("resources");
+    ensure_packaged_appshot_entry(&resources_dir, true)?;
+
+    let expected_executable = app_dir.join("ChatGPT");
+    let expected_metadata = ensure_packaged_appshot_entry(&expected_executable, false)?;
+    let expected_executable = fs::canonicalize(&expected_executable)
+        .with_context(|| "the packaged ChatGPT Community executable is unavailable")?;
+
+    let helper_executable = fs::read_link("/proc/self/exe")
+        .with_context(|| "the packaged AppShot helper executable is unavailable")?;
+    anyhow::ensure!(
+        helper_executable.is_absolute()
+            && !helper_executable
+                .as_os_str()
+                .to_string_lossy()
+                .ends_with(" (deleted)"),
+        "the packaged AppShot helper identity is not immutable"
+    );
+    ensure_packaged_appshot_entry(&helper_executable, false)?;
+    anyhow::ensure!(
+        helper_executable.starts_with(&resources_dir),
+        "appshot-capture is not running from the packaged Community resource tree"
+    );
+
+    let parent_pid = unsafe { libc::getppid() };
+    anyhow::ensure!(
+        parent_pid > 1,
+        "AppShot capture has no live Community parent"
+    );
+    let parent_proc = PathBuf::from(format!("/proc/{parent_pid}"));
+    let parent_metadata =
+        fs::metadata(&parent_proc).with_context(|| "the AppShot parent process is unavailable")?;
+    anyhow::ensure!(
+        parent_metadata.uid() == unsafe { libc::geteuid() },
+        "the AppShot parent crosses a uid boundary"
+    );
+
+    let parent_executable = fs::read_link(parent_proc.join("exe"))
+        .with_context(|| "the AppShot parent executable is unavailable")?;
+    anyhow::ensure!(
+        parent_executable == expected_executable
+            && parent_executable.is_absolute()
+            && !parent_executable
+                .as_os_str()
+                .to_string_lossy()
+                .ends_with(" (deleted)"),
+        "the AppShot parent executable identity is not immutable"
+    );
+    let parent_executable_metadata = fs::metadata(parent_proc.join("exe"))
+        .with_context(|| "the AppShot parent executable metadata is unavailable")?;
+    anyhow::ensure!(
+        parent_executable_metadata.dev() == expected_metadata.dev()
+            && parent_executable_metadata.ino() == expected_metadata.ino(),
+        "appshot-capture is private to the exact ChatGPT Community main process"
+    );
+
+    let parent_arguments = fs::read(parent_proc.join("cmdline"))
+        .with_context(|| "the AppShot parent command line is unavailable")?;
+    anyhow::ensure!(
+        !parent_arguments
+            .split(|byte| *byte == 0)
+            .any(|argument| argument.starts_with(b"--type=")),
+        "appshot-capture requires the ChatGPT Community main process"
+    );
+    anyhow::ensure!(
+        unsafe { libc::getppid() } == parent_pid,
+        "the AppShot parent changed during validation"
+    );
+    Ok(())
+}
 
 const BIN: &str = "codex-computer-use-linux";
 
@@ -22,6 +137,22 @@ struct Subcommand {
 }
 
 const SUBCOMMANDS: &[Subcommand] = &[
+    Subcommand {
+        name: "--legacy-thread-broker", arguments: "", required: 0, allowed: 0,
+        summary: "Run the legacy thread broker.", details: "Private Community helper.", hidden: true,
+    },
+    Subcommand {
+        name: "sync-gnome-extension", arguments: "", required: 0, allowed: 0,
+        summary: "Synchronize the GNOME extension.", details: "Community startup helper.", hidden: true,
+    },
+    Subcommand {
+        name: "desktop-context-ready", arguments: "PID X Y WIDTH HEIGHT", required: 5, allowed: 5,
+        summary: "Check desktop context readiness.", details: "Community runtime handover helper.", hidden: true,
+    },
+    Subcommand {
+        name: "appshot-capture", arguments: "SELECTED_WINDOW_ID RETURN_WINDOW_ID", required: 2, allowed: 2,
+        summary: "Capture the selected window.", details: "Private to the Community main process.", hidden: true,
+    },
     Subcommand {
         name: "mcp",
         arguments: "[--listen ADDR:PORT [--allowed-host NAME]...]",
@@ -199,10 +330,12 @@ fn parse_invocation(arguments: &[String]) -> Result<Invocation, UsageError> {
             return Err(error("'--allowed-host' needs --listen".to_string()));
         }
     }
-    if let Some(option) = rest[..options_end]
-        .iter()
-        .find(|argument| argument.len() > 1 && argument.starts_with('-'))
-    {
+    if let Some(option) = rest[..options_end].iter().find(|argument| {
+        argument.len() > 1
+            && argument.starts_with('-')
+            && !(matches!(subcommand.name, "desktop-context-ready" | "abs-test")
+                && argument.parse::<i32>().is_ok())
+    }) {
         return Err(error(format!(
             "unknown option '{option}' for '{}'",
             subcommand.name
@@ -305,6 +438,10 @@ fn usage_error_text(error: &UsageError) -> String {
     }
 }
 
+fn redact_cli_state_nodes(nodes: &mut [atspi_tree::AccessibilityNode]) {
+    crate::desktop_context::redact_desktop_context_markers(nodes);
+}
+
 pub(crate) async fn run_from_env() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let invocation = match parse_invocation(&arguments) {
@@ -330,6 +467,7 @@ pub(crate) async fn run_from_env() -> Result<()> {
     diagnostics::hydrate_session_bus_env();
 
     match subcommand.name {
+        "--legacy-thread-broker" => legacy_thread_broker::run_legacy_thread_broker().await,
         "mcp" => server::serve_mcp(listen).await,
         "guard-accessibility" => crate::accessibility_guard::run().await,
         "doctor" => {
@@ -350,6 +488,15 @@ pub(crate) async fn run_from_env() -> Result<()> {
             );
             Ok(())
         }
+        "sync-gnome-extension" => {
+            let report = gnome_extension::prelaunch_sync_report().await;
+            println!(
+                "{}",
+                serde_json::to_string(&report)
+                    .context("failed to serialize GNOME extension sync report")?
+            );
+            Ok(())
+        }
         "apps" => {
             let apps = atspi_tree::list_accessible_apps(50).await?;
             println!(
@@ -362,18 +509,55 @@ pub(crate) async fn run_from_env() -> Result<()> {
         "state" => {
             let app_name_or_bundle_identifier = positionals.first().cloned();
             let (max_nodes, max_depth) = atspi_tree::snapshot_limits(None, None);
-            let nodes = atspi_tree::snapshot_tree(
+            let mut nodes = atspi_tree::snapshot_tree(
                 app_name_or_bundle_identifier.as_deref(),
                 None,
                 max_nodes,
                 max_depth,
             )
             .await?;
+            redact_cli_state_nodes(&mut nodes);
             println!(
                 "{}",
                 serde_json::to_string_pretty(&nodes)
                     .context("failed to serialize accessibility tree")?
             );
+            Ok(())
+        }
+        "desktop-context-ready" => {
+            anyhow::ensure!(
+                positionals.len() == 5,
+                "desktop-context-ready requires PID X Y WIDTH HEIGHT"
+            );
+            let pid = positionals[0].parse::<u32>().context("invalid PID")?;
+            let x = positionals[1]
+                .parse::<i32>()
+                .context("invalid x coordinate")?;
+            let y = positionals[2]
+                .parse::<i32>()
+                .context("invalid y coordinate")?;
+            let width = positionals[3].parse::<u32>().context("invalid width")?;
+            let height = positionals[4].parse::<u32>().context("invalid height")?;
+            anyhow::ensure!(
+                pid > 0 && width > 0 && height > 0,
+                "invalid readiness target"
+            );
+            let (max_nodes, max_depth) = atspi_tree::snapshot_limits(Some(2_000), Some(64));
+            let nodes = atspi_tree::snapshot_tree(None, Some(pid), max_nodes, max_depth).await?;
+            let ready = desktop_context_ready(
+                &nodes,
+                &WindowBounds {
+                    x: Some(x),
+                    y: Some(y),
+                    width,
+                    height,
+                },
+            );
+            println!(
+                "{}",
+                serde_json::json!({"ok": ready, "node_count": nodes.len()})
+            );
+            anyhow::ensure!(ready, "desktop context marker is not ready");
             Ok(())
         }
         "abs-test" => {
@@ -407,6 +591,27 @@ pub(crate) async fn run_from_env() -> Result<()> {
                     "data_url_length": capture.data_url.len()
                 }))
                 .context("failed to serialize screenshot report")?
+            );
+            Ok(())
+        }
+        "appshot-capture" => {
+            ensure_direct_community_parent_for_appshot()?;
+            anyhow::ensure!(
+                positionals.len() == 2,
+                "appshot-capture requires SELECTED_WINDOW_ID RETURN_WINDOW_ID"
+            );
+            let selected_window_id = positionals[0]
+                .parse::<u64>()
+                .context("invalid selected window id")?;
+            let return_window_id = positionals[1]
+                .parse::<u64>()
+                .context("invalid return window id")?;
+            let capture =
+                server::capture_appshot_window(selected_window_id, return_window_id).await?;
+            println!(
+                "{}",
+                serde_json::to_string(&capture)
+                    .context("failed to serialize native AppShot capture")?
             );
             Ok(())
         }
@@ -529,6 +734,27 @@ mod tests {
     }
 
     #[test]
+    fn community_helpers_remain_callable_after_argument_validation() {
+        assert_eq!(
+            parse(&["--legacy-thread-broker"]),
+            "run --legacy-thread-broker []"
+        );
+        assert_eq!(
+            parse(&["sync-gnome-extension"]),
+            "run sync-gnome-extension []"
+        );
+        assert_eq!(
+            parse(&["desktop-context-ready", "123", "-10", "2", "800", "600"]),
+            r#"run desktop-context-ready ["123", "-10", "2", "800", "600"]"#
+        );
+        assert_eq!(
+            parse(&["appshot-capture", "1", "2"]),
+            r#"run appshot-capture ["1", "2"]"#
+        );
+        assert!(parse(&["appshot-capture", "1"]).starts_with("error:"));
+    }
+
+    #[test]
     fn mcp_listen_takes_one_address() {
         assert_eq!(parse(&["mcp"]), "run mcp []");
         assert_eq!(
@@ -589,5 +815,29 @@ mod tests {
                 "h": 1080
             })
         );
+    }
+
+    #[test]
+    fn state_redacts_desktop_context_markers_before_output() {
+        let mut nodes = vec![super::atspi_tree::AccessibilityNode {
+            index: 0,
+            parent_index: None,
+            depth: 0,
+            object_ref: ":1.1/0".to_string(),
+            role: "panel".to_string(),
+            name: Some("codex-linux-desktop-context:v1:eyJzZWNyZXQiOiJ0b2tlbiJ9".to_string()),
+            description: Some("Codex Linux desktop task context v1".to_string()),
+            child_count: 0,
+            bounds: None,
+            states: Vec::new(),
+            actions: Vec::new(),
+            value: None,
+            text: None,
+            supports_editable_text: false,
+        }];
+        super::redact_cli_state_nodes(&mut nodes);
+        let serialized = serde_json::to_string(&nodes).unwrap();
+        assert!(!serialized.contains("eyJzZWNyZXQiOiJ0b2tlbiJ9"));
+        assert!(serialized.contains("codex-linux-desktop-context:v1:<redacted>"));
     }
 }

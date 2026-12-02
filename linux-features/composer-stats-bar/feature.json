@@ -1,0 +1,9 @@
+{
+  "id": "composer-stats-bar",
+  "title": "Composer Stats Bar",
+  "description": "Show a persistent token/cache/turn stats bar under the agent-thread composer, fed by live app-server usage notifications.",
+  "defaultEnabled": false,
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
+}

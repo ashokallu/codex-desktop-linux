@@ -461,7 +461,11 @@ const descriptors = [
   {
     id: "record-and-replay-plugin-gate",
     phase: "main-bundle",
-    order: 150,
+    // The Chronicle plugin gate owns the same order slot and both write the
+    // main bundle, so the slot has to be split. This stays between that
+    // descriptor and the Chronicle main bridge, which is where the shared
+    // order put it.
+    order: 150.5,
     ciPolicy: "optional",
     apply: applyRecordReplayPluginGatePatch,
   },

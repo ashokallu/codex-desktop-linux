@@ -1,7 +1,7 @@
 {
   "id": "tray-usage",
   "title": "Tray Usage",
-  "description": "Show the current Codex usage remaining in the Linux system-tray menu.",
+  "description": "Show Codex usage and active-task state in the Linux system tray.",
   "defaultEnabled": false,
   "entrypoints": {
     "patchDescriptors": "./patch.js"

@@ -1,0 +1,9 @@
+{
+  "id": "thread-tools-linux",
+  "title": "Thread References",
+  "description": "Verify that native thread tools are available to local Codex chats.",
+  "defaultEnabled": false,
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
+}

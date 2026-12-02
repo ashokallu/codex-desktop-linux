@@ -1,7 +1,7 @@
 # Community Profile Isolation
 
-This optional Linux feature keeps ChatGPT Community runtime state separate from
-the official ChatGPT installation while preserving the normal `codex-desktop`
+This optional Linux feature keeps Rosterloom runtime state separate from
+the official ChatGPT installation while preserving the normal `rosterloom`
 package and installation identity.
 
 ## What it does
@@ -12,13 +12,13 @@ At Community launch time the feature pins:
 - `CODEX_ELECTRON_USER_DATA_PATH=$HOME/.config/Codex-Community`;
 - Electron `--user-data-dir=$HOME/.config/Codex-Community`;
 - `CODEX_CLI_PATH` to the Community-owned wrapper staged inside
-  `/opt/codex-desktop/.codex-linux/`.
+  `/opt/rosterloom/.codex-linux/`.
 
 The signed upstream bootstrap reasserts Electron `userData` from
 `CODEX_ELECTRON_USER_DATA_PATH` immediately before the single-instance lock,
 so the command-line argument alone is not sufficient.
 
-The wrapper executes `/opt/codex-desktop/resources/codex`, repairs a runtime
+The wrapper executes `/opt/rosterloom/resources/codex`, repairs a runtime
 `PATH` that may put another `codex` ahead of Community resources, and pins
 that dynamic path through `shell_environment_policy.set.PATH`.
 

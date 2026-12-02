@@ -65,6 +65,7 @@ function withTempFeatureRoot(enabled, callback) {
 function writeExecutable(file, contents) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, contents, { mode: 0o755 });
+  fs.chmodSync(file, 0o755);
 }
 
 function makeFakeInstall() {

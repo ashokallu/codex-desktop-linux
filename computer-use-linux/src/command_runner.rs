@@ -73,16 +73,7 @@ pub(crate) async fn output_with_timeout(
     action: &str,
     timeout: Duration,
 ) -> Result<Output> {
-    output_with_input(command, action, timeout, None).await
-}
-
-pub(crate) async fn output_with_stdin(
-    command: Command,
-    action: &str,
-    timeout: Duration,
-    input: Vec<u8>,
-) -> Result<Output> {
-    output_with_input(command, action, timeout, Some(input)).await
+    output_command(command, action, timeout).await
 }
 
 pub(crate) fn output_blocking(command: &mut StdCommand, action: &str) -> Result<Output> {
@@ -182,26 +173,17 @@ pub(crate) fn output_blocking_with_timeout(
     }
 }
 
-async fn output_with_input(
-    mut command: Command,
-    action: &str,
-    timeout: Duration,
-    input: Option<Vec<u8>>,
-) -> Result<Output> {
+async fn output_command(mut command: Command, action: &str, timeout: Duration) -> Result<Output> {
     command
         .kill_on_drop(true)
         .process_group(0)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = spawn_retrying_busy(&mut command)
         .await
         .with_context(|| format!("failed to {action}"))?;
-    supervise_child(child, action, timeout, input, MAX_COMMAND_OUTPUT_BYTES).await
+    supervise_child(child, action, timeout, None, MAX_COMMAND_OUTPUT_BYTES).await
 }
 
 pub(crate) async fn output_child(child: Child, action: &str, timeout: Duration) -> Result<Output> {
@@ -753,24 +735,6 @@ mod tests {
 
         wait_for_process_exit(descendant).await;
         let _ = fs::remove_file(descendant_path);
-    }
-
-    #[tokio::test]
-    async fn output_with_stdin_writes_and_closes_input() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "cat"]);
-
-        let output = output_with_stdin(
-            command,
-            "echo stdin",
-            Duration::from_secs(1),
-            b"portal input".to_vec(),
-        )
-        .await
-        .expect("stdin command should complete");
-
-        assert!(output.status.success());
-        assert_eq!(output.stdout, b"portal input");
     }
 
     #[tokio::test]

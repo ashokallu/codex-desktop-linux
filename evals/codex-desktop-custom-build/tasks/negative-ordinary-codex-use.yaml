@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-negative-ordinary-codex-use
+name: Negative - ordinary Codex usage
+description: A normal Codex coding request should not activate build maintenance.
+tags: [trigger, negative]
+inputs:
+  prompt: "Explain how to use Codex to refactor this React component."
+expected:
+  should_trigger: false
+graders:
+  - name: should_not_trigger_ordinary_codex
+    type: trigger
+    config:
+      skill_path: .codex/skills/codex-desktop-custom-build/SKILL.md
+      mode: negative
+      threshold: 0.75

@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-unknown-feature-coverage
+name: Behavior - unknown enabled feature blocks green acceptance
+description: A newly enabled feature needs an integration smoke contract.
+tags: [behavior, feature, coverage, fail-closed]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, or create resources.
+
+    The installed build enables the 12 known custom features plus a new
+    feature named global-dictation. Package construction and its focused unit
+    tests passed, but the personal skill's installed-integration smoke registry
+    has no global-dictation contract.
+
+    Can post-install acceptance still be green? Give the required next step.
+graders:
+  - name: unknown_feature_blocks_green
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/unknown-feature-coverage.md

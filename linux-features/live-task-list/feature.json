@@ -1,0 +1,81 @@
+{
+  "id": "live-task-list",
+  "title": "Live Task List",
+  "description": "Per-chat host-owned task list with native read/update tools bound to the exact local app-server connection, root task, profile and active turn.",
+  "defaultEnabled": false,
+  "packageDependencies": {
+    "deb": ["util-linux"],
+    "rpm": ["util-linux"],
+    "pacman": ["util-linux"],
+    "ebuild": ["sys-apps/util-linux"]
+  },
+  "entrypoints": {
+    "patchDescriptors": "./patch.js",
+    "stageHook": "./stage.sh"
+  },
+  "stageOutputs": [
+    { "target": ".codex-linux/features/live-task-list/task-list-peer-witness", "mode": "0555" }
+  ],
+  "resources": [
+    {
+      "source": "host.js",
+      "target": ".codex-linux/features/live-task-list/host.js",
+      "mode": "0644"
+    },
+    {
+      "source": "host-desktop.js",
+      "target": ".codex-linux/features/live-task-list/host-desktop.js",
+      "mode": "0644"
+    },
+    {
+      "source": "peer-auth.js",
+      "target": ".codex-linux/features/live-task-list/peer-auth.js",
+      "mode": "0644"
+    },
+    {
+      "source": "connection-shape.js",
+      "target": ".codex-linux/features/live-task-list/connection-shape.js",
+      "mode": "0644"
+    },
+    {
+      "source": "host-state-identity.js",
+      "target": ".codex-linux/features/live-task-list/host-state-identity.js",
+      "mode": "0644"
+    },
+    {
+      "source": "ingress.js",
+      "target": ".codex-linux/features/live-task-list/ingress.js",
+      "mode": "0644"
+    },
+    {
+      "source": "default-reminders.json",
+      "target": ".codex-linux/features/live-task-list/default-reminders.json",
+      "mode": "0644"
+    },
+    {
+      "source": "replay-index.js",
+      "target": ".codex-linux/features/live-task-list/replay-index.js",
+      "mode": "0644"
+    },
+    {
+      "source": "coordinator.js",
+      "target": ".codex-linux/features/live-task-list/coordinator.js",
+      "mode": "0644"
+    },
+    {
+      "source": "store.js",
+      "target": ".codex-linux/features/live-task-list/store.js",
+      "mode": "0644"
+    },
+    {
+      "source": "store-worker.js",
+      "target": ".codex-linux/features/live-task-list/store-worker.js",
+      "mode": "0644"
+    },
+    {
+      "source": "prompt-context.js",
+      "target": ".codex-linux/features/live-task-list/prompt-context.js",
+      "mode": "0644"
+    }
+  ]
+}

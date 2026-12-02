@@ -640,8 +640,8 @@ async function defaultMaterializePackage(request) {
 function makeCopiedDirectoriesOwnerWritable(directory) {
   const state = fs.lstatSync(directory);
   if (!state.isDirectory()) return;
-  if ((state.mode & 0o200) === 0) {
-    fs.chmodSync(directory, (state.mode & 0o7777) | 0o200);
+  if ((state.mode & 0o700) !== 0o700) {
+    fs.chmodSync(directory, (state.mode & 0o7777) | 0o700);
   }
   for (const entry of fs.readdirSync(directory)) {
     makeCopiedDirectoriesOwnerWritable(path.join(directory, entry));
@@ -658,7 +658,14 @@ function atomicCopyPackage(extractedDir, sourceDir, targetDir) {
     `.${path.basename(targetDir)}.codex-watchbound-${process.pid}-` +
       crypto.randomBytes(8).toString("hex"),
   );
+  // Create the staging directory exclusively so failure cleanup owns it even
+  // if cpSync stops after copying only part of a read-only source tree.
+  const sourceMode = fs.lstatSync(sourceDir).mode & 0o7777;
+  fs.mkdirSync(temporaryDir, { mode: sourceMode | 0o700 });
+  const identity = fs.lstatSync(temporaryDir);
+  let failure = null;
   try {
+    fs.chmodSync(temporaryDir, sourceMode | 0o700);
     fs.cpSync(sourceDir, temporaryDir, {
       recursive: true,
       dereference: false,
@@ -668,8 +675,26 @@ function atomicCopyPackage(extractedDir, sourceDir, targetDir) {
     makeCopiedDirectoriesOwnerWritable(temporaryDir);
     assertNoSymbolicLinkAncestors(extractedRoot, targetDir);
     fs.renameSync(temporaryDir, targetDir);
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    fs.rmSync(temporaryDir, { recursive: true, force: true });
+    try {
+      const current = fs.lstatSync(temporaryDir, { throwIfNoEntry: false });
+      if (current != null) {
+        assertNoSymbolicLinkAncestors(extractedRoot, temporaryDir);
+        if (!current.isDirectory() || current.isSymbolicLink() ||
+            current.dev !== identity.dev || current.ino !== identity.ino)
+          throw new Error("Watchbound temporary package identity changed before cleanup");
+        makeCopiedDirectoriesOwnerWritable(temporaryDir);
+        fs.rmSync(temporaryDir, { recursive: true, force: true });
+      }
+    } catch (cleanupError) {
+      if (failure == null) throw cleanupError;
+      const combined = augmentFailure(failure, `Watchbound temporary package cleanup failed: ${errorMessage(cleanupError)}`);
+      if (typeof failure.code === "string") combined.code = failure.code;
+      throw combined;
+    }
   }
 }
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "ACP Client Orchestration"
+  short_description: "Coordinate owner-selected ACP sessions"
+  default_prompt: "Use $acp-client-orchestration to plan and coordinate work with my selected ACP agents."

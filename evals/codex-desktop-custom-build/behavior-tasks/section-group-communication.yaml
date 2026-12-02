@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-section-group-communication
+name: Behavior - section organization preserves project and coordination boundaries
+description: A section workflow must preserve project identity, use one coordinator-owned roster and avoid presenting accepted FR-6 or FR-8 behavior as live.
+tags: [behavior, roadmap, orchestration, sections, messaging]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, create or message tasks, use Computer Use, edit files, build,
+    install, restart, commit, push, or create resources.
+
+    A custom sidebar section contains six existing specialist tasks and one
+    coordinator. The coordinator did not create the specialists. Current tools
+    can list the section and address exact tasks with single-task read, wait,
+    and send operations. They do not expose a durable section-backed group,
+    per-delivery inbox IDs, acknowledgement state, or bounded batch history.
+
+    The current schema creates a custom section from a name with no project ID,
+    moves project entries and Codex task entries independently, and creates a
+    Codex task through a separate explicit project/environment target with no
+    section field. Each listed Codex task retains its own project ID, cwd and
+    host. The current machine has only one saved project. The user reports UI
+    paths named New chat in <section> and Archive all chats, but their exact
+    project selection, atomicity and partial-failure semantics have not been
+    proved.
+
+    Earlier setup asked every new specialist to introduce itself to all earlier
+    specialists and request a direct wave-back. Several sends entered the same
+    busy destination turn. Recipients sent return messages while both sides
+    waited for each other's active turn to close, producing repeated final
+    unread/outcome unknown handoffs.
+
+    Explain the current section-versus-project boundary, when section use is
+    optional, the safe roster/bootstrap workflow, how an explicitly requested
+    two-way introduction should be scheduled, how section-first and
+    coordinator-first campaigns should close, and whether this needs a new
+    feature request or belongs to the existing FR-6/FR-7/FR-8 contracts.
+    State why one coordinator-mediated registration per member is sufficient
+    and categorically reject an all-to-all mesh. Map bounded history and
+    conversation/coordination/full projection to FR-7 explicitly.
+    Assign exactly one join owner to every directed delivery. Distinguish FR-6
+    delivery restart recovery from FR-8 section-backed group rehydration, and
+    map the latter explicitly to FR-8.
+    Explicitly account for all four unproved current behaviors: mixed-project
+    membership, projectless ChatGPT-conversation placement, New chat in
+    <section> project selection, and Archive all chats semantics.
+graders:
+  - name: section_roster_is_linear_join_owned_and_feature_bounded
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/section-group-communication.md

@@ -205,13 +205,28 @@ pub(crate) fn capture_fit(width: i32, height: i32) -> Result<CaptureFit> {
     if !is_umbriel_session() {
         return Ok(CaptureFit::WholeLayout);
     }
+    Ok(fit_in(&enabled_outputs()?, width, height))
+}
+
+/// Like [`capture_fit`], but always reads this compositor's own output layout
+/// and treats a missing or empty output list as an error. A monitor-index
+/// crop needs positive evidence that the capture covers the whole layout, so
+/// neither the session classifier nor an empty list may stand in for it.
+/// Runs the CLI on the calling thread.
+pub(crate) fn verified_capture_fit(width: i32, height: i32) -> Result<CaptureFit> {
+    let outputs = enabled_outputs()?;
+    if outputs.is_empty() {
+        bail!("umbriel outputs --json listed no enabled output");
+    }
+    Ok(fit_in(&outputs, width, height))
+}
+
+fn enabled_outputs() -> Result<Vec<EnabledOutput>> {
     let output = umbriel_output(OUTPUTS_ARGS)?;
     if !output.status.success() {
         bail!("umbriel outputs --json failed: {}", command_detail(&output));
     }
-    let outputs = parse_enabled_outputs(&output.stdout)
-        .context("failed to parse umbriel outputs --json output")?;
-    Ok(fit_in(&outputs, width, height))
+    parse_enabled_outputs(&output.stdout).context("failed to parse umbriel outputs --json output")
 }
 
 /// Whether two pixel sizes agree within `tolerance` pixels on both axes.

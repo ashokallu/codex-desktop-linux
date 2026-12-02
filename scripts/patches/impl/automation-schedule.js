@@ -1,6 +1,8 @@
 "use strict";
 
+const { recordStrategy } = require("../strategy-telemetry.js");
 const { escapeRegExp, findMatchingBrace } = require("../lib/minified-js.js");
+const { rspackModules } = require("../lib/rspack-modules.js");
 
 // The automation schedule owner lives in an rspack webview chunk. The current
 // SWC output inlines the single-time helper into the parser result:
@@ -24,23 +26,6 @@ const LABEL_HELPER =
 // Returns the factory body range of the rspack module that contains offset.
 // Minified names are only unique inside one module factory, so every
 // declaration lookup below is scoped to that range.
-function rspackModuleRange(source, offset) {
-  const start = source.indexOf("__webpack_modules__={");
-  if (start < 0) return null;
-  let index = start + "__webpack_modules__={".length;
-  const header = new RegExp(`^,?(?:"[^"]+"|${ID}|\\d+)\\((?:${ID}(?:,${ID}){0,2})?\\)\\{`, "u");
-  while (index < source.length) {
-    const match = header.exec(source.slice(index, index + 200));
-    if (match == null) return null;
-    const open = index + match[0].length - 1;
-    const close = findMatchingBrace(source, open);
-    if (close < 0) return null;
-    if (open < offset && offset < close) return { start: open, end: close + 1 };
-    index = close + 1;
-  }
-  return null;
-}
-
 function uniqueMatch(source, pattern) {
   const matches = [...source.matchAll(pattern)];
   return matches.length === 1 ? matches[0] : null;
@@ -122,22 +107,26 @@ function hasCompleteAutomationSchedulePatch(source) {
 function scopedScheduleContract(source) {
   const anchor = source.indexOf("hasMultipleTimeValues:Array.isArray(");
   if (anchor < 0 || source.indexOf("hasMultipleTimeValues:Array.isArray(", anchor + 1) >= 0) return null;
-  const range = rspackModuleRange(source, anchor);
-  if (range == null) return null;
-  const contract = scheduleContract(source.slice(range.start, range.end));
-  return contract == null ? null : { ...contract, offset: range.start };
+  const owner = rspackModules(source).find(module => module.start < anchor && anchor < module.end);
+  if (owner == null) return null;
+  const contract = scheduleContract(owner.body);
+  return contract == null ? null : { ...contract, offset: owner.start };
 }
 
 function applyAutomationScheduleMultiTimePatch(source) {
   if (source.includes(AUTOMATION_SCHEDULE_PATCH_MARKER)) {
     if (!hasCompleteAutomationSchedulePatch(source)) {
+      recordStrategy("multi-time-rrule", "none");
       console.warn("WARN: Found incomplete or ambiguous automation schedule patch — leaving bundle unchanged");
+    } else {
+      recordStrategy("multi-time-rrule", "already-applied");
     }
     return source;
   }
 
   const contract = scopedScheduleContract(source);
   if (contract == null) {
+    recordStrategy("multi-time-rrule", "none");
     console.warn("WARN: Could not find automation schedule parser and summary contract — skipping RRULE multi-time patch");
     return source;
   }
@@ -162,6 +151,12 @@ function applyAutomationScheduleMultiTimePatch(source) {
   ].sort((a, b) => b.start - a.start);
   let patched = source;
   for (const edit of edits) patched = patched.slice(0, edit.start) + edit.text + patched.slice(edit.end);
+  if (!hasCompleteAutomationSchedulePatch(patched)) {
+    recordStrategy("multi-time-rrule", "none");
+    console.warn("WARN: Automation schedule patch did not produce a complete contract — leaving bundle unchanged");
+    return source;
+  }
+  recordStrategy("multi-time-rrule", "upstream");
   return patched;
 }
 

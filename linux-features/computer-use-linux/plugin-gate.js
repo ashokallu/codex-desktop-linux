@@ -1,5 +1,7 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+
 function applyLinuxComputerUsePluginGatePatch(currentSource) {
   const fail = () => {
     throw new Error(
@@ -28,13 +30,18 @@ function applyLinuxComputerUsePluginGatePatch(currentSource) {
   if (descriptors.length !== 1 || spreadCount !== 1) fail();
 
   const descriptor = descriptors[0];
-  if (descriptor.groups.linux != null) return currentSource;
+  if (descriptor.groups.linux != null) {
+    // The Linux branch is this patcher's own output: the pattern re-derives it.
+    recordStrategy("plugin-gate", "already-applied");
+    return currentSource;
+  }
   const [match, metadata, optOut, features, platform] = descriptor;
   const replacement =
     `{...${metadata},autoInstallOptOutKey:(0,${optOut})(${metadata}.name),` +
     `isAvailable:({features:${features},platform:${platform}})=>` +
     `("darwin"===${platform}||"win32"===${platform}||"linux"===${platform})&&` +
     `${features}.computerUse}`;
+  recordStrategy("plugin-gate", "upstream");
   return currentSource.slice(0, descriptor.index) + replacement +
     currentSource.slice(descriptor.index + match.length);
 }

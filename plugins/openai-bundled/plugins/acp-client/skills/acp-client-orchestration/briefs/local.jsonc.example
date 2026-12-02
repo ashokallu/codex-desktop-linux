@@ -1,0 +1,35 @@
+// Optional personal overrides for this project's council.
+//
+// HOW TO USE
+//   cp -n .codex-council/local.jsonc.example .codex-council/local.jsonc
+// Then edit local.jsonc. It is gitignored by .codex-council/.gitignore; this
+// example is tracked and is never loaded. Do not overwrite an existing
+// local.jsonc with this copy (cp -n keeps it).
+//
+// OVERRIDE SEMANTICS
+// - "version" must stay 2, matching config.jsonc.
+// - A role listed under "roles" replaces that COMPLETE role block from
+//   config.jsonc. Seats and fields are not merged, so repeat quorum, width,
+//   seats and any optional field you want to keep.
+// - A role you do not list keeps its config.jsonc block.
+// - Later config.jsonc edits to a listed role have no effect until you update
+//   or remove the override.
+// - This file overrides role preferences only. It does not change agents.json,
+//   enable an agent, or grant any access.
+//
+// The copy below overrides nothing. To override a role, move an entry like this
+// one into "roles" and use exact IDs from model-catalog.jsonc or the picker:
+//
+//   "critic": {
+//     "quorum": 1,
+//     "width": 2,
+//     "seats": [
+//       { "agent": "<agent-kind>", "model": "<exact-model-id>", "reasoning-effort": "<exact-effort-id>" }
+//     ]
+//   }
+//
+// Check the result with council-config.mjs --check <project-root>.
+{
+  "version": 2,
+  "roles": {}
+}

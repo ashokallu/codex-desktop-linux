@@ -36,6 +36,40 @@ test("tracks only the latest official ChatGPT and CUA helper layout", () => {
   assert.doesNotMatch(source, /\$APP_DIR\/resources\/node_repl(?:\.|\")/);
 });
 
+test("launcher hooks use exported runtime directories without positional arguments", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-node-repl-hook-test-"));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const appDir = path.join(tempDir, "app");
+  const stateDir = path.join(tempDir, "state");
+  const callLog = path.join(tempDir, "calls.log");
+  const stagedReaper = path.join(appDir, ".codex-linux", "node-repl-reaper.sh");
+  fs.mkdirSync(path.dirname(stagedReaper), { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(
+    stagedReaper,
+    "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$CODEX_NODE_REPL_REAPER_TEST_LOG\"\n",
+    { mode: 0o755 },
+  );
+  const env = {
+    ...process.env,
+    CODEX_LINUX_APP_DIR: appDir,
+    CODEX_LINUX_APP_STATE_DIR: stateDir,
+    CODEX_NODE_REPL_REAPER_TEST_LOG: callLog,
+  };
+
+  const cold = spawnSync(BASH, [COLD_START_HOOK], { encoding: "utf8", env });
+  assert.equal(cold.status, 0, cold.stderr || cold.stdout);
+  await delay(100);
+  const afterExit = spawnSync(BASH, [AFTER_EXIT_HOOK], { encoding: "utf8", env });
+  assert.equal(afterExit.status, 0, afterExit.stderr || afterExit.stdout);
+
+  const calls = fs.readFileSync(callLog, "utf8");
+  assert.ok(calls.includes(`${appDir} watch`));
+  assert.ok(calls.includes(`${appDir} once`));
+  assert.equal(fs.existsSync(path.join(stateDir, "node-repl-reaper.pid")), true);
+
+});
+
 // The fake app is removed after the test, also when its setup throws. The
 // tests' finally blocks still stop their processes first.
 function makeFakeApp(t) {

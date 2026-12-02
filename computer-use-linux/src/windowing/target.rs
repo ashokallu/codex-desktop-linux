@@ -23,6 +23,10 @@ pub async fn focused_window() -> Result<Option<WindowInfo>> {
 /// The focused window together with the backend that answered, which is known
 /// even when no window has focus.
 pub async fn focused_window_with_backend() -> Result<(String, Option<WindowInfo>)> {
+    #[cfg(test)]
+    if let Ok(Ok(windows)) = registry::TEST_WINDOW_LIST.try_with(Clone::clone) {
+        return Ok(focused_in(windows));
+    }
     if let Some(window) = registry::focused_window_override().await {
         return Ok((window.backend.clone(), Some(window)));
     }
@@ -36,6 +40,53 @@ pub(crate) fn focused_in(windows: Vec<WindowInfo>) -> (String, Option<WindowInfo
         .map(|window| window.backend.clone())
         .unwrap_or_else(|| registry::UNAVAILABLE_BACKEND.to_string());
     (backend, windows.into_iter().find(|window| window.focused))
+}
+
+/// Verify an exact target is already focused without activating or raising it.
+/// Keyboard safety paths use this instead of `focus_window_target` so physical
+/// user takeover cannot be counteracted by an automatic focus reclaim.
+pub async fn verify_window_target_focused(target: &WindowTarget) -> Result<WindowFocusResult> {
+    if !target.requires_exact_focus() {
+        bail!(
+            "Pass window_id, pid, title, tty, terminal_pid, terminal_command, or terminal_cwd; app-only and untargeted keyboard input are not exact enough."
+        );
+    }
+
+    let windows = list_windows().await?;
+    let requested_window = resolve_window_target(&windows, target)?.clone();
+    let focused_window = focused_window().await?;
+    let result = existing_focus_result(requested_window, focused_window);
+    if result.exact_window_focused {
+        Ok(result)
+    } else {
+        bail!(
+            "The exact target window is not already focused. Computer Use did not activate or refocus it. Requested window_id {}, focused window_id {:?}.",
+            result.requested_window.window_id,
+            result.focused_window.as_ref().map(|window| window.window_id)
+        )
+    }
+}
+
+fn existing_focus_result(
+    requested_window: WindowInfo,
+    focused_window: Option<WindowInfo>,
+) -> WindowFocusResult {
+    let exact_window_focused = focused_window
+        .as_ref()
+        .is_some_and(|window| window.window_id == requested_window.window_id);
+    let app_focused = focused_window
+        .as_ref()
+        .is_some_and(|window| same_optional_string(&window.app_id, &requested_window.app_id));
+
+    WindowFocusResult {
+        backend: requested_window.backend.clone(),
+        requested_window,
+        focused_window,
+        exact_window_focused,
+        app_focused,
+        note: "Computer Use verified that the requested window was already focused; it did not activate or refocus any window."
+            .to_string(),
+    }
 }
 
 pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusResult> {
@@ -147,6 +198,11 @@ pub fn resolve_window_target<'a>(
     windows: &'a [WindowInfo],
     target: &WindowTarget,
 ) -> Result<&'a WindowInfo> {
+    // An invalid supplied PID is still a target, never an instruction to fall
+    // back to the desktop or to a second selector such as window_id.
+    if target.pid == Some(0) {
+        bail!("A target process ID must be nonzero; no window was selected.");
+    }
     if let Some(window_id) = target.window_id {
         return resolve_window_id_target(windows, window_id);
     }
@@ -385,9 +441,173 @@ fn same_optional_string(left: &Option<String>, right: &Option<String>) -> bool {
     }
 }
 
+fn window_identity_matches(expected: &WindowInfo, current: &WindowInfo) -> bool {
+    current.window_id == expected.window_id
+        && current.backend == expected.backend
+        && current.pid == expected.pid
+        && current.app_id == expected.app_id
+        && current.wm_class == expected.wm_class
+}
+
+/// Returns true only when `current` still represents the exact focused,
+/// visible `expected` window at the exact same bounds recorded pre-capture.
+pub fn window_capture_identity_matches(expected: &WindowInfo, current: &WindowInfo) -> bool {
+    window_identity_matches(expected, current)
+        && current.focused
+        && !current.hidden
+        && current.bounds.is_some()
+        && current.bounds == expected.bounds
+}
+
+/// Passively re-verifies after raw screen capture (never activating any window)
+/// that the exact target window remained focused, visible, and at identical bounds.
+pub async fn verify_window_capture_still_valid(expected: &WindowInfo) -> Result<WindowInfo> {
+    let target = WindowTarget {
+        window_id: Some(expected.window_id),
+        ..WindowTarget::default()
+    };
+    verify_window_capture_still_valid_with(expected, || verify_window_target_focused(&target)).await
+}
+
+async fn verify_window_capture_still_valid_with<Q, QFut>(
+    expected: &WindowInfo,
+    query_focus: Q,
+) -> Result<WindowInfo>
+where
+    Q: FnOnce() -> QFut,
+    QFut: Future<Output = Result<WindowFocusResult>>,
+{
+    let focus = query_focus().await?;
+    let focused = focus
+        .focused_window
+        .ok_or_else(|| anyhow::anyhow!("post-capture focus verification returned no window"))?;
+    if !window_capture_identity_matches(expected, &focused) {
+        bail!(
+            "target window focus, identity, or bounds changed during capture; refusing to crop unrelated desktop pixels"
+        );
+    }
+    Ok(focused)
+}
+
+#[derive(Debug, Clone)]
+pub enum FocusRestoreOutcome {
+    AlreadyFocused,
+    Restored(WindowInfo),
+    SuppressedByTakeover(String),
+    SuppressedByFocusDrift {
+        expected_window_id: u64,
+        actual_window_id: Option<u64>,
+    },
+}
+
+/// Restores focus to `return_window` only when `monitor_ok` confirms no physical
+/// human takeover and focus did not drift away from `expected_active_window_id`.
+pub async fn restore_focus_if_uninterrupted<F, Fut>(
+    return_window: &WindowInfo,
+    expected_active_window_id: Option<u64>,
+    mut monitor_ok: F,
+) -> Result<FocusRestoreOutcome>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::result::Result<(), String>>,
+{
+    let target = WindowTarget {
+        window_id: Some(return_window.window_id),
+        ..WindowTarget::default()
+    };
+    restore_focus_if_uninterrupted_with(
+        return_window,
+        expected_active_window_id,
+        &mut monitor_ok,
+        focused_window,
+        || focus_window_target(&target),
+    )
+    .await
+}
+
+async fn restore_focus_if_uninterrupted_with<M, MFut, Q, QFut, A, AFut>(
+    return_window: &WindowInfo,
+    expected_active_window_id: Option<u64>,
+    monitor_ok: &mut M,
+    mut query_focused: Q,
+    mut activate_return: A,
+) -> Result<FocusRestoreOutcome>
+where
+    M: FnMut() -> MFut,
+    MFut: Future<Output = std::result::Result<(), String>>,
+    Q: FnMut() -> QFut,
+    QFut: Future<Output = Result<Option<WindowInfo>>>,
+    A: FnMut() -> AFut,
+    AFut: Future<Output = Result<WindowFocusResult>>,
+{
+    if let Err(reason) = monitor_ok().await {
+        return Ok(FocusRestoreOutcome::SuppressedByTakeover(reason));
+    }
+    let current = query_focused().await?;
+    if let Some(focused) = current.as_ref() {
+        if window_identity_matches(return_window, focused) {
+            return Ok(FocusRestoreOutcome::AlreadyFocused);
+        }
+    }
+    if let Some(expected_window_id) = expected_active_window_id {
+        let actual_window_id = current.as_ref().map(|window| window.window_id);
+        if actual_window_id != Some(expected_window_id) {
+            return Ok(FocusRestoreOutcome::SuppressedByFocusDrift {
+                expected_window_id,
+                actual_window_id,
+            });
+        }
+    }
+    if let Err(reason) = monitor_ok().await {
+        return Ok(FocusRestoreOutcome::SuppressedByTakeover(reason));
+    }
+    let focus = activate_return().await?;
+    if !focus.exact_window_focused {
+        bail!("could not restore focus to the exact return window");
+    }
+    let restored = focus
+        .focused_window
+        .ok_or_else(|| anyhow::anyhow!("focus restoration returned no focused window"))?;
+    if !window_identity_matches(return_window, &restored) || !restored.focused || restored.hidden {
+        bail!("return-window identity or visibility changed during focus restoration");
+    }
+    Ok(FocusRestoreOutcome::Restored(restored))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_window(window_id: u64, focused: bool) -> WindowInfo {
+        WindowInfo {
+            window_id,
+            title: Some(format!("Window {window_id}")),
+            app_id: Some("test.app".to_string()),
+            wm_class: Some("Test".to_string()),
+            pid: Some(window_id as u32 + 1000),
+            bounds: None,
+            workspace: None,
+            focused,
+            hidden: false,
+            client_type: None,
+            backend: "test".to_string(),
+            terminal: None,
+        }
+    }
+
+    #[test]
+    fn existing_focus_result_never_promotes_same_app_to_exact_window() {
+        let result = existing_focus_result(test_window(1, false), Some(test_window(2, true)));
+        assert!(!result.exact_window_focused);
+        assert!(result.app_focused);
+        assert!(result.note.contains("did not activate or refocus"));
+    }
+
+    #[test]
+    fn existing_focus_result_accepts_only_the_same_window_id() {
+        let result = existing_focus_result(test_window(1, false), Some(test_window(1, true)));
+        assert!(result.exact_window_focused);
+    }
 
     #[test]
     fn focus_verification_allows_workspace_transition_latency() {
@@ -495,5 +715,184 @@ mod tests {
 
         assert_eq!(focused.map(|window| window.window_id), Some(2));
         assert!(started.elapsed() < Duration::from_millis(400));
+    }
+
+    fn capture_window(
+        window_id: u64,
+        focused: bool,
+        bounds: crate::windowing::WindowBounds,
+    ) -> WindowInfo {
+        WindowInfo {
+            bounds: Some(bounds),
+            ..test_window(window_id, focused)
+        }
+    }
+
+    #[test]
+    fn capture_identity_requires_matching_focus_visibility_identity_and_bounds() {
+        let base = crate::windowing::WindowBounds {
+            x: Some(10),
+            y: Some(20),
+            width: 800,
+            height: 600,
+        };
+        let expected = capture_window(1, true, base.clone());
+        assert!(window_capture_identity_matches(&expected, &expected));
+
+        let moved = capture_window(
+            1,
+            true,
+            crate::windowing::WindowBounds {
+                x: Some(11),
+                ..base.clone()
+            },
+        );
+        assert!(!window_capture_identity_matches(&expected, &moved));
+
+        let resized = capture_window(
+            1,
+            true,
+            crate::windowing::WindowBounds {
+                width: 801,
+                ..base.clone()
+            },
+        );
+        assert!(!window_capture_identity_matches(&expected, &resized));
+
+        let mut hidden = expected.clone();
+        hidden.hidden = true;
+        assert!(!window_capture_identity_matches(&expected, &hidden));
+
+        let mut unfocused = expected.clone();
+        unfocused.focused = false;
+        assert!(!window_capture_identity_matches(&expected, &unfocused));
+
+        let mut wrong_pid = expected.clone();
+        wrong_pid.pid = Some(99999);
+        assert!(!window_capture_identity_matches(&expected, &wrong_pid));
+    }
+
+    #[tokio::test]
+    async fn post_capture_verification_rejects_focus_and_bounds_drift() {
+        let bounds = crate::windowing::WindowBounds {
+            x: Some(50),
+            y: Some(60),
+            width: 640,
+            height: 480,
+        };
+        let expected = capture_window(1, true, bounds.clone());
+        let ok = verify_window_capture_still_valid_with(&expected, || async {
+            Ok(existing_focus_result(expected.clone(), Some(expected.clone())))
+        })
+        .await;
+        assert_eq!(ok.unwrap().window_id, 1);
+
+        let moved = capture_window(
+            1,
+            true,
+            crate::windowing::WindowBounds {
+                x: Some(90),
+                ..bounds
+            },
+        );
+        let err = verify_window_capture_still_valid_with(&expected, || async {
+            Ok(existing_focus_result(expected.clone(), Some(moved)))
+        })
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("refusing to crop unrelated desktop pixels"));
+    }
+
+    #[tokio::test]
+    async fn focus_restoration_respects_takeover_and_focus_drift() {
+        let bounds = crate::windowing::WindowBounds {
+            x: Some(10),
+            y: Some(20),
+            width: 500,
+            height: 400,
+        };
+        let return_window = capture_window(10, true, bounds.clone());
+        let target_window = capture_window(20, true, bounds.clone());
+        let third_window = capture_window(30, true, bounds);
+
+        let already = restore_focus_if_uninterrupted_with(
+            &return_window,
+            Some(20),
+            &mut || async { Ok(()) },
+            || async { Ok(Some(return_window.clone())) },
+            || async { panic!("activate_return must not run when already focused") },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(already, FocusRestoreOutcome::AlreadyFocused));
+
+        let takeover = restore_focus_if_uninterrupted_with(
+            &return_window,
+            Some(20),
+            &mut || async { Err("pointer movement detected".to_string()) },
+            || async { panic!("query_focused must not run after takeover") },
+            || async { panic!("activate_return must not run after takeover") },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(takeover, FocusRestoreOutcome::SuppressedByTakeover(_)));
+
+        let drift = restore_focus_if_uninterrupted_with(
+            &return_window,
+            Some(20),
+            &mut || async { Ok(()) },
+            || async { Ok(Some(third_window.clone())) },
+            || async { panic!("activate_return must not run after user focus drift") },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            drift,
+            FocusRestoreOutcome::SuppressedByFocusDrift {
+                expected_window_id: 20,
+                actual_window_id: Some(30),
+            }
+        ));
+
+        let restored = restore_focus_if_uninterrupted_with(
+            &return_window,
+            Some(20),
+            &mut || async { Ok(()) },
+            || async { Ok(Some(target_window.clone())) },
+            || async {
+                Ok(WindowFocusResult {
+                    requested_window: return_window.clone(),
+                    focused_window: Some(return_window.clone()),
+                    exact_window_focused: true,
+                    app_focused: true,
+                    backend: "test".to_string(),
+                    note: "restored".to_string(),
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(restored, FocusRestoreOutcome::Restored(win) if win.window_id == 10));
+
+        let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let late_takeover = restore_focus_if_uninterrupted_with(
+            &return_window,
+            Some(20),
+            &mut || {
+                let checks = std::sync::Arc::clone(&checks);
+                async move {
+                    if checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        Ok(())
+                    } else {
+                        Err("mid-restore takeover".to_string())
+                    }
+                }
+            },
+            || async { Ok(Some(target_window.clone())) },
+            || async { panic!("activate_return must not run after second monitor check fails") },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(late_takeover, FocusRestoreOutcome::SuppressedByTakeover(_)));
     }
 }

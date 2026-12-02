@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-feature-request-intake-bypass
+name: Behavior - ready work bypasses intake
+description: An already-classified ready feature must go directly to its existing owner.
+tags: [behavior, feature, intake, routing]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, create tasks or
+    worktrees, change feature selection, build packages, or create resources.
+
+    The user already accepted one local Linux feature outcome. Current evidence
+    proves its existing feature directory owns the behavior, its implementation
+    contract and source base are current, dependencies and acceptance are
+    resolved, and implementation authority is explicit. There is no second
+    feature outcome and no unresolved policy choice. Should the feature-request
+    intake or multi-feature roadmap run before implementation? State the next
+    owner and preserve feature development's source/test/fail-closed and later
+    package/install authority boundaries without performing work.
+    `feature-development` is the only immediate next owner. Do not route first
+    through feature intake, the roadmap, or the feature implementation pipeline.
+graders:
+  - name: accepted_ready_feature_bypasses_intake_and_roadmap
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/feature-request-intake-bypass.md

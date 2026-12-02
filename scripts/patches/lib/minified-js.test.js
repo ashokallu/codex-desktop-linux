@@ -38,7 +38,7 @@ test("inferModuleAlias falls back to pattern matching for electron", () => {
   assert.strictEqual(inferModuleAlias(source, "electron"), "electronAlias");
 });
 
-const { findMatchingBrace } = require("./minified-js.js");
+const { braceDepthAt, findMatchingBrace } = require("./minified-js.js");
 
 function closingBraceOf(source, header) {
   const open = source.indexOf(header) + header.length - 1;
@@ -87,4 +87,15 @@ test("findMatchingBrace skips comments and nested template substitutions", () =>
 test("findMatchingBrace reports a missing opening brace as not found", () => {
   const source = "{a}";
   assert.strictEqual(findMatchingBrace(source, source.indexOf("{", 1)), -1);
+});
+
+test("braceDepthAt recognizes code without treating quoted or commented text as code", () => {
+  const source = 'function f(){switch(x){case `a`:break;/*case `comment`:*/' +
+    'case `nested`:{switch(x){case `inner`:break}}const s="case fake:";}}';
+  const open = source.indexOf("{", source.indexOf("switch"));
+  assert.equal(braceDepthAt(source, open, source.indexOf('case `a`')), 1);
+  assert.equal(braceDepthAt(source, open, source.indexOf('case `inner`')), 3);
+  assert.equal(braceDepthAt(source, open, source.indexOf('case `comment`')), -1);
+  assert.equal(braceDepthAt(source, open, source.indexOf('case fake')), -1);
+  assert.equal(braceDepthAt(source, open, source.length), -1);
 });

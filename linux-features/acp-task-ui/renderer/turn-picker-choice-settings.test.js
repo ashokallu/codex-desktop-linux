@@ -1,0 +1,939 @@
+"use strict";
+
+// Collapsed ACP council choice cards summarize Fast mode, Slow model and
+// Auto-compact. Each summary must report the same effective value as the
+// expanded card: Fast only for eligible Codex models, Slow and Auto-compact
+// with the same gates, and defaults applied the same way.
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const vm = require("node:vm");
+const { webcrypto } = require("node:crypto");
+const { acpTurnPickerFactory } = require("./turn-picker.js");
+
+const REVISION = "a".repeat(64);
+const TASK_ID = "choice-settings-task";
+
+function findAll(root, predicate, out = []) {
+  for (const child of root.children || []) {
+    if (predicate(child)) out.push(child);
+    findAll(child, predicate, out);
+  }
+  return out;
+}
+const find = (root, predicate) => findAll(root, predicate)[0] ?? null;
+const hasAttr = (name) => (node) => node.getAttribute?.(name) !== null && node.getAttribute?.(name) !== undefined;
+
+function createDom() {
+  class Element {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.children = [];
+      this.attributes = {};
+      this.listeners = new Map();
+      this.style = {};
+      this.value = "";
+      this.checked = false;
+      this.disabled = false;
+      this.hidden = false;
+      this.isConnected = true;
+      this._text = "";
+      if (this.tagName === "DETAILS") this.open = false;
+    }
+    get textContent() { return this._text + this.children.map(c => c.textContent || "").join(""); }
+    set textContent(value) { this._text = String(value); this.children = []; }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; }
+    hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name); }
+    removeAttribute(name) { delete this.attributes[name]; }
+    addEventListener(name, handler) { this.listeners.set(name, handler); }
+    removeEventListener(name, handler) { if (this.listeners.get(name) === handler) this.listeners.delete(name); }
+    appendChild(child) {
+      child.parentNode = this;
+      child.parentElement = this;
+      child.isConnected = this.isConnected;
+      this.children.push(child);
+      return child;
+    }
+    append(...children) { children.forEach(child => this.appendChild(child)); }
+    replaceChildren(...children) {
+      for (const child of this.children) { child.isConnected = false; child.parentNode = null; }
+      this._text = "";
+      this.children = [];
+      this.append(...children);
+    }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    removeChild(child) {
+      const index = this.children.indexOf(child);
+      if (index !== -1) this.children.splice(index, 1);
+      child.isConnected = false;
+      child.parentNode = null;
+      return child;
+    }
+    insertBefore(newNode, reference) {
+      newNode.remove();
+      newNode.parentNode = this;
+      newNode.parentElement = this;
+      const index = this.children.indexOf(reference);
+      if (index === -1) this.children.push(newNode); else this.children.splice(index, 0, newNode);
+      return newNode;
+    }
+    querySelector(selector) {
+      const attr = /^\[([a-z0-9-]+)\]$/.exec(String(selector));
+      const name = String(selector).toUpperCase();
+      return find(this, node => attr ? node.attributes?.[attr[1]] !== undefined : node.tagName === name);
+    }
+    querySelectorAll(selector) {
+      const attr = /^\[([a-z0-9-]+)\]$/.exec(String(selector));
+      if (!attr) return [];
+      return findAll(this, node => node.attributes?.[attr[1]] !== undefined);
+    }
+    contains(target) { return this === target || this.children.some(child => child.contains?.(target)); }
+    focus() {}
+    getBoundingClientRect() { return { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }; }
+    scrollIntoView() {}
+    fire(name) {
+      const handler = this.listeners.get(name);
+      if (handler) handler({ currentTarget: this, target: this, preventDefault() {}, stopPropagation() {} });
+    }
+    click() { this.fire("click"); }
+    select() {}
+  }
+  const document = {
+    body: new Element("body"),
+    execCommand: () => false,
+    activeElement: null,
+    visibilityState: "visible",
+    createElement: tag => new Element(tag),
+    createTextNode: value => ({ textContent: value }),
+    dispatchEvent() {},
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  return { document, Element };
+}
+
+function codexAgent(overrides = {}) {
+  return {
+    kind: "codex-acp",
+    label: "Codex",
+    eligible: true,
+    status: "ready",
+    catalogRevision: REVISION,
+    runtimeRevision: REVISION,
+    capabilities: { autoCompact: { supported: true, availability: "available", basis: "estimate", defaultOn: true, models: {} } },
+    modelDiscovery: { source: "acp-session-config", observedAt: new Date().toISOString() },
+    modelOptions: [
+      { id: "gpt-fast", label: "GPT Fast", supportsFastMode: true,
+        fastModeOptions: [{ id: "off", label: "Off" }, { id: "on", label: "On" }],
+        effortOptions: [{ id: "medium", label: "Medium" }, { id: "high", label: "High" }] },
+      { id: "gpt-standard", label: "GPT Standard", supportsFastMode: false,
+        effortOptions: [{ id: "medium", label: "Medium" }, { id: "high", label: "High" }] },
+    ],
+    ...overrides,
+  };
+}
+
+// A non-Codex agent: Fast mode is a Codex-only setting even when a model advertises it.
+function otherAgent() {
+  return {
+    kind: "mcode",
+    label: "MiniMax Code",
+    eligible: true,
+    status: "ready",
+    catalogRevision: REVISION,
+    runtimeRevision: REVISION,
+    capabilities: { autoCompact: { supported: true, availability: "available", basis: "estimate", defaultOn: false, models: {} } },
+    modelDiscovery: { source: "acp-session-config", observedAt: new Date().toISOString() },
+    modelOptions: [{ id: "minimax-fast", label: "MiniMax Fast", supportsFastMode: true,
+      fastModeOptions: [{ id: "off", label: "Off" }, { id: "on", label: "On" }],
+      effortOptions: [{ id: "high", label: "High" }] }],
+  };
+}
+
+function fixture({ agents = [codexAgent()], models = [], decisions = [], host = {}, clipboard } = {}) {
+  const ui = createDom();
+  const slowModels = models.map(item => ({ ...item }));
+  const autoDecisions = decisions.map(item => ({ ...item }));
+  const bridge = {
+    acpEnabled: true,
+    acpStartupPending: false,
+    acpEnabledForChat: () => true,
+    agentInventoryReady: true,
+    agentInventoryObservedAtMs: Date.now(),
+    agents,
+    eligibleAgents: agents.map(agent => ({ kind: agent.kind, label: agent.label })),
+    async refreshEligibleAgents() {},
+    async readPlanAutoApproval() { return { enabled: false, version: 1, generation: 1 }; },
+    async readModelWaitPreferences() { return { models: slowModels.map(item => ({ ...item })) }; },
+    async setModelWaitPreference({ kind, modelId, slow }) {
+      const rest = slowModels.filter(item => !(item.kind === kind && item.modelId === modelId));
+      if (slow) rest.push({ kind, modelId });
+      slowModels.splice(0, slowModels.length, ...rest);
+      return { models: slowModels.map(item => ({ ...item })) };
+    },
+    async readAutoCompactPreferences() { return { version: 2, decisions: autoDecisions.map(item => ({ ...item })) }; },
+    async setAutoCompactPreference({ kind, modelId, enabled }) {
+      const rest = autoDecisions.filter(item => !(item.kind === kind && item.modelId === modelId));
+      rest.push({ kind, modelId, enabled });
+      autoDecisions.splice(0, autoDecisions.length, ...rest);
+      return { version: 2, decisions: autoDecisions.map(item => ({ ...item })) };
+    },
+    async prepareGrant(params) { return { prepared: true, params }; },
+    async grantCommit({ threadId, turnId }) { return { committed: true, threadId, turnId }; },
+    async abortGrant() {},
+    ...host,
+  };
+  const context = {
+    document: ui.document,
+    navigator: { clipboard },
+    __codexLinuxAcpTaskUiBridge: bridge,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    queueMicrotask: fn => queueMicrotask(fn),
+    Event: class { constructor(type) { this.type = type; } },
+    CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options?.detail; } },
+    crypto: webcrypto,
+  };
+  context.globalThis = context;
+  const picker = vm.runInNewContext("(" + acpTurnPickerFactory.toString() + ")()", context);
+  const mount = new ui.Element("div");
+  picker.Entry({ jsx: (_, props) => props, taskId: TASK_ID, projectRoot: "/proj", submitKey() {} }).ref(mount);
+  return {
+    picker,
+    bridge,
+    mount,
+    Element: ui.Element,
+    async settle() {
+      for (let tick = 0; tick < 40; tick += 1) await Promise.resolve();
+    },
+    byFocus(token, root = mount) {
+      return find(root, node => node.getAttribute?.("data-acp-focus") === token);
+    },
+    mountWorkbench() {
+      const host = new ui.Element("div");
+      host.setAttribute("data-codex-acp-workbench", "");
+      picker.mountTaskPicker(TASK_ID, host, { open: true });
+      return host;
+    },
+  };
+}
+
+test("confirmed projectless scope clears a stale ACP project", async () => {
+  const f = fixture();
+  await f.settle();
+  assert.ok(f.picker.getProjectRoot(TASK_ID));
+
+  const bridgedRoots = [];
+  f.bridge.setAgentProjectRoot = root => bridgedRoots.push(root);
+  function attach(projectScope, projectRoot) {
+    f.picker.Entry({ jsx: (_, props) => props, taskId: TASK_ID, projectScope, projectRoot,
+      submitKey() {} }).ref(new f.Element("div"));
+  }
+
+  const generatedCwd = "/example/Documents/Codex/generated";
+  attach("pending", generatedCwd);
+  assert.equal(f.picker.getProjectRoot(TASK_ID), null);
+  assert.equal(bridgedRoots.length, 0);
+
+  attach("projectless", generatedCwd);
+  assert.equal(f.picker.getProjectRoot(TASK_ID), null);
+  assert.deepEqual(bridgedRoots, [null]);
+
+  attach("project", "/example/checkout");
+  assert.equal(f.picker.getProjectRoot(TASK_ID), "/example/checkout");
+});
+
+// Choose the Codex agent, then set the primary model and effort.
+async function selectCodexModel(f, modelId, effortId = "medium") {
+  const toggle = find(f.mount, node => node.tagName === "INPUT" && node.value === "codex-acp");
+  assert.ok(toggle, "Codex agent checkbox renders");
+  toggle.checked = true;
+  toggle.fire("change");
+  await f.settle();
+  const model = f.byFocus("codex-acp:model");
+  model.value = modelId;
+  model.fire("change");
+  const effort = f.byFocus("codex-acp:effort");
+  effort.value = effortId;
+  effort.fire("change");
+  await f.settle();
+}
+
+const cardsIn = root => findAll(root, hasAttr("data-acp-choice-card"));
+const chipsIn = root => findAll(root, hasAttr("data-acp-choice-setting")).map(node => ({
+  key: node.getAttribute("data-acp-choice-setting"),
+  state: node.getAttribute("data-acp-choice-setting-state"),
+  text: node.textContent,
+}));
+const chip = (root, key) => chipsIn(root).find(item => item.key === key) ?? null;
+function slowCheckbox(card) {
+  const box = find(card, hasAttr("data-acp-slow-model"));
+  return box ? find(box, node => node.tagName === "INPUT") : null;
+}
+function autoCheckbox(card) {
+  const box = find(card, hasAttr("data-acp-auto-compact"));
+  return box ? find(box, node => node.tagName === "INPUT") : null;
+}
+function setExpanded(card, expanded) {
+  const toggle = find(card, hasAttr("data-acp-model-choice-toggle"));
+  assert.ok(toggle, "choice card has a collapse toggle");
+  if ((card.getAttribute("data-acp-expanded") === "true") !== expanded) toggle.fire("click");
+}
+
+// The collapsed chips must report the same values as the expanded controls.
+async function assertParity(f, card, { fast = true } = {}) {
+  await f.settle();
+  const fastChip = chip(card, "fast");
+  if (fast) {
+    // The primary card is choice 1; alternates are numbered from 2 and focus-tokened from 0.
+    const number = Number(card.getAttribute("data-acp-model-choice"));
+    const fastControl = number === 1
+      ? f.byFocus("codex-acp:fast-mode", card) : f.byFocus("codex-acp:choice:" + (number - 2) + ":fast-mode", card);
+    if (fastChip) assert.equal(fastChip.state, fastControl && fastControl.checked ? "on" : "off", "Fast summary matches its control");
+    else assert.equal(fastControl, null, "Fast control is absent when its summary is absent");
+  }
+  const slow = slowCheckbox(card);
+  if (slow) assert.equal(chip(card, "slow")?.state, slow.checked ? "on" : "off", "Slow summary matches its control");
+  else assert.equal(chip(card, "slow"), null, "Slow summary is absent when its control is absent");
+  const auto = autoCheckbox(card);
+  if (auto) assert.equal(chip(card, "auto-compact")?.state, auto.checked ? "on" : "off", "Auto-compact summary matches its control");
+}
+
+test("reopening agent settings collapses all model choices", async () => {
+  const f = fixture();
+  await f.settle();
+  await selectCodexModel(f, "gpt-6.2-sol");
+  const add = find(f.mount, node => node.tagName === "BUTTON" && node.textContent === "Add choice");
+  add.fire("click");
+  await f.settle();
+  assert.equal(cardsIn(f.mount)[1].querySelector("[data-acp-choice-access-workspace]"), null);
+
+  const toggle = () => f.byFocus("codex-acp:settings-toggle");
+  toggle().fire("click");
+  await f.settle();
+  assert.equal(f.mount.querySelector("[data-acp-selected-model-count]")?.textContent, "1 model selected");
+  toggle().fire("click");
+  await f.settle();
+
+  const expandedStates = () => cardsIn(f.mount).map(card => card.getAttribute("data-acp-expanded"));
+  assert.deepEqual(expandedStates(), ["false", "false"]);
+  setExpanded(cardsIn(f.mount)[0], true);
+  await f.settle();
+  assert.deepEqual(expandedStates(), ["true", "false"]);
+});
+
+test("Antigravity shows only offered reasoning efforts in ascending order", async () => {
+  const agent = otherAgent();
+  agent.kind = "agy";
+  agent.modelOptions = [{
+    id: "gemini-neon",
+    label: "Neon",
+    effortOptions: ["high", "xhigh", "medium", "low"].map(id => ({ id, label: id })),
+  }];
+  const f = fixture({ agents: [agent] });
+  await f.settle();
+  const toggle = find(f.mount, node => node.tagName === "INPUT" && node.value === "agy");
+  toggle.checked = true;
+  toggle.fire("change");
+  await f.settle();
+  const card = cardsIn(f.mount)[0];
+  setExpanded(card, true);
+  await f.settle();
+  const model = f.byFocus("agy:model");
+  model.value = "gemini-neon";
+  model.fire("change");
+  await f.settle();
+  const effort = f.byFocus("agy:effort");
+  const options = findAll(effort, node => node.tagName === "OPTION");
+  assert.deepEqual(options.map(option => option.value).filter(Boolean), ["low", "medium", "high", "xhigh"]);
+});
+
+test("every eligible ACP family uses the same sandbox tool networking switch", async () => {
+  const kinds = ["agy", "claude-code", "codex-acp", "deepseek", "grok-build",
+    "mcode", "mimo", "muse", "opencode", "pi", "qwen-code", "vibe"];
+  for (const kind of kinds) {
+    const agent = otherAgent();
+    agent.kind = kind;
+    agent.capabilities.toolNetworkIsolation = true;
+    agent.modelOptions = [{ id: "model", label: "Model",
+      effortOptions: [{ id: "medium", label: "Medium" }] }];
+    const f = fixture({ agents: [agent] });
+    await f.settle();
+    const toggle = find(f.mount, node => node.tagName === "INPUT" && node.value === kind);
+    toggle.checked = true;
+    toggle.fire("change");
+    await f.settle();
+    setExpanded(cardsIn(f.mount)[0], true);
+    await f.settle();
+    const model = f.byFocus(kind + ":model");
+    model.value = "model";
+    model.fire("change");
+    await f.settle();
+    const effort = f.byFocus(kind + ":effort");
+    effort.value = "medium";
+    effort.fire("change");
+    await f.settle();
+    const check = () => find(f.mount, node => node.tagName === "INPUT" &&
+      node.parentNode?.hasAttribute("data-acp-tool-network-choice"));
+    assert.equal(check()?.checked, false, kind + " defaults to enabled");
+    assert.equal(check().disabled, false, kind + " can toggle networking");
+    check().checked = true;
+    check().fire("change");
+    await f.settle();
+    assert.equal(check()?.checked, true, kind + " retains disabled networking after render");
+    check().checked = false;
+    check().fire("change");
+    await f.settle();
+    assert.equal(check()?.checked, false, kind + " can reenable networking");
+  }
+});
+
+test("an eligible Codex choice summarizes Fast, Slow and Auto-compact with defaults when collapsed", async () => {
+  const f = fixture();
+  await f.settle();
+  await selectCodexModel(f, "gpt-fast");
+  const primary = cardsIn(f.mount)[0];
+  setExpanded(primary, false);
+  await f.settle();
+  assert.deepEqual(chipsIn(primary), [
+    { key: "fast", state: "off", text: "Fast mode Off" },
+    { key: "slow", state: "off", text: "Slow model Off" },
+    { key: "auto-compact", state: "on", text: "Auto-compact On" },
+  ], "defaults: Fast off, Slow off, Auto-compact on by default for an audited route");
+  await assertParity(f, primary);
+});
+
+test("an ineligible model drops the Fast summary while Slow and Auto-compact remain", async () => {
+  const f = fixture();
+  await f.settle();
+  await selectCodexModel(f, "gpt-standard");
+  const primary = cardsIn(f.mount)[0];
+  setExpanded(primary, false);
+  await f.settle();
+  assert.equal(chip(primary, "fast"), null, "Fast mode is not offered for a model without Fast support");
+  assert.equal(chip(primary, "slow")?.text, "Slow model Off");
+  assert.equal(chip(primary, "auto-compact")?.text, "Auto-compact On");
+  await assertParity(f, primary);
+});
+
+test("Fast mode is never summarized for a non-Codex agent even when its model advertises it", async () => {
+  const f = fixture({ agents: [otherAgent()] });
+  await f.settle();
+  const toggle = find(f.mount, node => node.tagName === "INPUT" && node.value === "mcode");
+  assert.ok(toggle, "MiniMax checkbox renders");
+  toggle.checked = true;
+  toggle.fire("change");
+  await f.settle();
+  const model = f.byFocus("mcode:model");
+  model.value = "minimax-fast";
+  model.fire("change");
+  await f.settle();
+  const card = cardsIn(f.mount)[0];
+  setExpanded(card, false);
+  await f.settle();
+  assert.equal(chip(card, "fast"), null, "Fast summary is Codex-only, matching the expanded card");
+  assert.equal(chip(card, "auto-compact")?.text, "Auto-compact Off", "this agent's Auto-compact default is off");
+});
+
+test("saved On values show On in the collapsed summary and match the expanded controls", async () => {
+  const f = fixture({
+    models: [{ kind: "codex-acp", modelId: "gpt-fast" }],
+    decisions: [{ kind: "codex-acp", modelId: "gpt-fast", enabled: false }],
+  });
+  await f.settle();
+  await selectCodexModel(f, "gpt-fast");
+  const primary = cardsIn(f.mount)[0];
+  const fastControl = f.byFocus("codex-acp:fast-mode", primary);
+  fastControl.checked = true;
+  fastControl.fire("change");
+  await f.settle();
+  const updated = cardsIn(f.mount)[0];
+  setExpanded(updated, false);
+  await f.settle();
+  assert.deepEqual(chipsIn(updated), [
+    { key: "fast", state: "on", text: "Fast mode On" },
+    { key: "slow", state: "on", text: "Slow model On" },
+    { key: "auto-compact", state: "off", text: "Auto-compact Off" },
+  ]);
+  await assertParity(f, updated);
+});
+
+test("an unsupported Auto-compact route says Unavailable instead of On or Off", async () => {
+  const agent = codexAgent({ capabilities: { autoCompact: { supported: false, availability: "unavailable", models: {} } } });
+  const f = fixture({ agents: [agent] });
+  await f.settle();
+  await selectCodexModel(f, "gpt-fast");
+  const primary = cardsIn(f.mount)[0];
+  setExpanded(primary, false);
+  await f.settle();
+  assert.equal(chip(primary, "auto-compact")?.text, "Auto-compact Unavailable");
+  assert.equal(chip(primary, "auto-compact")?.state, "unavailable");
+  assert.equal(autoCheckbox(primary)?.checked, false, "the expanded control is off for an unsupported route");
+});
+
+test("the summaries stay in sync when the settings or the selected model change", async () => {
+  const f = fixture();
+  await f.settle();
+  await selectCodexModel(f, "gpt-fast");
+  let primary = cardsIn(f.mount)[0];
+  setExpanded(primary, false);
+  await f.settle();
+  assert.equal(chip(primary, "fast")?.text, "Fast mode Off");
+
+  // Fast mode on.
+  const fastControl = f.byFocus("codex-acp:fast-mode", primary);
+  fastControl.checked = true;
+  fastControl.fire("change");
+  await f.settle();
+  primary = cardsIn(f.mount)[0];
+  assert.equal(chip(primary, "fast")?.text, "Fast mode On");
+
+  // Slow model on.
+  const slow = slowCheckbox(primary);
+  slow.checked = true;
+  slow.fire("change");
+  await f.settle();
+  primary = cardsIn(f.mount)[0];
+  assert.equal(chip(primary, "slow")?.text, "Slow model On");
+
+  // Auto-compact off.
+  const auto = autoCheckbox(primary);
+  auto.checked = false;
+  auto.fire("change");
+  await f.settle();
+  primary = cardsIn(f.mount)[0];
+  assert.equal(chip(primary, "auto-compact")?.text, "Auto-compact Off");
+
+  // Switching to an ineligible model removes the Fast summary and reads the new model's settings.
+  const model = f.byFocus("codex-acp:model");
+  model.value = "gpt-standard";
+  model.fire("change");
+  await f.settle();
+  primary = cardsIn(f.mount)[0];
+  setExpanded(primary, false);
+  await f.settle();
+  assert.equal(chip(primary, "fast"), null, "the ineligible model has no Fast summary");
+  assert.equal(chip(primary, "slow")?.text, "Slow model Off", "Slow is saved per model, so this model reads Off");
+  assert.equal(chip(primary, "auto-compact")?.text, "Auto-compact On", "this model has no saved Auto-compact decision");
+  await assertParity(f, primary);
+
+  // Back to the eligible model shows its own saved values again.
+  model.value = "gpt-fast";
+  model.fire("change");
+  await f.settle();
+  primary = cardsIn(f.mount)[0];
+  setExpanded(primary, false);
+  await f.settle();
+  assert.equal(chip(primary, "slow")?.text, "Slow model On", "the eligible model keeps its saved Slow choice");
+  assert.equal(chip(primary, "auto-compact")?.text, "Auto-compact Off", "the eligible model keeps its saved Auto-compact choice");
+  await assertParity(f, primary);
+});
+
+test("the Workbench copy shows the same collapsed summaries as the composer", async () => {
+  const f = fixture({
+    models: [{ kind: "codex-acp", modelId: "gpt-fast" }],
+    decisions: [{ kind: "codex-acp", modelId: "gpt-fast", enabled: false }],
+  });
+  await f.settle();
+  await selectCodexModel(f, "gpt-fast");
+  const composer = cardsIn(f.mount)[0];
+  setExpanded(composer, false);
+  const workbench = f.mountWorkbench();
+  await f.settle();
+  const copy = cardsIn(workbench)[0];
+  assert.ok(copy, "the Workbench renders the choice card");
+  setExpanded(copy, false);
+  await f.settle();
+  assert.deepEqual(chipsIn(copy), chipsIn(cardsIn(f.mount)[0]), "composer and Workbench report the same values");
+  assert.equal(chip(copy, "auto-compact")?.text, "Auto-compact Off");
+});
+
+test("the expanded card hides the collapsed summary through CSS", async () => {
+  const f = fixture();
+  await f.settle();
+  await selectCodexModel(f, "gpt-fast");
+  const primary = cardsIn(f.mount)[0];
+  setExpanded(primary, true);
+  await f.settle();
+  assert.ok(chip(primary, "fast"), "the summary is built, so collapsing needs no extra render");
+  const style = find(f.mount, node => node.tagName === "STYLE");
+  assert.ok(style && style.textContent.includes("[data-acp-choice-card][data-acp-expanded=true] [data-acp-choice-settings-summary]{display:none}"),
+    "the expanded card hides the summary");
+});
+
+test("selecting a CLI-listed OpenCode provider checks its exact route and enables its models", async () => {
+  const sibling = { id: "opencode-go/ready", label: "Ready",
+    effortOptions: [{ id: "default", label: "Default" }] };
+  const slow = { ...sibling, id: "opencode/slow", label: "Slow" };
+  const agent = codexAgent({ kind: "opencode", label: "OpenCode", modelOptions: [sibling],
+    availableModelCatalog: [sibling, slow] });
+  const f = fixture({ agents: [agent] });
+  const requests = [];
+  let finish;
+  f.bridge.refreshAgentModels = request => {
+    requests.push(JSON.parse(JSON.stringify(request)));
+    return new Promise(resolve => { finish = resolve; });
+  };
+  await f.settle();
+  const toggle = find(f.mount, node => node.tagName === "INPUT" && node.value === "opencode");
+  assert.ok(toggle);
+  toggle.checked = true;
+  toggle.fire("change");
+  await f.settle();
+  const provider = () => f.byFocus("opencode:choice:0:provider") || f.byFocus("opencode:provider");
+  const model = () => f.byFocus("opencode:choice:0:model") || f.byFocus("opencode:model");
+  const option = () => provider().children.find(node => node.value === "opencode");
+  assert.match(option().textContent, /Select to check models/);
+  provider().value = "opencode";
+  provider().fire("change");
+  await f.settle();
+  assert.deepEqual(requests, [{ kind: "opencode", automatic: true, background: false, modelIds: [slow.id] }]);
+  assert.match(option().textContent, /Checking models/);
+  assert.match(f.mount.textContent, /Checking provider models; this may take a moment/);
+  assert.equal(model().children.find(node => node.value === slow.id).disabled, true);
+  f.bridge.agents = [{ ...agent, modelOptions: [sibling, slow] }];
+  finish({ refreshed: true });
+  await f.settle();
+  assert.equal(option().textContent, "opencode");
+  assert.equal(model().children.find(node => node.value === slow.id).disabled, false);
+});
+
+test("opening a saved CLI-listed OpenCode provider checks its route once", async () => {
+  const available = { id: "available/model", label: "Available", effortOptions: [{ id: "default", label: "Default" }] };
+  const saved = { ...available, id: "saved/model", label: "Saved" };
+  const agent = codexAgent({ kind: "opencode", label: "OpenCode", modelOptions: [available, saved],
+    availableModelCatalog: [available, saved] });
+  const f = fixture({ agents: [agent] });
+  await f.settle();
+  const selectAgent = find(f.mount, node => node.tagName === "INPUT" && node.value === "opencode");
+  selectAgent.checked = true;
+  selectAgent.fire("change");
+  await f.settle();
+  const provider = f.byFocus("opencode:choice:0:provider") || f.byFocus("opencode:provider");
+  provider.value = "saved";
+  provider.fire("change");
+  await f.settle();
+
+  const requests = [];
+  f.bridge.agents = [{ ...agent, modelOptions: [available] }];
+  f.bridge.refreshAgentModels = async request => {
+    requests.push(request.modelIds);
+    return { refreshed: true };
+  };
+  const toggle = () => f.byFocus("opencode:settings-toggle");
+  toggle().fire("click");
+  await f.settle();
+  toggle().fire("click");
+  await f.settle();
+  setExpanded(cardsIn(f.mount)[0], true);
+  await f.settle();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.[0], saved.id);
+});
+
+test("an already-selected unchecked OpenCode provider shows delayed progress once", async () => {
+  const ready = { id: "other/ready", label: "Ready",
+    effortOptions: [{ id: "default", label: "Default" }] };
+  const slow = { ...ready, id: "opencode-go/slow", label: "Slow" };
+  const agent = codexAgent({ kind: "opencode", label: "OpenCode", modelOptions: [ready],
+    availableModelCatalog: [ready, slow] });
+  const f = fixture({ agents: [agent] });
+  const requests = [];
+  let finish;
+  f.bridge.refreshAgentModels = request => {
+    requests.push(JSON.parse(JSON.stringify(request)));
+    return new Promise(resolve => { finish = resolve; });
+  };
+  await f.settle();
+  const toggle = find(f.mount, node => node.tagName === "INPUT" && node.value === "opencode");
+  toggle.checked = true;
+  toggle.fire("change");
+  await f.settle();
+  const provider = () => f.byFocus("opencode:choice:0:provider") || f.byFocus("opencode:provider");
+  const option = () => provider().children.find(node => node.value === "opencode-go");
+  provider().value = "opencode-go";
+  provider().fire("change");
+  await f.settle();
+  assert.equal(requests.length, 1);
+  assert.match(option().textContent, /Checking models/);
+  assert.match(f.mount.textContent, /Checking provider models; this may take a moment/);
+
+  const settingsToggle = () => f.byFocus("opencode:settings-toggle");
+  settingsToggle().fire("click");
+  await f.settle();
+  settingsToggle().fire("click");
+  await f.settle();
+  setExpanded(cardsIn(f.mount)[0], true);
+  await f.settle();
+  assert.equal(requests.length, 1, "repeated entry must not duplicate the live provider check");
+  assert.match(option().textContent, /Checking models/);
+
+  f.bridge.agents = [{ ...agent, modelOptions: [ready, slow] }];
+  finish({ refreshed: true });
+  await f.settle();
+  assert.equal(option().textContent, "opencode-go");
+  assert.doesNotMatch(f.mount.textContent, /Checking provider models/);
+  const model = f.byFocus("opencode:choice:0:model") || f.byFocus("opencode:model");
+  assert.equal(model.children.find(node => node.value === slow.id).disabled, false);
+});
+
+test("a failed OpenCode provider check stays distinct from empty and pending", async () => {
+  const ready = { id: "other/ready", label: "Ready",
+    effortOptions: [{ id: "default", label: "Default" }] };
+  const slow = { ...ready, id: "opencode-go/slow", label: "Slow" };
+  const agent = codexAgent({ kind: "opencode", label: "OpenCode", modelOptions: [ready],
+    availableModelCatalog: [ready, slow] });
+  const f = fixture({ agents: [agent] });
+  const requests = [];
+  let fail;
+  f.bridge.refreshAgentModels = request => {
+    requests.push(JSON.parse(JSON.stringify(request)));
+    return new Promise((resolve, reject) => { fail = reject; });
+  };
+  await f.settle();
+  const toggle = find(f.mount, node => node.tagName === "INPUT" && node.value === "opencode");
+  toggle.checked = true;
+  toggle.fire("change");
+  await f.settle();
+  const provider = () => f.byFocus("opencode:choice:0:provider") || f.byFocus("opencode:provider");
+  provider().value = "opencode-go";
+  provider().fire("change");
+  await f.settle();
+  fail(new Error("Synthetic provider failure"));
+  await f.settle();
+  const option = () => provider().children.find(node => node.value === "opencode-go");
+  assert.match(option().textContent, /Model check failed/);
+  assert.match(f.mount.textContent, /Provider model check failed\. Refresh models to retry\./);
+  assert.doesNotMatch(f.mount.textContent, /Checking provider models|No callable ACP models for this provider/);
+
+  const settingsToggle = () => f.byFocus("opencode:settings-toggle");
+  settingsToggle().fire("click");
+  await f.settle();
+  settingsToggle().fire("click");
+  await f.settle();
+  setExpanded(cardsIn(f.mount)[0], true);
+  await f.settle();
+  assert.equal(requests.length, 1, "a settled failure must not auto-retry on repeated entry");
+});
+
+test("a successful empty OpenCode provider check is not reported as a failure", async () => {
+  const ready = { id: "other/ready", label: "Ready",
+    effortOptions: [{ id: "default", label: "Default" }] };
+  const slow = { ...ready, id: "opencode-go/slow", label: "Slow" };
+  const agent = codexAgent({ kind: "opencode", label: "OpenCode", modelOptions: [ready],
+    availableModelCatalog: [ready, slow] });
+  const f = fixture({ agents: [agent] });
+  let finish;
+  f.bridge.refreshAgentModels = () => new Promise(resolve => { finish = resolve; });
+  await f.settle();
+  const toggle = find(f.mount, node => node.tagName === "INPUT" && node.value === "opencode");
+  toggle.checked = true;
+  toggle.fire("change");
+  await f.settle();
+  const provider = () => f.byFocus("opencode:choice:0:provider") || f.byFocus("opencode:provider");
+  provider().value = "opencode-go";
+  provider().fire("change");
+  await f.settle();
+  finish({ refreshed: true });
+  await f.settle();
+  assert.match(provider().children.find(node => node.value === "opencode-go").textContent, /No models available/);
+  assert.match(f.mount.textContent, /No callable ACP models for this provider/);
+  assert.doesNotMatch(f.mount.textContent, /Model check failed|Checking provider models/);
+});
+
+test("OpenCode provider switches queue only the latest selected route", async () => {
+  const model = id => ({ id: id + "/model", label: id,
+    effortOptions: [{ id: "default", label: "Default" }] });
+  const ready = model("ready");
+  const first = model("first");
+  const skipped = model("skipped");
+  const latest = model("latest");
+  const agent = codexAgent({ kind: "opencode", label: "OpenCode", modelOptions: [ready],
+    availableModelCatalog: [ready, first, skipped, latest] });
+  const f = fixture({ agents: [agent] });
+  const requests = [];
+  const finishes = [];
+  f.bridge.refreshAgentModels = request => {
+    requests.push(JSON.parse(JSON.stringify(request)));
+    return new Promise(resolve => { finishes.push(resolve); });
+  };
+  await f.settle();
+  const toggle = find(f.mount, node => node.tagName === "INPUT" && node.value === "opencode");
+  toggle.checked = true;
+  toggle.fire("change");
+  await f.settle();
+  const provider = () => f.byFocus("opencode:choice:0:provider") || f.byFocus("opencode:provider");
+  const option = id => provider().children.find(node => node.value === id);
+  provider().value = "first";
+  provider().fire("change");
+  await f.settle();
+  provider().value = "skipped";
+  provider().fire("change");
+  await f.settle();
+  assert.equal(requests.length, 1);
+  assert.match(option("skipped").textContent, /Check pending/);
+  assert.match(f.mount.textContent, /Provider model check is pending; this may take a moment/);
+
+  provider().value = "latest";
+  provider().fire("change");
+  await f.settle();
+  assert.equal(requests.length, 1);
+  assert.match(option("latest").textContent, /Check pending/);
+  assert.match(option("skipped").textContent, /Select to check models/);
+
+  f.bridge.agents = [{ ...agent, modelOptions: [ready, first] }];
+  finishes[0]({ refreshed: true });
+  await f.settle();
+  assert.deepEqual(requests.map(request => request.modelIds[0]), [first.id, latest.id]);
+  assert.match(option("latest").textContent, /Checking models/);
+
+  f.bridge.agents = [{ ...agent, modelOptions: [ready, first, latest] }];
+  finishes[1]({ refreshed: true });
+  await f.settle();
+  assert.equal(option("latest").textContent, "latest");
+});
+
+test("trusted full host targets show checkout metadata and the legend accents the effort", async () => {
+  const copies = [];
+  const f = fixture({ clipboard: { writeText: value => new Promise((resolve, reject) => {
+    copies.push({ value, resolve, reject });
+  }) }, host: {
+  projectCouncilPresence: async () => ({ present: false, gitCheckout: true, projectBranch: "topic/example" }),
+  trustedHostRoutes: async () => ({ launchState: "ready", launchReason: "ready", checkingAgents: [], routes: [{
+    routeId: "codex-trusted-host", agentKind: "codex-acp", accessModes: ["trusted-full-host"], selectable: true,
+    targetModes: ["read-only", "isolated-worktree", "current-branch"], runtimeDigest: "b".repeat(64),
+    launchState: "ready", launchReason: "ready",
+  }] }),
+  } });
+  await f.settle();
+  await selectCodexModel(f, "gpt-fast", "high");
+  setExpanded(cardsIn(f.mount)[0], true);
+  await f.settle();
+
+  const route = () => find(cardsIn(f.mount)[0],
+    node => node.getAttribute?.("data-acp-trusted-host-choice") === "codex-trusted-host");
+  assert.ok(route(), "the trusted full host route renders");
+  route().checked = true;
+  route().fire("change");
+  await f.settle();
+
+  const card = cardsIn(f.mount)[0];
+  const options = find(card, hasAttr("data-acp-sandbox-options"));
+  assert.equal(options.getAttribute("data-acp-sandbox-mode"), "trusted-full-host");
+  const workspaceOptions = findAll(options, hasAttr("data-acp-workspace-option"));
+  const rows = Object.fromEntries(workspaceOptions.map(option => [
+    option.getAttribute("data-acp-workspace-option"),
+    findAll(option, node => hasAttr("data-acp-checkout-path")(node) || hasAttr("data-acp-checkout-branch")(node))
+      .map(node => find(node, child => child.tagName === "CODE")?.textContent),
+  ]));
+  const path = "/proj";
+  assert.deepEqual(rows, {
+    "read-only": [path],
+    "isolated-worktree": [path, "topic/example"],
+    "current-branch": [path, "topic/example"],
+  });
+
+  assert.equal(findAll(options, node => node.tagName === "BUTTON" &&
+    (node.textContent === "Copy" || node.getAttribute("aria-label")?.startsWith("Copy "))).length, 0);
+  const preview = find(card, hasAttr("data-acp-choice-access-workspace"));
+  assert.equal(findAll(preview, hasAttr("data-acp-checkout-copy")).length, 2);
+  for (const [attr, value, label] of [
+    ["data-acp-checkout-path", path, "Copy project path"],
+    ["data-acp-checkout-branch", rows["isolated-worktree"][1], "Copy source branch"],
+  ]) {
+    const row = find(preview, hasAttr(attr));
+    assert.equal(find(row, node => node.tagName === "CODE")?.textContent, value);
+    const copy = find(row, hasAttr("data-acp-checkout-copy"));
+    assert.equal(copy?.tagName, "BUTTON");
+    assert.equal(copy.type, "button");
+    assert.equal(copy.textContent, "⧉");
+    assert.equal(copy.getAttribute("aria-label"), label);
+    assert.ok(copy.getAttribute("data-acp-focus"));
+  }
+  const copy = find(preview, hasAttr("data-acp-checkout-copy"));
+  const feedback = find(preview, hasAttr("data-acp-checkout-copy-status"));
+  copy.click();
+  assert.equal(feedback.textContent, "");
+  copies[0].resolve();
+  await f.settle();
+  assert.equal(copies[0].value, path);
+  assert.equal(feedback.textContent, "Copied");
+  copy.click();
+  copy.click();
+  copies[2].reject(new Error("test clipboard unavailable"));
+  await f.settle();
+  assert.equal(feedback.textContent, "Copy failed. Select the text to copy it.");
+  copies[1].resolve();
+  await f.settle();
+  assert.equal(feedback.textContent, "Copy failed. Select the text to copy it.");
+
+  assert.equal(find(card, hasAttr("data-acp-access-legend-effort"))?.textContent, "high");
+  const css = find(f.mount, node => node.tagName === "STYLE").textContent;
+  assert.match(css, /\[data-acp-choice-access-workspace\]\)\{box-sizing:border-box;width:50%;/);
+  assert.doesNotMatch(css, /data-acp-choice-access-workspace\][^{}]*\{width:30%/);
+  assert.match(css, /@container \(max-width:620px\)\{[^{}]*data-acp-choice-access-workspace\]\)\{width:100%\}/);
+});
+
+test("model choice edits immediately update inline and Workbench Council rosters", async () => {
+  const kind = "codex-acp";
+  const sol = "gpt-6.2-sol", astra = "gpt-6.2-astra";
+  const roles = Object.fromEntries(["investigator", "planner", "architect", "workhorse", "critic", "code-reviewer"]
+    .map(role => [role, { quorum: 1, width: 1, parallelAgents: 1 }]));
+  const modelOptions = [sol, astra].map(id => ({ id, label: id,
+    effortOptions: ["high", "xhigh"].map(effort => ({ id: effort, label: effort })) }));
+  const claude = { ...otherAgent(), kind: "claude-code", label: "Claude",
+    modelOptions: [{ id: "sonnet", label: "Sonnet", effortOptions: [{ id: "high", label: "High" }] }] };
+  const f = fixture({ agents: [codexAgent({ modelOptions }), claude], host: {
+    async loadCouncilDefaults() { return { loaded: true, turnPolicy: { revision: REVISION, roles } }; },
+  } });
+  await f.settle();
+  await selectCodexModel(f, sol, "xhigh");
+  const workbench = f.mountWorkbench();
+  await f.settle();
+
+  const change = (focus, value, root = f.mount) => {
+    const control = f.byFocus(focus, root);
+    assert.ok(control, "expected picker control " + focus);
+    if (typeof value === "boolean") control.checked = value;
+    else control.value = value;
+    control.fire("change");
+  };
+  change("claude-code:select-agent", true);
+  change("claude-code:model", "sonnet");
+  for (const role of ["investigator", "workhorse"]) change("role-" + role, true);
+  f.byFocus("role-toggle-unassigned").fire("click");
+  const member = (role, model, effort) => "member-" + role + "-" + JSON.stringify([kind, model, effort]);
+  change(member("investigator", sol, "xhigh"), true);
+  const check = (model, effort, present) => {
+    for (const root of [f.mount, workbench]) {
+      for (const role of ["investigator", "workhorse"]) {
+        assert.equal(Boolean(f.byFocus(member(role, model, effort), root)), present, role + " candidate");
+        assert.ok(f.byFocus("member-" + role + "-" + JSON.stringify(["claude-code", "sonnet", "high"]), root));
+      }
+      assert.equal(Boolean(f.byFocus("unassigned-" + JSON.stringify([kind, model, effort]), root)), present, "unassigned choice");
+      assert.equal(f.byFocus(member("investigator", sol, "xhigh"), root)?.checked, true, "existing assignment");
+    }
+  };
+  assert.equal(f.byFocus("save-favourite").disabled, false);
+  f.byFocus(kind + ":add-choice", workbench).fire("click");
+  check(sol, "xhigh", true);
+  assert.equal(f.byFocus("save-favourite").disabled, true);
+  change(kind + ":choice:0:model", astra, workbench);
+  change(kind + ":choice:0:effort", "high", workbench);
+  check(astra, "high", true);
+  assert.equal(f.byFocus("save-favourite").disabled, false);
+  change("role-planner", true);
+  change(member("planner", astra, "high"), true);
+  change("main-planner", true);
+  check(astra, "high", true);
+  for (const root of [f.mount, workbench]) {
+    assert.equal(f.byFocus(member("planner", astra, "high"), root).checked, true);
+    assert.equal(f.byFocus("unassigned-" + JSON.stringify([kind, astra, "high"]), root).checked, false);
+  }
+  change(kind + ":choice:0:effort", "xhigh");
+  check(astra, "high", false);
+  check(astra, "xhigh", true);
+  f.byFocus(kind + ":choice:1:remove").fire("click");
+  check(astra, "xhigh", false);
+  check(sol, "xhigh", true);
+});

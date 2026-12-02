@@ -1,0 +1,12 @@
+{
+  "id": "memory-access",
+  "title": "Bounded Memory Access",
+  "description": "Read-only, bounded tools for the active Codex memory store.",
+  "defaultEnabled": false,
+  "requires": ["live-task-list"],
+  "entrypoints": { "patchDescriptors": "./patch.js" },
+  "resources": [
+    { "source": "memory-reader.js", "target": ".codex-linux/features/memory-access/memory-reader.js", "mode": "0644" },
+    { "source": "contracts.js", "target": ".codex-linux/features/memory-access/contracts.js", "mode": "0644" }
+  ]
+}

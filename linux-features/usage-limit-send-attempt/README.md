@@ -8,7 +8,11 @@ authenticated proxy or return the backend's normal error.
 The account usage indicator and banners still show the signed-in account's
 status. Other composer blocks, such as missing input, policy restrictions, and
 an in-progress submission, continue to apply. Cloud tasks and ChatGPT
-conversations keep their upstream behavior.
+conversations keep their upstream behavior. This also permits a normal backend
+attempt when available credits are not reflected in the desktop's local gate;
+it does not change the backend's billing or authorization decisions.
+
+The patch follows the [upstream Linux feature](https://github.com/ilysenko/codex-desktop-linux/tree/cce9dd8844c3e61ba444b01c5e405529a4e790aa/linux-features/usage-limit-send-attempt).
 
 Enable the feature in the gitignored `linux-features/features.json`, then
 rebuild the app/package:

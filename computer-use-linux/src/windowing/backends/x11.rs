@@ -7,10 +7,6 @@
 //! It is intentionally registered last so a session-native backend always wins
 //! when one is present.
 //!
-//! Window origins come from the X server, not from `wmctrl -lG`, whose x/y
-//! count the client's offset in its parent twice (#157). Width and height
-//! from wmctrl are the client size and stay. Bounds are the client area.
-//!
 //! [EWMH]: https://specifications.freedesktop.org/wm-spec/latest/
 //! [ICCCM]: https://tronche.com/gui/x/icccm/
 
@@ -18,9 +14,6 @@ use crate::command_runner;
 use crate::terminal::enrich_terminal_windows;
 use crate::windowing::registry::BackendProbe;
 use crate::windowing::types::{WindowBounds, WindowInfo};
-use crate::x11_display::{
-    frame_origin, is_native_x11_session as is_x11_session, with_x11_display, X11_QUERY_TIMEOUT,
-};
 use anyhow::{bail, Result};
 use std::env;
 use std::os::unix::fs::PermissionsExt;
@@ -32,6 +25,22 @@ pub const X11_BACKEND: &str = "x11";
 const GEOMETRY_VERIFY_ATTEMPTS: usize = 11;
 const GEOMETRY_VERIFY_DELAY: Duration = Duration::from_millis(50);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// True when this looks like a plain X11 session we can drive over EWMH.
+///
+/// Requires an X `DISPLAY` and either an explicit `x11` session type or the
+/// absence of a Wayland display, so we never hijack XWayland under a Wayland
+/// compositor (where a native backend should answer instead).
+fn is_x11_session() -> bool {
+    if env_nonempty("DISPLAY").is_none() {
+        return false;
+    }
+    match env_nonempty("XDG_SESSION_TYPE").as_deref() {
+        Some("x11") => true,
+        Some("wayland") => false,
+        _ => env_nonempty("WAYLAND_DISPLAY").is_none(),
+    }
+}
 
 pub(crate) fn can_exact_focus() -> bool {
     is_x11_session() && command_on_path("wmctrl") && command_on_path("xprop")
@@ -94,6 +103,28 @@ pub(crate) async fn list_windows_for_exact_focus() -> Result<Vec<WindowInfo>> {
     list_windows_with_focus_query(true).await
 }
 
+/// Return XWayland toplevels only for constructing an xdg-desktop-portal
+/// parent-window identifier. This does not register X11 as the session window
+/// backend and must not be used for focus, targeting, or input on Wayland.
+pub(crate) async fn list_xwayland_toplevels_for_portal() -> Result<Vec<WindowInfo>> {
+    if env_nonempty("DISPLAY").is_none() {
+        bail!("XWayland display is unavailable");
+    }
+    let mut command = wmctrl_async();
+    command.args(["-l", "-p", "-G", "-x"]);
+    let output = command_runner::output(command, "list XWayland portal parent candidates").await?;
+    if !output.status.success() {
+        bail!(
+            "wmctrl could not list XWayland portal parent candidates: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(parse_wmctrl_windows(
+        &String::from_utf8_lossy(&output.stdout),
+        None,
+    ))
+}
+
 async fn list_windows_with_focus_query(require_focus_query: bool) -> Result<Vec<WindowInfo>> {
     // Guard the session too, not just probe(): registry::list_windows() tries
     // each backend directly, so without this a Wayland session with no native
@@ -114,38 +145,8 @@ async fn list_windows_with_focus_query(require_focus_query: bool) -> Result<Vec<
     let active_id =
         resolve_active_window_query(active_window_query_async().await, require_focus_query)?;
     let mut windows = parse_wmctrl_windows(&String::from_utf8_lossy(&output.stdout), active_id);
-    correct_client_origins(&mut windows).await;
     enrich_terminal_windows(&mut windows);
     Ok(windows)
-}
-
-/// Replace wmctrl's double-counted x/y with the absolute client origin. When the
-/// X server cannot be asked, or a window vanished, the origin becomes unknown:
-/// a wrong origin would shift crops and relative clicks, while an unknown one
-/// makes them refuse.
-async fn correct_client_origins(windows: &mut [WindowInfo]) {
-    let ids = windows.iter().map(x11_window_id).collect::<Vec<_>>();
-    let origins = with_x11_display(X11_QUERY_TIMEOUT, move |display| {
-        display.client_origins(&ids)
-    })
-    .await
-    .unwrap_or_else(|_| vec![None; windows.len()]);
-    apply_client_origins(windows, &origins);
-}
-
-fn x11_window_id(window: &WindowInfo) -> u32 {
-    // X resource ids are 29-bit; anything larger is not a window and the
-    // server answers with an error, which becomes an unknown origin.
-    u32::try_from(window.window_id).unwrap_or(0)
-}
-
-pub(crate) fn apply_client_origins(windows: &mut [WindowInfo], origins: &[Option<(i32, i32)>]) {
-    for (window, origin) in windows.iter_mut().zip(origins) {
-        if let Some(bounds) = window.bounds.as_mut() {
-            bounds.x = origin.map(|(x, _)| x);
-            bounds.y = origin.map(|(_, y)| y);
-        }
-    }
 }
 
 pub async fn activate_window(window_id: u64) -> Result<()> {
@@ -166,20 +167,19 @@ pub async fn move_window(window_id: u64, x: i32, y: i32) -> Result<String> {
         window_id,
     )
     .await?;
-    let expected = (wmctrl_move_coord(x), wmctrl_move_coord(y));
-    // `-e 0,x,y` uses the window's gravity; the default NorthWest places the
-    // frame's outer corner at x,y, so compare the frame origin, not the client.
-    let (geometry, exact) =
-        wait_for_window_geometry(window_id, |geometry| frame_at_position(geometry, expected))
-            .await?;
+    let expected_x = wmctrl_move_coord(x);
+    let expected_y = wmctrl_move_coord(y);
+    let (bounds, exact) = wait_for_window_geometry(window_id, |bounds| {
+        bounds_at_position(bounds, expected_x, expected_y)
+    })
+    .await?;
     if exact {
         Ok(format!("Moved window to ({x}, {y}) via X11/EWMH (wmctrl)."))
     } else {
         Ok(format!(
-            "Requested move to ({x}, {y}) via X11/EWMH; the window manager reported frame position {}.",
-            geometry
-                .frame_origin
-                .map_or_else(|| "unknown".to_string(), |(fx, fy)| format!("({fx}, {fy})"))
+            "Requested move to ({x}, {y}) via X11/EWMH; the window manager reported position ({}, {}).",
+            bounds.x.map_or_else(|| "unknown".to_string(), |value| value.to_string()),
+            bounds.y.map_or_else(|| "unknown".to_string(), |value| value.to_string())
         ))
     }
 }
@@ -211,11 +211,10 @@ pub async fn resize_window(window_id: u64, width: i32, height: i32) -> Result<St
         window_id,
     )
     .await?;
-    let (geometry, exact) = wait_for_window_geometry(window_id, |geometry| {
-        bounds_at_size(&geometry.bounds, width as u32, height as u32)
+    let (bounds, exact) = wait_for_window_geometry(window_id, |bounds| {
+        bounds_at_size(bounds, width as u32, height as u32)
     })
     .await?;
-    let bounds = geometry.bounds;
     if exact {
         Ok(format!(
             "Resized window to {width}x{height} via X11/EWMH (wmctrl)."
@@ -228,20 +227,13 @@ pub async fn resize_window(window_id: u64, width: i32, height: i32) -> Result<St
     }
 }
 
-/// Client-area bounds plus the frame origin derived from `_NET_FRAME_EXTENTS`.
-#[derive(Debug, Clone)]
-struct X11Geometry {
-    bounds: WindowBounds,
-    frame_origin: Option<(i32, i32)>,
-}
-
 async fn wait_for_window_geometry(
     window_id: u64,
-    matches: impl Fn(&X11Geometry) -> bool,
-) -> Result<(X11Geometry, bool)> {
+    matches: impl Fn(&WindowBounds) -> bool,
+) -> Result<(WindowBounds, bool)> {
     let mut last_bounds = None;
     for attempt in 0..GEOMETRY_VERIFY_ATTEMPTS {
-        if let Some(bounds) = query_window_geometry(window_id).await {
+        if let Some(bounds) = query_window_bounds(window_id).await {
             if matches(&bounds) {
                 return Ok((bounds, true));
             }
@@ -259,7 +251,7 @@ async fn wait_for_window_geometry(
     }
 }
 
-async fn query_window_geometry(window_id: u64) -> Option<X11Geometry> {
+async fn query_window_bounds(window_id: u64) -> Option<WindowBounds> {
     let mut command = wmctrl_async();
     command.args(["-l", "-p", "-G", "-x"]);
     let output = command_runner::output(command, "query X11 window geometry")
@@ -268,30 +260,14 @@ async fn query_window_geometry(window_id: u64) -> Option<X11Geometry> {
     if !output.status.success() {
         return None;
     }
-    let window = parse_wmctrl_windows(&String::from_utf8_lossy(&output.stdout), None)
+    parse_wmctrl_windows(&String::from_utf8_lossy(&output.stdout), None)
         .into_iter()
-        .find(|window| window.window_id == window_id)?;
-    let id = x11_window_id(&window);
-    let mut bounds = window.bounds?;
-    let (client_origin, extents) = with_x11_display(X11_QUERY_TIMEOUT, move |display| {
-        let origin = display.client_origins(&[id]).into_iter().next().flatten();
-        let extents = display.frame_extents(id).ok().flatten();
-        (origin, extents)
-    })
-    .await
-    .unwrap_or((None, None));
-    bounds.x = client_origin.map(|(x, _)| x);
-    bounds.y = client_origin.map(|(_, y)| y);
-    Some(X11Geometry {
-        bounds,
-        // No _NET_FRAME_EXTENTS means no decorations the WM will tell us about;
-        // the frame is then the client area.
-        frame_origin: client_origin.map(|origin| frame_origin(origin, extents.unwrap_or_default())),
-    })
+        .find(|window| window.window_id == window_id)
+        .and_then(|window| window.bounds)
 }
 
-fn frame_at_position(geometry: &X11Geometry, expected: (i32, i32)) -> bool {
-    geometry.frame_origin == Some(expected)
+fn bounds_at_position(bounds: &WindowBounds, x: i32, y: i32) -> bool {
+    bounds.x == Some(x) && bounds.y == Some(y)
 }
 
 fn bounds_at_size(bounds: &WindowBounds, width: u32, height: u32) -> bool {
@@ -472,6 +448,13 @@ fn clean(value: &str) -> Option<String> {
     (!value.is_empty() && !value.eq_ignore_ascii_case("N/A")).then(|| value.to_string())
 }
 
+fn env_nonempty(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 /// True if `cmd` is an executable found on `$PATH`. Used to gate focus
 /// capabilities on `xprop` without spawning it (xprop with no args would block
 /// reading a window interactively).
@@ -580,44 +563,10 @@ mod tests {
             width: 800,
             height: 600,
         };
+        assert!(bounds_at_position(&bounds, 10, 20));
+        assert!(!bounds_at_position(&bounds, 11, 20));
         assert!(bounds_at_size(&bounds, 800, 600));
         assert!(!bounds_at_size(&bounds, 801, 600));
-
-        let geometry = X11Geometry {
-            bounds,
-            frame_origin: Some((9, -2)),
-        };
-        assert!(frame_at_position(&geometry, (9, -2)));
-        assert!(
-            !frame_at_position(&geometry, (10, 20)),
-            "the client origin is not the requested frame position"
-        );
-        let unknown = X11Geometry {
-            frame_origin: None,
-            ..geometry
-        };
-        assert!(!frame_at_position(&unknown, (9, -2)));
-    }
-
-    #[test]
-    fn client_origins_replace_wmctrl_positions_and_unknown_clears_them() {
-        // wmctrl -lG under MATE/marco (issue #157): x,y = absolute + relative.
-        let output = "0x05600003  0 4242   24   280  640  480  gtk3.Gtk3 host GTK3 test window\n\
-0x05800004  0 4243   1892 328  400  500  mate-calculator.Mate-calculator host Calculator\n";
-        let mut windows = parse_wmctrl_windows(output, None);
-        apply_client_origins(&mut windows, &[Some((2, 192)), None]);
-
-        let gtk = windows[0].bounds.as_ref().unwrap();
-        assert_eq!(
-            (gtk.x, gtk.y, gtk.width, gtk.height),
-            (Some(2), Some(192), 640, 480)
-        );
-        let calculator = windows[1].bounds.as_ref().unwrap();
-        assert_eq!(
-            (calculator.x, calculator.y, calculator.width),
-            (None, None, 400),
-            "a window the X server could not locate must not keep wmctrl's shifted origin"
-        );
     }
 
     #[test]

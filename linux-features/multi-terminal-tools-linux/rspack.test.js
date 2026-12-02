@@ -1,0 +1,179 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+const { applyMultiTerminalToolsLinuxAssets } = require("./patch.js");
+const { applyLinuxComputerUseDesktopContextMarkerPatch } = require("../../scripts/patches/impl/computer-use.js");
+const { applyAcpNativeAgentToolsPatch } = require("../acp-task-ui/host-agent-tools.js");
+const { applyNativeToolsPatch: applyTaskListToolsPatch } = require("../live-task-list/native-tools.js");
+
+const base = `export const __webpack_modules__={
+ugrQ(e,t,n){let i="read_thread_terminal";n.d(t,{},{QO:async function(){return{sensitive:{tool:i}}},kq:{name:i,description:"Read the current app terminal output",inputSchema:{}},mI:i})},
+DbKI(e,t,n){let eq=n("ugrQ");let eager=new Set([eq.kq.name]);function tools(){return [0,eq.kq,...[]]}},
+V3rO(e,t,n){n.d(t,{oB:()=>z,Tl:()=>L});let z={},L={};function bind(e,n,t,i,D){if(e.get(L,n)!==t||e.get(D).get(i)?.clientThreadId!==n){e.set(L,n,t)}}},
+sa2M(e,t,n){n.d(t,{A:()=>g});function h(e){if(e.length<=16e3)return e;let t=e.slice(-16e3);return e.length<=32e3?t:structuredClone(t)}let g=new class{
+sessionSnapshots;conversationSessions;activeSessionId;sessionIds;tabTitlesBySessionId;cwdBySessionId;attachedSessionIds;
+getConversationSnapshot(){}getSnapshotForConversation(){}getSnapshot(){}addSessionForConversation(){}closeSessionForConversation(){}
+subscribeToSessionSnapshot(){}isSessionStarted(){}hasUserInteraction(){}getWorkspaceBinding(){}getPreservedAlternateScreenMode(){}
+setActiveSessionForConversation(){}getHostService(){}recordUserInteraction(){}method(){return "init-log attached"}
+appendSnapshotBuffer(e,t){let n={buffer:""},r=h(t.length>=16e3?t:n.buffer+t);return{buffer:r,truncated:n.buffer.length+t.length>16e3}}
+replaceSnapshotBuffer(e,t){return{buffer:h(t),truncated:t.length>16e3}}}}
+};`.replaceAll("\n", "");
+
+const execution = `export const __webpack_modules__={
+x8kQ(e,t,r){var n=r("host");function i(e,{sourceHostId:t,sourceThreadId:r}={}){let a=n.appServices.appActions;if(null==a)throw Error("App actions are unavailable in this host");return a.runInPrimaryWindow({action:e,sourceHostId:t,sourceThreadId:r})}r.d(t,{u:()=>i})},
+rUmy(e,t,r){r.d(t,{executeDynamicToolCallRequest:()=>aW});var M=r("ugrQ"),rp=r("sa2M"),t7=r("V3rO"),em=r("x8kQ"),i=r("ids");let aH=new Set([M.mI]);async function aW({scope:e,serverRequest:t}){let ee,{params:er}=t,{threadId:en,tool:ea}=er;switch(ea){case M.mI:{var eI,eb;let t=(0,i.JXB)(en);ee=await (eI=er.arguments,eb=e.get(t7.oB,t)??t,(0,M.QO)(eI,async()=>{let t=rp.A.getSnapshotForConversation((0,i.JXB)(eb));return t},null));break}case M.other:break}return ee}}
+};`.replaceAll("\n", "");
+
+const namedRunner = 'function i(e,{sourceHostId:t,sourceThreadId:r}={}){let a=n.appServices.appActions;' +
+  'if(null==a)throw Error("App actions are unavailable in this host");' +
+  'return a.runInPrimaryWindow({action:e,sourceHostId:t,sourceThreadId:r})}';
+const inlineExecution = execution.replace(`${namedRunner}r.d(t,{u:()=>i})`,
+  `r.d(t,{},{u:${namedRunner.replace("function i(", "function(")}})`);
+
+test("terminal, ACP and task-list tool families compose without changing existing dispatch", t => {
+  const request = 'Req(e,t,n){n.d(t,{post:()=>s});var i=n("fetch");async function s(...e){let[t,n]=e,' +
+    '{params:r,select:i,signal:a,source:l,responsePriority:u}=n??{};return o(t,r,i,a,l,u)}' +
+    'async function o(e,t,n,a,s,o){let l=(await i._n.getInstance().post(`vscode://codex/${e}`,JSON.stringify(t),a,o)).body;return n?n(l):l}}';
+  const claim = 'Claim(e,t,n){async function run(){return await d.tryClaimExecution({callId:p.callId,hostId:h,threadId:th,turnId:p.turnId}),n.e(2).then(n.bind(n,"rUmy"))}}';
+  const combinedBase = 'export const __rspack_esm_id=1;export const __rspack_esm_ids=[1];' + base.slice(0, -2) + `,${claim},${request}};`;
+  const combinedExecution = execution.replace('var M=r("ugrQ"),', 'var req=r("Req"),M=r("ugrQ"),')
+    .replace('async function aW({scope:e,serverRequest:t}){let ee,{params:er}=t,',
+      'async function aW({scope:e,serverRequest:t,hostId:H,queryClient:Q,signal:S,transport:Z,callerSource:C="codex"},{onToolResult:O}){let ee,{id:k,params:er}=t,');
+  const { root, dir } = fixture(t, combinedBase, combinedExecution);
+  assert.equal(applyMultiTerminalToolsLinuxAssets(root).changed, 2);
+  const acpResult = applyAcpNativeAgentToolsPatch(root);
+  assert.equal(acpResult.changed, 2, acpResult.reason);
+  assert.equal(applyTaskListToolsPatch(root).changed, 2);
+  assert.equal(applyMultiTerminalToolsLinuxAssets(root).changed, 0);
+  assert.deepEqual(applyAcpNativeAgentToolsPatch(root), { matched: 2, changed: 0 });
+  assert.deepEqual(applyTaskListToolsPatch(root), { matched: 2, changed: 0 });
+  const source = fs.readFileSync(path.join(dir, "2.def.js"), "utf8");
+  for (const name of ["create_thread_terminal", "acp_send_child_task", "desktop_task_list_update"])
+    assert.equal(source.split(`case \`${name}\`:`).length, 2);
+});
+
+function fixture(t, source = base, executionSource = execution) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "multi-terminal-rspack-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "webview", "assets", "async");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "1.abc.js"), source);
+  fs.writeFileSync(path.join(dir, "2.def.js"), executionSource);
+  return { root, dir };
+}
+
+test("Rspack terminal tools use the existing manager, mappings and dispatcher", async t => {
+  const { root, dir } = fixture(t);
+  const first = applyMultiTerminalToolsLinuxAssets(root);
+  assert.equal(first.changed, 2);
+  assert.equal(first.layout, "rspack");
+  const initial = fs.readFileSync(path.join(dir, "1.abc.js"), "utf8");
+  const dispatcher = fs.readFileSync(path.join(dir, "2.def.js"), "utf8");
+  assert.match(initial, /131072\/\*codexLinuxMultiTerminalSnapshotCapacity\*\//);
+  assert.match(initial, /\.\.\.codexLinuxTerminalToolDefinitions\(\)/);
+  assert.match(dispatcher, /case `create_thread_terminal`/);
+  assert.match(dispatcher, /e\.get\(t7\.Tl,codexLinuxTerminalCandidate\)===t/);
+  assert.match(dispatcher, /rp\.A\.getConversationSnapshot/);
+  assert.match(dispatcher, /\(0,em\.u\)\(\{type:"app\.get_summary"\}/);
+  assert.deepEqual(applyMultiTerminalToolsLinuxAssets(root), { matched: 1, changed: 0, layout: "rspack" });
+
+  const context = vm.createContext({});
+  vm.runInContext(dispatcher.replace("export const __webpack_modules__=", "globalThis.modules="), context);
+  const manager = {
+    attachedSessionIds: new Set(["terminal"]),
+    getConversationSnapshot: id => id === "client" ? { sessionIds: ["terminal"], activeSessionId: "terminal" } : null,
+    getSnapshot: () => ({ buffer: "ready", cwd: "/work", shell: "zsh" }),
+    isSessionStarted: () => true, hasUserInteraction: () => false,
+    getWorkspaceBinding: () => null, getPreservedAlternateScreenMode: () => null,
+  };
+  const imports = { ugrQ: { mI: "read_thread_terminal" }, sa2M: { A: manager },
+    V3rO: { oB: "forward", Tl: "reverse" }, x8kQ: { u: () => null }, ids: { JXB: value => value } };
+  const requireModule = id => imports[id];
+  requireModule.d = (target, getters) => Object.entries(getters).forEach(([key, getter]) =>
+    Object.defineProperty(target, key, { get: getter }));
+  const exported = {};
+  context.modules.rUmy({}, exported, requireModule);
+  const scope = { get: (key, value) => key === "forward" && value === "server" ? "client" :
+    key === "reverse" && value === "client" ? "server" : null };
+  const result = await exported.executeDynamicToolCallRequest({ scope,
+    serverRequest: { params: { threadId: "server", tool: "list_thread_terminals", arguments: {} } } });
+  const data = JSON.parse(result.contentItems[0].text);
+  assert.equal(data.thread_id, "client");
+  assert.equal(data.terminals[0].terminal_id, "terminal");
+});
+
+test("Rspack patch binds a directly exported primary-window runner", t => {
+  assert.notEqual(inlineExecution, execution);
+  const { root, dir } = fixture(t, base, inlineExecution);
+  const result = applyMultiTerminalToolsLinuxAssets(root);
+  assert.equal(result.changed, 2);
+  assert.match(fs.readFileSync(path.join(dir, "2.def.js"), "utf8"), /\(0,em\.u\)\(\{type:"app\.get_summary"\}/);
+  assert.deepEqual(applyMultiTerminalToolsLinuxAssets(root), { matched: 1, changed: 0, layout: "rspack" });
+
+  for (const altered of [
+    inlineExecution.replace("sourceHostId:t,sourceThreadId:r})", "sourceHostId:r,sourceThreadId:t})"),
+    inlineExecution.replace("r.d(t,{},{u:function", "other.r.d(t,{},{u:function"),
+  ]) {
+    assert.notEqual(altered, inlineExecution);
+    const bad = fixture(t, base, altered);
+    const rejected = applyMultiTerminalToolsLinuxAssets(bad.root);
+    assert.equal(rejected.changed, 0);
+    assert.match(rejected.reason, /primary-window runner import unavailable/);
+    assert.equal(fs.readFileSync(path.join(bad.dir, "2.def.js"), "utf8"), altered);
+  }
+});
+
+test("Rspack patch composes with the earlier Computer Use desktop-context patch", t => {
+  const upstream = inlineExecution.replace("__webpack_modules__={x8kQ(",
+    "__webpack_modules__={unrelated(e,t,n){},x8kQ(");
+  const computerPatched = applyLinuxComputerUseDesktopContextMarkerPatch(upstream);
+  assert.ok(computerPatched !== upstream);
+  assert.match(computerPatched, /u:codexLinuxRunAppSummary/);
+  const { root, dir } = fixture(t, base, computerPatched);
+  const result = applyMultiTerminalToolsLinuxAssets(root);
+  assert.equal(result.changed, 2);
+  const patched = fs.readFileSync(path.join(dir, "2.def.js"), "utf8");
+  assert.match(patched, /u:codexLinuxRunAppSummary/);
+  assert.match(patched, /\(0,em\.u\)\(\{type:"app\.get_summary"\}/);
+  assert.deepEqual(applyMultiTerminalToolsLinuxAssets(root), { matched: 1, changed: 0, layout: "rspack" });
+
+  for (const altered of [
+    computerPatched.replace("u:codexLinuxRunAppSummary", "u:wrongRunner"),
+    computerPatched.replace("u:codexLinuxRunAppSummary", "u:codexLinuxRunAppSummary,extra:codexLinuxRunAppSummary"),
+    computerPatched.replace("r.d(t,{},{u:codexLinuxRunAppSummary", "other.r.d(t,{},{u:codexLinuxRunAppSummary"),
+  ]) {
+    assert.ok(altered !== computerPatched);
+    const bad = fixture(t, base, altered);
+    const rejected = applyMultiTerminalToolsLinuxAssets(bad.root);
+    assert.equal(rejected.changed, 0);
+    assert.match(rejected.reason, /primary-window runner import unavailable/);
+    assert.equal(fs.readFileSync(path.join(bad.dir, "2.def.js"), "utf8"), altered);
+  }
+});
+
+test("Rspack patch leaves the bundle unchanged when reverse mapping is missing", t => {
+  const { root, dir } = fixture(t, base.replace("e.set(L,n,t)", "e.set(L,n,i)"));
+  const before = fs.readFileSync(path.join(dir, "1.abc.js"), "utf8");
+  const result = applyMultiTerminalToolsLinuxAssets(root);
+  assert.equal(result.changed, 0);
+  assert.match(result.reason, /reverse thread mapping/);
+  assert.equal(fs.readFileSync(path.join(dir, "1.abc.js"), "utf8"), before);
+  assert.equal(fs.readFileSync(path.join(dir, "2.def.js"), "utf8"), execution);
+});
+
+test("Rspack patch rejects missing or ambiguous top-level terminal exports", t => {
+  for (const altered of [base.replace(",mI:i})", "})"), base.replace(",mI:i})", ",extra:i,mI:i})"),
+    base.replace("n.d(t,{},{QO", "other.n.d(t,{},{QO")]) {
+    const { root, dir } = fixture(t, altered);
+    const result = applyMultiTerminalToolsLinuxAssets(root);
+    assert.equal(result.changed, 0);
+    assert.match(result.reason, /terminal exports unavailable/);
+    assert.equal(fs.readFileSync(path.join(dir, "1.abc.js"), "utf8"), altered);
+    assert.equal(fs.readFileSync(path.join(dir, "2.def.js"), "utf8"), execution);
+  }
+});

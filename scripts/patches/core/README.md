@@ -11,11 +11,26 @@ test without it. Every descriptor needs reproduction evidence and a required
 regression test. Remove the patch, its tests, and this record when upstream
 resolves the blocker.
 
-The current signed stable package requires no core patches. Its unique
-`before-quit` owner now reads `canQuitWithoutPrompt()`, records local approval
-through `markQuitApproved()`, and reaches the existing `markAppQuitting()`
-transition without a downstream repair. `../runner.test.js` binds that native
-contract to unique semantic anchors in the current signed ASAR.
+## `shell-env-startup`
 
-Upstream still owns shell-environment startup after awaited app readiness; no
-core shell-startup patch is required.
+On Fedora 44 with KDE, the current signed stable package starts its shell
+environment subprocess before Chromium's POSIX startup replaces SIGCHLD with a
+no-op handler. A startup syscall trace shows libuv registering its handler
+first, then Chromium overwriting it. Subsequent shell, Git, tar, and CLI
+preflight children exit but remain zombies, and new chats hang at “Starting
+your task”. This reproduces in the unmodified official package, including
+empty Codex state and a fresh browser profile. Restoring the captured libuv
+handler in the running test process immediately reaped the children; a new
+chat then started and replied.
+
+Defer the Linux shell environment loader by one `setImmediate` turn so its
+first spawn occurs after synchronous browser initialization. Preserve the
+upstream timeout, environment loading, policy validation, and error handling.
+The isolated repaired official build starts without accumulating zombies.
+Tests cover actual deferral, other-platform behavior, failure propagation,
+unique semantic matching, idempotence, and the signed official module.
+Because deb, RPM, pacman, AppImage, and Nix payloads can be built on a different
+distribution from the machine that runs them, the required descriptor is
+applied to every portable payload. The injected deferral is guarded by the
+runtime platform and is safe on other targets. Retire this patch when upstream
+orders these startup operations correctly.

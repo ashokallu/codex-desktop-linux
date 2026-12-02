@@ -1,5 +1,7 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+
 const { requireName } = require("../../scripts/patches/lib/minified-js.js");
 
 const SETTINGS_KEY = "codex-linux-read-aloud-enabled";
@@ -154,7 +156,7 @@ function applyMainBundlePatch(source) {
     `async function codexLinuxReadAloudChooseModelDir(){let electronApi;try{electronApi=${electronVar ?? "require(`electron`)"}}catch{return{ok:!1,reason:\`dialog-unavailable\`}}let result=await electronApi.dialog.showOpenDialog({title:\`Choose Kokoro model folder\`,properties:[\`openDirectory\`]});if(result.canceled||!result.filePaths?.[0])return{ok:!1,reason:\`cancelled\`};let dir=result.filePaths[0],modelPath=${pathVar}.join(dir,\`kokoro-v1.0.onnx\`),voicesPath=${pathVar}.join(dir,\`voices-v1.0.bin\`);if(!codexLinuxReadAloudFileExists(modelPath)||!codexLinuxReadAloudFileExists(voicesPath))return{ok:!1,reason:\`missing-files\`,path:dir};let settings=codexLinuxReadAloudSettings();settings[${JSON.stringify(KOKORO_MODEL_KEY)}]=modelPath,settings[${JSON.stringify(KOKORO_VOICES_KEY)}]=voicesPath,codexLinuxReadAloudWriteSettings(settings);return codexLinuxReadAloudSetupResult()}`,
     `async function codexLinuxReadAloudSetup(e={}){if(process.platform!==\`linux\`)return{ok:!1,reason:\`not-linux\`};try{if(e.mode===\`choose-folder\`)return await codexLinuxReadAloudChooseModelDir();if(e.mode===\`download\`){await codexLinuxReadAloudInstallRuntime();await codexLinuxReadAloudDownloadKokoro();return codexLinuxReadAloudSetupResult()}return{ok:!1,reason:\`unknown-mode\`}}catch(t){let n=t?.message??String(t);return{ok:!1,reason:n.includes(\`Python 3.10-3.13\`)?\`python-unavailable\`:\`setup-failed\`,message:n}}}`,
     `function codexLinuxReadAloudReport(e){try{console.info(\`[linux-read-aloud] \${JSON.stringify(e)}\`)}catch{}return e}`,
-    `let codexLinuxReadAloudProc=null;function codexLinuxReadAloudStop(){let e=codexLinuxReadAloudProc;codexLinuxReadAloudProc=null;if(!e)return codexLinuxReadAloudReport({stopped:!1,reason:\`idle\`});try{e.pid&&process.kill(-e.pid,\`SIGTERM\`)}catch{try{e.kill?.(\`SIGTERM\`)}catch{}}return codexLinuxReadAloudReport({stopped:!0})}`,
+    `let codexLinuxReadAloudProc=null;function codexLinuxReadAloudStop(){let e=codexLinuxReadAloudProc;codexLinuxReadAloudProc=null;if(!e)return codexLinuxReadAloudReport({stopped:!1,reason:\`idle\`});try{e.pid&&e.exitCode==null&&e.signalCode==null&&process.kill(-e.pid,\`SIGTERM\`)}catch{try{e.exitCode==null&&e.signalCode==null&&e.kill?.(\`SIGTERM\`)}catch{}}return codexLinuxReadAloudReport({stopped:!0})}`,
     `function codexLinuxReadAloudSpawn(command,args,options={}){if(!codexLinuxReadAloudCommandExists(command))return!1;try{codexLinuxReadAloudStop();let child=${childProcessVar}.spawn(command,args,{...options,stdio:options.stdio??\`ignore\`,windowsHide:!0,detached:!0,env:{...process.env,...codexLinuxReadAloudAudioEnv(),...(options.env||{})}});codexLinuxReadAloudProc=child,child.on?.(\`exit\`,()=>{codexLinuxReadAloudProc===child&&(codexLinuxReadAloudProc=null)}),child.unref?.();return!0}catch{return!1}}`,
     `function codexLinuxReadAloudSpawnStdin(command,args,text,extraEnv={}){if(!codexLinuxReadAloudCommandExists(command))return!1;try{codexLinuxReadAloudStop();let child=${childProcessVar}.spawn(command,args,{stdio:[\`pipe\`,\`ignore\`,\`ignore\`],windowsHide:!0,detached:!0,env:{...process.env,...codexLinuxReadAloudAudioEnv(),...extraEnv}});codexLinuxReadAloudProc=child,child.on?.(\`exit\`,()=>{codexLinuxReadAloudProc===child&&(codexLinuxReadAloudProc=null)}),child.stdin?.end(text),child.unref?.();return!0}catch{return!1}}`,
     `function codexLinuxReadAloudKokoro(e){let t=codexLinuxReadAloudKokoroMissing(),n=codexLinuxReadAloudLanguage(e),r={en:[\`bm_george\`,\`en-us\`],zh:[\`zf_xiaobei\`,\`cmn\`],ja:[\`jf_alpha\`,\`ja\`],es:[\`ef_dora\`,\`es\`],fr:[\`ff_siwis\`,\`fr-fr\`],hi:[\`hf_alpha\`,\`hi\`],it:[\`if_sara\`,\`it\`],pt:[\`pf_dora\`,\`pt-br\`]};if(t.length)return{spoken:!1,reason:\`kokoro-unavailable\`,missing:t,language:n};let o=process.env.CODEX_LINUX_READ_ALOUD_KOKORO_LANGUAGE_VOICE?.trim()||process.env.CODEX_LINUX_READ_ALOUD_KOKORO_VOICE?.trim(),s=process.env.CODEX_LINUX_READ_ALOUD_KOKORO_LANG?.trim();if(!r[n]&&!o&&!s)return{spoken:!1,reason:\`native-language\`,language:n};let v=r[n]||r.en,i=o||v[0];s=s||v[1];let a=codexLinuxReadAloudKokoroSpeed(),l={CODEX_LINUX_READ_ALOUD_KOKORO_PYTHON:codexLinuxReadAloudKokoroPython(),CODEX_LINUX_READ_ALOUD_KOKORO_MODEL:codexLinuxReadAloudKokoroModel(),CODEX_LINUX_READ_ALOUD_KOKORO_VOICES:codexLinuxReadAloudKokoroVoices(),CODEX_LINUX_READ_ALOUD_KOKORO_VOICE:i,CODEX_LINUX_READ_ALOUD_KOKORO_LANG:s,CODEX_LINUX_READ_ALOUD_KOKORO_SPEED:String(a)};return codexLinuxReadAloudSpawnStdin(codexLinuxReadAloudKokoroRunner(),[],e,l)?{spoken:!0,engine:\`kokoro\`,voice:i,lang:s,language:n,speed:a}:{spoken:!1,reason:\`kokoro-spawn-failed\`,language:n}}`,
@@ -310,9 +312,11 @@ function inspectAssistantRenderContract(source) {
 function applyAssistantRenderPatch(source) {
   const contract = inspectAssistantRenderContract(source);
   if (contract.state === "patched") {
+    recordStrategy("assistant-runtime", "already-applied");
     return source;
   }
   if (contract.state !== "unpatched") {
+    recordStrategy("assistant-runtime", "none");
     if (
       contract.candidates.length > 0 ||
       source.includes(`globalThis.${HELPER_MARKER}?.(`)
@@ -326,6 +330,7 @@ function applyAssistantRenderPatch(source) {
   for (const candidate of [...contract.candidates].reverse()) {
     patched = `${patched.slice(0, candidate.start)}${candidate.replacement}${patched.slice(candidate.end)}`;
   }
+  recordStrategy("assistant-runtime", "upstream");
   return patched;
 }
 
@@ -337,10 +342,13 @@ const RUNTIME_ENTRY_EXPORT = /export\{[A-Za-z_$][\w$]* as __webpack_require__\}/
 
 function applyRuntimeEntryPatch(source) {
   if (!RUNTIME_ENTRY_EXPORT.test(source) || !source.includes(RUNTIME_ENTRY_NEEDLES[0])) {
+    recordStrategy("webview-runtime", "none");
     console.warn("WARN: Could not find rspack webview runtime entry contract - skipping read aloud webview runtime patch");
     return source;
   }
-  return ensureReadAloudRuntime(source);
+  const patched = ensureReadAloudRuntime(source);
+  recordStrategy("webview-runtime", patched === source ? "already-applied" : "upstream");
+  return patched;
 }
 
 function applyAssistantAssetPatch(source) {
@@ -414,13 +422,19 @@ function matchesGeneralSettingsPageContract(source) {
 
 function applyGeneralSettingsPatch(source) {
   const contract = inspectGeneralSettingsPage(source);
-  if (contract.state === "patched") return source;
+  if (contract.state === "patched") {
+    recordStrategy("settings-toggle", "already-applied");
+    return source;
+  }
   if (contract.state !== "unpatched") {
+    recordStrategy("settings-toggle", "none");
     warn("Could not find unique General settings page contract", "read aloud settings patch");
     return source;
   }
   const { insertAt, jsx } = contract.page;
-  return `${source.slice(0, insertAt)}${settingsMountSource(jsx)},${source.slice(insertAt)}`;
+  const patched = `${source.slice(0, insertAt)}${settingsMountSource(jsx)},${source.slice(insertAt)}`;
+  recordStrategy("settings-toggle", "upstream");
+  return patched;
 }
 
 module.exports = {
@@ -435,7 +449,11 @@ module.exports = {
     {
       id: "main-handler",
       phase: "main-bundle",
-      order: 20600,
+      // The Flatpak chrome native messaging profile status owns the same order
+      // slot and both write the main bundle, so the slot has to be split.
+      // This stays behind that descriptor, which is where the shared order
+      // put it.
+      order: 20_601,
       ciPolicy: "optional",
       apply: applyMainBundlePatch,
     },

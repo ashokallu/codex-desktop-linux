@@ -1,5 +1,7 @@
 "use strict";
 
+const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.js");
+
 const RUNTIME_MARKER = "codex-linux-custom-font-input";
 const CUSTOM_VALUE_MESSAGE_ID = "settings.general.appearance.chromeTheme.customFontValue";
 const MODE_MESSAGE_ID = "codexLinux.uiTweaks.appearance.customFontInput";
@@ -129,9 +131,13 @@ function fontPickerContract(source) {
 function applyCustomFontInputPatch(source, context = {}) {
   if (!customFontInputEnabled(context)) return source;
   const contract = fontPickerContract(source);
-  if (contract?.state === "applied") return source;
+  if (contract?.state === "applied") {
+    recordStrategy("appearance-custom-font-input", "already-applied");
+    return source;
+  }
   if (contract?.state !== "current") {
     console.warn("WARN: Could not find the unique current font picker contract - skipping custom font input patch");
+    recordStrategy("appearance-custom-font-input", "none");
     return source;
   }
   const { body, cache, hooks, gate, separator, commit } = contract;
@@ -144,8 +150,10 @@ function applyCustomFontInputPatch(source, context = {}) {
   const result = source.slice(0, contract.start) + patched + source.slice(contract.end);
   if (fontPickerContract(result)?.state !== "applied") {
     console.warn("WARN: Could not validate the complete custom font input patch - leaving font picker unchanged");
+    recordStrategy("appearance-custom-font-input", "none");
     return source;
   }
+  recordStrategy("appearance-custom-font-input", "upstream");
   return result;
 }
 

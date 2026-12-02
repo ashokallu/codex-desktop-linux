@@ -30,4 +30,11 @@ run_linux_feature_stage_hooks() {
             return 1
         fi
     done < <(node "$feature_helper" --stage-hooks)
+
+    # Hook-created files are managed only after every declared output has
+    # been checked. A missing or substituted output stops the candidate.
+    if ! node "$feature_helper" --register-stage-outputs "$INSTALL_DIR"; then
+        warn "Linux feature stage output registration failed"
+        return 1
+    fi
 }

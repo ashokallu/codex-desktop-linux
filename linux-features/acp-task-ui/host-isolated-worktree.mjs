@@ -1,0 +1,1382 @@
+// Host-owned lifecycle for the product's "isolated worktree" target.  The
+// product term is intentionally retained, but its implementation is an
+// isolated local clone, never `git worktree add`: the clone owns its `.git`,
+// objects, refs, and index and therefore cannot mutate the source checkout.
+
+import { execFile as execFileCallback } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
+import { access, lstat, mkdir, open, readlink, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { openVerifiedRoot, openVerifiedRelative } from "./host-input-staging.mjs";
+import { normalizeWriteScope } from "./host-release-contracts.mjs";
+
+const execFile = promisify(execFileCallback);
+const SHA = /^[0-9a-f]{40,64}$/;
+const CHILD_ID = /^[a-zA-Z0-9_-]{1,128}$/;
+const BRANCH = /^acp\/child\/[a-zA-Z0-9._-]{1,96}$/;
+const SOURCE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/;
+const REFRESH_MARKER = "codex-acp-workspace-refresh.pending";
+let trustedGit;
+async function hostGitExecutable() {
+  if (trustedGit) return trustedGit;
+  for (const candidate of ["/usr/bin/git", "/run/current-system/sw/bin/git", "/nix/var/nix/profiles/default/bin/git"]) {
+    try {
+      const resolved = await realpath(candidate), info = await lstat(resolved);
+      if ((resolved === "/usr/bin/git" || resolved.startsWith("/nix/store/")) &&
+          info.isFile() && info.uid === 0 && !(info.mode & 0o022) && (info.mode & 0o111)) {
+        trustedGit = resolved;
+        return resolved;
+      }
+    } catch {}
+  }
+  fail("GIT_UNAVAILABLE", "No trusted system or Nix Git executable is available");
+}
+
+export class IsolatedWorktreeError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "IsolatedWorktreeError";
+    this.code = code;
+  }
+}
+
+function fail(code, message) { throw new IsolatedWorktreeError(code, message); }
+
+function absolute(value, label) {
+  if (typeof value !== "string" || !path.isAbsolute(value)) fail("INVALID_INPUT", `${label} must be absolute`);
+  return path.resolve(value);
+}
+
+// Git runs on the host, not inside the agent sandbox. Never inherit injected
+// Git configuration, helpers, tracing paths or an agent-selected executable.
+// Callers supply commands, not an agent-provided argv. Commits are host-owned.
+export async function isolatedGit(cwd, args, { encoding = "utf8", maxBuffer = 1024 * 1024 } = {}) {
+  if (!["utf8", "buffer"].includes(encoding) || !Number.isSafeInteger(maxBuffer) ||
+      maxBuffer < 1 || maxBuffer > 8 * 1024 * 1024)
+    fail("INVALID_INPUT", "Host Git output options are invalid");
+  const executable = await hostGitExecutable();
+  if (args.includes("commit") && !["user.name=", "user.email="].every(prefix =>
+    args.some((arg, i) => i > 0 && args[i - 1] === "-c" && arg.startsWith(prefix) && arg.length > prefix.length)))
+    fail("GIT_IDENTITY_REQUIRED", "Host commits require explicit user.name and user.email");
+  const options = { encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 30_000,
+    env: { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", HOME: "/nonexistent",
+      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1",
+      GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } };
+  const flags = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+    "-c", "core.untrackedCache=false", "-c", "core.attributesFile=/dev/null",
+    "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false",
+    "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "protocol.allow=never",
+    "-c", "protocol.file.allow=always"];
+  // Inspect names without following includes. Arbitrary filters/textconv cannot
+  // be globally disabled by one Git setting, so refuse those repositories.
+  // Git discovers a checkout above cwd too. Inspect that same repository
+  // instead of skipping the guard when a caller starts in a subdirectory.
+  let directory = await realpath(cwd);
+  let marker = null;
+  for (;;) {
+    try { marker = await lstat(path.join(directory, ".git")); }
+    catch (error) { if (error?.code !== "ENOENT") throw error; }
+    if (marker) break;
+    const parent = path.dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  if (marker) {
+    if (marker.isSymbolicLink() || !(marker.isFile() || marker.isDirectory()))
+      fail("UNSAFE_GIT_CONFIG", "host Git refuses unsafe repository configuration links");
+    // --local checks the common config without following includes. Inspect
+    // config.worktree separately; enabling that layer is harmless by itself.
+    const inspectFlags = [...flags, "-c", "extensions.worktreeConfig=false"];
+    const unsafe = (names) => names.split("\0").some((key) =>
+      /^(include\.|includeif\.|filter\.|diff\..*\.(command|textconv)$|diff\.external$|core\.(sshcommand|gitproxy|worktree)$)/i.test(key));
+    const { stdout } = await execFile(executable, ["-C", cwd, ...flags,
+      "-c", "extensions.worktreeConfig=false", "config", "--local", "--no-includes", "--name-only", "--null", "--list"], options);
+    if (unsafe(stdout)) {
+      fail("UNSAFE_GIT_CONFIG", "host Git refuses executable filters, diff drivers or included configuration");
+    }
+    const reported = (await execFile(executable, ["-C", cwd, ...inspectFlags,
+      "rev-parse", "--git-path", "config.worktree"], options)).stdout.trim();
+    const worktreeConfig = path.resolve(cwd, reported);
+    let configInfo;
+    try { configInfo = await lstat(worktreeConfig); }
+    catch (error) { if (error?.code !== "ENOENT") throw error; }
+    if (configInfo) {
+      if (!configInfo.isFile() || configInfo.isSymbolicLink() || configInfo.nlink !== 1 ||
+          configInfo.size > 1024 * 1024 || await realpath(worktreeConfig) !== worktreeConfig)
+        fail("UNSAFE_GIT_CONFIG", "host Git refuses unsafe worktree configuration");
+      const names = (await execFile(executable, ["-C", cwd, ...inspectFlags,
+        "config", "--file", worktreeConfig, "--no-includes", "--name-only", "--null", "--list"], options)).stdout;
+      if (unsafe(names))
+        fail("UNSAFE_GIT_CONFIG", "host Git refuses executable filters, diff drivers or included configuration");
+    }
+  }
+  return execFile(executable, ["-C", cwd, ...flags, ...args], { ...options, encoding, maxBuffer });
+}
+
+async function git(cwd, args) {
+  try {
+    const { stdout } = await isolatedGit(cwd, args);
+    return stdout.trim();
+  } catch (error) {
+    fail("GIT_FAILED", `Git refused isolated-worktree lifecycle operation: ${error?.stderr?.trim() || error?.message || "unknown failure"}`);
+  }
+}
+
+async function gitOptional(cwd, args) {
+  try {
+    const { stdout } = await isolatedGit(cwd, args);
+    return stdout.trim();
+  } catch (error) {
+    // `git config --get` uses status 1 for an absent key. That absence is the
+    // safe default for the optional configuration checks below; no other Git
+    // operation uses this helper.
+    if (error?.code === 1) return "";
+    fail("GIT_FAILED", `Git refused isolated-worktree lifecycle operation: ${error?.stderr?.trim() || error?.message || "unknown failure"}`);
+  }
+}
+
+async function gitPath(cwd, name) {
+  const reported = await git(cwd, ["rev-parse", "--git-path", name]);
+  return resolveGitPath(cwd, reported);
+}
+
+function resolveGitPath(cwd, reported) {
+  return path.isAbsolute(reported) ? reported : path.resolve(cwd, reported);
+}
+
+// A single Git process answers several read-only queries, one line each. A
+// different line count means the answer cannot be trusted, so it fails closed.
+async function gitLines(cwd, args, expected) {
+  const lines = (await git(cwd, args)).split("\n");
+  if (lines.length !== expected) fail("GIT_FAILED", "Git returned an unexpected isolated-worktree readback");
+  return lines;
+}
+
+async function gitIsAncestor(cwd, ancestor, descendant) {
+  try {
+    await isolatedGit(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]);
+    return true;
+  } catch (error) {
+    // This command uses status 1 only for the ordinary "not an ancestor"
+    // result; every other failure remains a lifecycle failure.
+    if (error?.code === 1) return false;
+    fail("GIT_FAILED", `Git refused isolated-worktree ancestry verification: ${error?.stderr?.trim() || error?.message || "unknown failure"}`);
+  }
+}
+
+async function exists(candidate) {
+  try { await access(candidate); return true; } catch { return false; }
+}
+
+async function refreshPending(gitDir) {
+  try { await lstat(path.join(gitDir, REFRESH_MARKER)); return true; }
+  catch (error) { if (error?.code === "ENOENT") return false; throw error; }
+}
+
+export async function assertNoPendingIsolatedRefresh(worktreePath) {
+  const checkout = absolute(worktreePath, "isolated worktree");
+  if (await refreshPending(path.join(checkout, ".git")))
+    fail("REFRESH_PENDING", "an interrupted workspace refresh needs reconciliation before reuse");
+}
+
+async function directory(candidate, label) {
+  let info;
+  try { info = await lstat(candidate); } catch { fail("PATH_MISSING", `${label} is missing`); }
+  if (!info.isDirectory() || info.isSymbolicLink()) fail("UNSAFE_PATH", `${label} must be a real directory`);
+}
+
+async function canonicalDirectory(candidate, label) {
+  await directory(candidate, label);
+  const canonical = await realpath(candidate);
+  if (canonical !== candidate) fail("UNSAFE_PATH", `${label} must be canonical`);
+  return canonical;
+}
+
+async function worktreesRoot(root, { create = false } = {}) {
+  if (create) await mkdir(root, { recursive: true, mode: 0o700 });
+  await canonicalDirectory(root, "child-task root");
+  const worktrees = path.join(root, "worktrees");
+  if (create) await mkdir(worktrees, { recursive: true, mode: 0o700 });
+  await canonicalDirectory(worktrees, "worktrees root");
+  return worktrees;
+}
+
+async function pinnedSource(sourcePath, expectedHead) {
+  await directory(sourcePath, "source checkout");
+  const source = await realpath(sourcePath);
+  if (source !== sourcePath) fail("SOURCE_IDENTITY", "source checkout path must be canonical");
+  if (await git(source, ["rev-parse", "--show-toplevel"]) !== source) {
+    fail("SOURCE_IDENTITY", "source checkout must be the repository top level");
+  }
+  const head = await git(source, ["rev-parse", "--verify", "HEAD"]);
+  if (!SHA.test(head) || head !== expectedHead) fail("SOURCE_IDENTITY", "source HEAD no longer matches the recorded base");
+  const branch = await git(source, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (!branch) fail("DETACHED_SOURCE", "an isolated worktree requires a non-detached source HEAD");
+  // The clone checks out the recorded commit, never the source index or work
+  // files. Concurrent staged, unstaged and untracked edits stay in the source.
+  return { source, head, branch };
+}
+
+async function recordedSource(sourcePath, expectedHead, sourceBranch) {
+  await directory(sourcePath, "recorded source checkout");
+  const source = await realpath(sourcePath);
+  if (source !== sourcePath || await git(source, ["rev-parse", "--show-toplevel"]) !== source) {
+    fail("SOURCE_IDENTITY", "recorded source checkout identity is invalid");
+  }
+  if (typeof sourceBranch !== "string" || !SOURCE_BRANCH.test(sourceBranch)) {
+    fail("SOURCE_IDENTITY", "recorded source branch is invalid");
+  }
+  try {
+    await isolatedGit(source, ["cat-file", "-e", `${expectedHead}^{commit}`]);
+  } catch {
+    fail("SOURCE_IDENTITY", "recorded source does not contain the recorded base commit");
+  }
+  const sourceHead = await git(source, ["rev-parse", "--verify", `refs/heads/${sourceBranch}`]);
+  if (!await gitIsAncestor(source, expectedHead, sourceHead)) {
+    fail("SOURCE_IDENTITY", "recorded base is not an ancestor of the recorded source branch");
+  }
+  return source;
+}
+
+async function verifyClone({ sourcePath, destination, expectedHead, branch, requireExactHead = true }) {
+  await directory(destination, "isolated worktree");
+  const gitDir = path.join(destination, ".git");
+  await directory(gitDir, "isolated worktree .git");
+  // One Git process reports the clone's Git directory, object directory and ref
+  // directory. Each value is still resolved and checked where it is used.
+  const [cloneGitDir, cloneObjectPath, cloneRefPath] = await gitLines(destination,
+    ["rev-parse", "--absolute-git-dir", "--git-path", "objects", "--git-path", "refs"], 3);
+  const cloneObjectDirectory = resolveGitPath(destination, cloneObjectPath);
+  const cloneRefDirectory = resolveGitPath(destination, cloneRefPath);
+  const sourceObjects = await realpath(await gitPath(sourcePath, "objects"));
+  const cloneObjects = await realpath(path.join(cloneGitDir, "objects"));
+  if (cloneGitDir !== gitDir || cloneObjects !== path.join(gitDir, "objects"))
+    fail("REDIRECTED_OBJECTS", "isolated clone metadata or objects are redirected");
+  if (sourceObjects === cloneObjects) fail("SHARED_OBJECTS", "isolated clone shares the source object database");
+  const alternates = path.join(cloneObjects, "info", "alternates");
+  if (await exists(alternates)) fail("ALTERNATES", "isolated clone has object alternates");
+  const head = await git(destination, ["rev-parse", "HEAD"]);
+  if (requireExactHead ? head !== expectedHead : !await gitIsAncestor(destination, expectedHead, head)) {
+    fail(requireExactHead ? "HEAD_MISMATCH" : "BASE_NOT_ANCESTOR",
+      requireExactHead ? "isolated clone HEAD differs from the recorded source base" :
+        "recorded source base is not an ancestor of the isolated clone HEAD");
+  }
+  if (await git(destination, ["symbolic-ref", "--quiet", "--short", "HEAD"]) !== branch) {
+    fail("BRANCH_MISMATCH", "isolated clone branch differs from its recorded child branch");
+  }
+  const shared = await gitOptional(destination, ["config", "--get", "core.sharedRepository"]);
+  if (shared && !["false", "0"].includes(shared.toLowerCase())) {
+    fail("SHARED_REPOSITORY", "isolated clone enables shared Git repository mode");
+  }
+  if (await realpath(cloneObjectDirectory) !== cloneObjects) fail("REDIRECTED_OBJECTS", "isolated clone redirects object writes");
+  const refDirectory = cloneRefDirectory;
+  const relativeRefs = path.relative(await realpath(gitDir), await realpath(refDirectory));
+  if (relativeRefs === "" || relativeRefs.startsWith("..") || path.isAbsolute(relativeRefs)) {
+    fail("REDIRECTED_REFS", "isolated clone redirects ref writes outside its own .git");
+  }
+  const cloneRoot = await realpath(destination);
+  return Object.freeze({ path: cloneRoot, gitDir: await realpath(gitDir), objectDirectory: cloneObjects,
+    refDirectory: await realpath(refDirectory), head, branch });
+}
+
+export async function inspectRecordedCheckoutParent({ rootDir, creatorChildId, worktreePath, rootIdentity, occupied = false }) {
+  if (!CHILD_ID.test(creatorChildId ?? '') || !/^[0-9]+:[0-9]+$/u.test(rootIdentity ?? '')) return null;
+  try {
+    const parent = await worktreesRoot(rootDir);
+    if (worktreePath !== path.join(parent, creatorChildId)) return null;
+    const parentStat = await lstat(parent, { bigint: true });
+    if (!parentStat.isDirectory() || rootIdentity.split(':')[0] !== String(parentStat.dev)) return null;
+    try {
+      const root = await lstat(worktreePath, { bigint: true });
+      if (occupied && root.isDirectory() && `${root.dev}:${root.ino}` === rootIdentity)
+        return `${parentStat.dev}:${parentStat.ino}`;
+    } catch (error) {
+      if (!occupied && error?.code === 'ENOENT') return `${parentStat.dev}:${parentStat.ino}`;
+    }
+    return null;
+  } catch { return null; }
+}
+
+export async function createIsolatedWorktree({ rootDir, childId, sourcePath, baseHead, branch,
+  expectedWorktreesIdentity = null, reconstructionSourceHead = null }) {
+  const root = absolute(rootDir, "child-task root");
+  if (typeof childId !== "string" || !CHILD_ID.test(childId)) fail("INVALID_INPUT", "childId is malformed");
+  if (typeof baseHead !== "string" || !SHA.test(baseHead)) fail("INVALID_INPUT", "baseHead is malformed");
+  if (typeof branch !== "string" || !BRANCH.test(branch)) fail("INVALID_INPUT", "child branch is malformed");
+  const source = absolute(sourcePath, "source checkout");
+  const worktrees = path.join(root, "worktrees");
+  const destination = path.join(worktrees, childId);
+  if (path.dirname(destination) !== worktrees) fail("PATH_ESCAPE", "child worktree escapes the worktrees subtree");
+  if (reconstructionSourceHead !== null &&
+      (expectedWorktreesIdentity === null || !SHA.test(reconstructionSourceHead))) {
+    fail("INVALID_INPUT", "checkout reconstruction requires a verified source HEAD and worktrees parent");
+  }
+  const sourceState = await pinnedSource(source, reconstructionSourceHead ?? baseHead);
+  if (sourceState.head !== baseHead && !await gitIsAncestor(source, baseHead, sourceState.head)) {
+    fail("SOURCE_IDENTITY", "recorded base is not an ancestor of the authorized source HEAD");
+  }
+  const verifyParent = async () => {
+    await worktreesRoot(root, { create: expectedWorktreesIdentity === null });
+    if (expectedWorktreesIdentity !== null) {
+      const info = await lstat(worktrees, { bigint: true });
+      if (!info.isDirectory() || `${info.dev}:${info.ino}` !== expectedWorktreesIdentity)
+        fail("WORKTREE_PARENT_CHANGED", "the verified worktrees parent changed");
+    }
+  };
+  await verifyParent();
+  let created = false, createdIdentity = null;
+  try {
+    try {
+      // Reserving the final directory atomically makes every later byte under
+      // it invocation-owned, including a partial clone left by a failed Git.
+      await mkdir(destination, { mode: 0o700 });
+      created = true;
+      if (expectedWorktreesIdentity !== null) {
+        const info = await lstat(destination, { bigint: true });
+        createdIdentity = `${info.dev}:${info.ino}`;
+      }
+    } catch (error) {
+      if (error?.code === "EEXIST") fail("PATH_COLLISION", "the isolated worktree path already exists");
+      throw error;
+    }
+    // --no-local is essential: local clone optimisations can hard-link or
+    // borrow objects. The file transport creates an independent object store.
+    await isolatedGit(sourceState.source, ["clone", "--no-local", "--no-checkout", sourceState.source, destination]);
+    await git(destination, ["checkout", "--force", "-B", branch, baseHead]);
+    const clone = await verifyClone({ sourcePath: sourceState.source, destination, expectedHead: baseHead, branch });
+    if (reconstructionSourceHead !== null &&
+        (await pinnedSource(source, reconstructionSourceHead)).branch !== sourceState.branch) {
+      fail("SOURCE_IDENTITY", "source branch changed during checkout reconstruction");
+    }
+    if (expectedWorktreesIdentity !== null) await verifyParent();
+    const rootStat = await lstat(clone.path, { bigint: true });
+    if (expectedWorktreesIdentity !== null && `${rootStat.dev}:${rootStat.ino}` !== createdIdentity)
+      fail("PATH_COLLISION", "the newly reserved checkout changed during clone");
+    const gitStat = await lstat(clone.gitDir, { bigint: true });
+    const objectsStat = await lstat(clone.objectDirectory, { bigint: true });
+    return Object.freeze({ sourcePath: sourceState.source, sourceBranch: sourceState.branch, baseHead,
+      childId, branch, worktreePath: clone.path, gitDir: clone.gitDir,
+      objectDirectory: clone.objectDirectory, refDirectory: clone.refDirectory,
+      rootIdentity: `${rootStat.dev}:${rootStat.ino}`,
+      gitIdentity: `${gitStat.dev}:${gitStat.ino}`,
+      objectsIdentity: `${objectsStat.dev}:${objectsStat.ino}` });
+  } catch (error) {
+    // We only remove the path this invocation just created. An existing path is
+    // rejected before this point and is never adopted or deleted.
+    if (created) {
+      if (expectedWorktreesIdentity !== null) {
+        await verifyParent();
+        const info = await lstat(destination, { bigint: true });
+        if (`${info.dev}:${info.ino}` !== createdIdentity) throw error;
+      }
+      if (await worktreesRoot(root) !== worktrees) {
+        fail("UNSAFE_PATH", "worktrees root changed before failed-clone cleanup");
+      }
+      await directory(destination, "failed isolated worktree");
+      await rm(destination, { recursive: true, force: false });
+    }
+    throw error;
+  }
+}
+
+export async function verifyRecordedIsolatedWorktree({ rootDir, childId, creatorChildId, sourcePath, sourceBranch,
+  baseHead, branch, worktreePath, expectedRootIdentity = null, expectedGitIdentity = null,
+  expectedObjectsIdentity = null }) {
+  const root = absolute(rootDir, "child-task root");
+  if (typeof childId !== "string" || !CHILD_ID.test(childId)) fail("INVALID_INPUT", "childId is malformed");
+  if (creatorChildId !== undefined && creatorChildId !== null &&
+      (typeof creatorChildId !== "string" || !CHILD_ID.test(creatorChildId))) {
+    fail("INVALID_INPUT", "creatorChildId is malformed");
+  }
+  const ownerChildId = creatorChildId ?? childId;
+  if (typeof baseHead !== "string" || !SHA.test(baseHead)) fail("INVALID_INPUT", "baseHead is malformed");
+  if (typeof branch !== "string" || !BRANCH.test(branch)) fail("INVALID_INPUT", "child branch is malformed");
+  if (ownerChildId !== childId && branch !== `acp/child/${ownerChildId}`) {
+    fail("BRANCH_MISMATCH", "reused isolated clone branch differs from its creator child branch");
+  }
+  absolute(worktreePath, "recorded isolated worktree path");
+  const worktrees = await worktreesRoot(root);
+  const expected = path.join(worktrees, ownerChildId);
+  if (path.resolve(worktreePath) !== expected) fail("PATH_MISMATCH", "recorded isolated worktree path is not its child-root path");
+  const before = await lstat(expected, { bigint: true });
+  if (expectedRootIdentity !== null && `${before.dev}:${before.ino}` !== expectedRootIdentity)
+    fail("ROOT_IDENTITY_CHANGED", "recorded isolated checkout directory was replaced");
+  if (await refreshPending(path.join(expected, ".git")))
+    fail("REFRESH_PENDING", "an interrupted workspace refresh needs reconciliation before reuse");
+  const source = await recordedSource(absolute(sourcePath, "source checkout"), baseHead, sourceBranch);
+  const verified = await verifyClone({ sourcePath: source, destination: expected,
+    expectedHead: baseHead, branch, requireExactHead: false });
+  if (verified.path !== expected || path.dirname(verified.path) !== worktrees) {
+    fail("PATH_MISMATCH", "isolated worktree is not directly beneath its canonical worktrees root");
+  }
+  const after = await lstat(expected, { bigint: true });
+  if (before.dev !== after.dev || before.ino !== after.ino)
+    fail("ROOT_IDENTITY_CHANGED", "isolated checkout directory changed during verification");
+  for (const [dir, identity] of [[verified.gitDir, expectedGitIdentity],
+    [verified.objectDirectory, expectedObjectsIdentity]]) {
+    if (identity !== null) {
+      const info = await lstat(dir, { bigint: true });
+      if (`${info.dev}:${info.ino}` !== identity)
+        fail("GIT_IDENTITY_CHANGED", "recorded isolated checkout Git storage was replaced");
+    }
+  }
+  return verified;
+}
+
+// Refresh an idle, host-owned checkout without changing its path or provider
+// session. Tracked edits are temporarily stashed only after both the index and
+// working copies are proved identical to the destination commit. Untracked
+// files are stashed only if they already match the destination; all other
+// untracked and ignored files are left in place. A durable marker fences an
+// interrupted operation until its retained Git stash is reconciled.
+export async function refreshRecordedIsolatedWorktree({ rootDir, childId, creatorChildId, sourcePath, sourceBranch,
+  baseHead, branch, worktreePath, rootIdentity, gitIdentity, objectsIdentity, targetHead,
+  assertCurrent = () => {}, recordRefresh = async () => {} }) {
+  if (typeof targetHead !== "string" || !SHA.test(targetHead) || typeof assertCurrent !== "function" ||
+      typeof recordRefresh !== "function")
+    fail("INVALID_INPUT", "workspace refresh requires an exact source commit and current authority");
+  const args = { rootDir, childId, creatorChildId, sourcePath, sourceBranch, baseHead, branch, worktreePath,
+    expectedRootIdentity: rootIdentity, expectedGitIdentity: gitIdentity, expectedObjectsIdentity: objectsIdentity };
+  if (![rootIdentity, gitIdentity, objectsIdentity].every(value => typeof value === "string" && /^[0-9]+:[0-9]+$/.test(value)))
+    fail("ROOT_IDENTITY_MISSING", "workspace refresh requires the recorded checkout identities");
+  const verified = await verifyRecordedIsolatedWorktree(args);
+  const source = await pinnedSource(absolute(sourcePath, "source checkout"), targetHead);
+  if (source.branch !== sourceBranch) fail("SOURCE_IDENTITY", "the recorded source branch is no longer selected");
+  await assertCurrent();
+  if (verified.head === targetHead) {
+    await recordRefresh({ previousHead: verified.head, head: targetHead });
+    return Object.freeze({ head: targetHead, rootIdentity, changed: false });
+  }
+  // Fetch only the exact local commit; never update the source checkout or its refs.
+  await git(verified.path, ["fetch", "--no-tags", "--no-write-fetch-head", source.source, targetHead]);
+  if (!await gitIsAncestor(verified.path, verified.head, targetHead))
+    fail("REFRESH_NOT_FAST_FORWARD", "the new project revision does not descend from this workspace");
+
+  const snapshot = async () => {
+    const options = { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 };
+    const status = (await isolatedGit(verified.path, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], options)).stdout;
+    const work = (await isolatedGit(verified.path, ["diff", "--binary", "--no-ext-diff", "HEAD"], options)).stdout;
+    const index = (await isolatedGit(verified.path, ["diff", "--cached", "--binary", "--no-ext-diff", "HEAD"], options)).stdout;
+    return { status, work, index };
+  };
+  const before = await snapshot();
+  const decoded = before.status.toString("utf8");
+  if (!Buffer.from(decoded).equals(before.status)) fail("REFRESH_UNSUPPORTED_PATH", "workspace paths must be valid UTF-8");
+  const tracked = [], untracked = [];
+  for (const entry of decoded.split("\0").filter(Boolean)) {
+    if (entry.length < 4 || entry[2] !== " ") fail("REFRESH_UNSUPPORTED_PATH", "workspace status is not supported");
+    const code = entry.slice(0, 2), name = entry.slice(3);
+    if (code === "??") { untracked.push(name); continue; }
+    if (/[RCU]/.test(code) || !name || tracked.length >= 1024)
+      fail("REFRESH_UNMERGED_CHANGES", "rename, copy, conflict or oversized changes need reconciliation");
+    tracked.push({ name, staged: code[0] !== " " });
+  }
+  if (tracked.length) {
+    const index = (await isolatedGit(verified.path, ["ls-files", "--stage", "-z", "--",
+      ...tracked.map(entry => ":(literal)" + entry.name)], { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 })).stdout;
+    if (index.toString("utf8").split("\0").some(entry => entry.startsWith("160000 ")))
+      fail("REFRESH_UNMERGED_CHANGES", "modified submodules require separate reconciliation");
+    for (const commit of [verified.head, targetHead]) {
+      const tree = (await isolatedGit(verified.path, ["ls-tree", "-z", commit, "--",
+        ...tracked.map(entry => ":(literal)" + entry.name)], { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 })).stdout;
+      if (tree.toString("utf8").split("\0").some(entry => entry.startsWith("160000 ")))
+        fail("REFRESH_UNMERGED_CHANGES", "modified submodules require separate reconciliation");
+    }
+  }
+  const equalToTarget = async (flags, paths) => {
+    if (!paths.length) return true;
+    try {
+      await isolatedGit(verified.path, ["diff", "--quiet", "--no-ext-diff", ...flags, targetHead, "--",
+        ...paths.map(name => ":(literal)" + name)]);
+      return true;
+    } catch (error) {
+      if (error?.code === 1) return false;
+      fail("GIT_FAILED", "could not compare workspace edits with the project revision");
+    }
+  };
+  const commitEqualsTarget = async (commit, paths) => {
+    if (!paths.length) return true;
+    try {
+      await isolatedGit(verified.path, ["diff", "--quiet", "--no-ext-diff", commit, targetHead, "--",
+        ...paths.map(name => ":(literal)" + name)]);
+      return true;
+    } catch (error) {
+      if (error?.code === 1) return false;
+      fail("GIT_FAILED", "could not verify the workspace backup against the project revision");
+    }
+  };
+  if (!await equalToTarget([], tracked.map(entry => entry.name)) ||
+      !await equalToTarget(["--cached"], tracked.filter(entry => entry.staged).map(entry => entry.name)))
+    fail("REFRESH_UNMERGED_CHANGES", "workspace edits have not all landed in the selected project revision");
+  // Only new files that collide with the incoming revision require attention.
+  // Compare their Git object IDs and modes before touching them; unrelated
+  // untracked files stay where they are throughout the refresh.
+  const changed = (await isolatedGit(verified.path, ["diff", "--name-only", "-z", verified.head, targetHead],
+    { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 })).stdout.toString("utf8").split("\0");
+  const changedPaths = new Set(changed);
+  const candidates = untracked.filter(name => changedPaths.has(name));
+  if (candidates.length > 1024) fail("REFRESH_UNMERGED_CHANGES", "too many untracked collisions need reconciliation");
+  const integratedUntracked = [];
+  if (candidates.length) {
+    const entries = (await isolatedGit(verified.path, ["ls-tree", "-z", targetHead, "--",
+      ...candidates.map(name => ":(literal)" + name)], { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 })).stdout;
+    const byName = new Map();
+    for (const item of entries.toString("utf8").split("\0").filter(Boolean)) {
+      const tab = item.indexOf("\t"), header = item.slice(0, tab).split(" ");
+      if (tab < 0 || header.length !== 3 || header[1] !== "blob" || !SHA.test(header[2])) continue;
+      byName.set(item.slice(tab + 1), { mode: header[0], object: header[2] });
+    }
+    for (const name of candidates) {
+      const expected = byName.get(name);
+      if (!expected) continue;
+      const filename = path.join(verified.path, name), info = await lstat(filename);
+      let object = null;
+      if (info.isFile() && !info.isSymbolicLink() &&
+          ((expected.mode === "100755") === !!(info.mode & 0o111)) &&
+          (expected.mode === "100644" || expected.mode === "100755")) {
+        object = await git(verified.path, ["hash-object", "--no-filters", "--", name]);
+      } else if (info.isSymbolicLink() && expected.mode === "120000") {
+        const link = await readlink(filename, { encoding: "buffer" });
+        object = createHash(expected.object.length === 64 ? "sha256" : "sha1")
+          .update(`blob ${link.length}\0`).update(link).digest("hex");
+      }
+      if (object === expected.object) integratedUntracked.push({ name, object: expected.object });
+    }
+  }
+  const same = (a, b) => a.status.equals(b.status) && a.work.equals(b.work) && a.index.equals(b.index);
+  if (!same(before, await snapshot())) fail("REFRESH_CHANGED", "the workspace changed during refresh preparation");
+  await pinnedSource(source.source, targetHead);
+  await assertCurrent();
+  const marker = path.join(verified.gitDir, REFRESH_MARKER);
+  const backupName = "ACP workspace refresh " + randomUUID();
+  let priorStash = null;
+  try { priorStash = (await isolatedGit(verified.path, ["rev-parse", "--quiet", "--verify", "refs/stash"])).stdout.trim(); }
+  catch (error) { if (error?.code !== 1) fail("GIT_FAILED", "could not inspect existing workspace backups"); }
+  let handle;
+  try {
+    handle = await open(marker, "wx", 0o600);
+    await handle.writeFile(JSON.stringify({ schema: 1, previousHead: verified.head, targetHead, backupName, priorStash }));
+    await handle.sync();
+  } catch (error) {
+    if (error?.code === "EEXIST") fail("REFRESH_PENDING", "another workspace refresh needs reconciliation");
+    if (handle) fail("REFRESH_UNCERTAIN", "workspace refresh safety marker could not be prepared");
+    throw error;
+  } finally { await handle?.close(); }
+  let saved = null, finished = false;
+  try {
+    if (tracked.length || integratedUntracked.length) {
+      await git(verified.path, ["-c", "user.name=ACP workspace refresh", "-c", "user.email=acp-refresh@localhost",
+        "stash", "push", ...(integratedUntracked.length ? ["--include-untracked"] : []), "--message", backupName,
+        "--", ...[...tracked, ...integratedUntracked].map(entry => ":(literal)" + entry.name)]);
+      const created = await git(verified.path, ["rev-parse", "--verify", "refs/stash"]);
+      if (!SHA.test(created) || created === priorStash)
+        fail("REFRESH_UNCERTAIN", "workspace backup could not be verified");
+      saved = created;
+      if (!await commitEqualsTarget(saved, tracked.map(entry => entry.name)) ||
+          !await commitEqualsTarget(`${saved}^2`, tracked.filter(entry => entry.staged).map(entry => entry.name)))
+        fail("REFRESH_CHANGED", "tracked workspace files changed during refresh preparation");
+      for (const entry of integratedUntracked) {
+        if (await git(verified.path, ["rev-parse", "--verify", `${saved}^3:${entry.name}`]) !== entry.object)
+          fail("REFRESH_CHANGED", "an untracked file changed during workspace refresh preparation");
+      }
+    }
+    await pinnedSource(source.source, targetHead);
+    await assertCurrent();
+    try { await git(verified.path, ["merge", "--ff-only", "--no-overwrite-ignore", targetHead]); }
+    catch { fail("REFRESH_CONFLICT", "the project revision conflicts with local or untracked workspace files"); }
+    const after = await verifyClone({ sourcePath: source.source, destination: verified.path,
+      expectedHead: targetHead, branch });
+    for (const [directory, expected] of [[after.path, rootIdentity], [after.gitDir, gitIdentity], [after.objectDirectory, objectsIdentity]]) {
+      const info = await lstat(directory, { bigint: true });
+      if (`${info.dev}:${info.ino}` !== expected) fail("REFRESH_UNCERTAIN", "workspace identity changed during refresh");
+    }
+    if (!await equalToTarget([], tracked.map(entry => entry.name)) ||
+        !await equalToTarget(["--cached"], tracked.filter(entry => entry.staged).map(entry => entry.name)))
+      fail("REFRESH_UNCERTAIN", "workspace contents changed during refresh; the backup was retained");
+    // Keep the marker until the host has durably recorded the new inventory
+    // baseline. A crash or failed record must not expose an ambiguous refresh.
+    await recordRefresh({ previousHead: verified.head, head: targetHead });
+    // Keep the Git backup. Its blobs are already in the fetched object store,
+    // and retaining it avoids racing an unrelated stash created by the agent.
+    finished = true;
+    return Object.freeze({ previousHead: verified.head, head: targetHead, rootIdentity, changed: true,
+      backupRetained: saved !== null });
+  } catch (error) {
+    let restored = false;
+    try {
+      if (await git(verified.path, ["rev-parse", "--verify", "HEAD"]) === verified.head) {
+        if (saved) await git(verified.path, ["stash", "apply", "--index", saved]);
+        restored = same(before, await snapshot());
+      }
+    } catch { restored = false; }
+    if (!restored) fail("REFRESH_UNCERTAIN", "workspace refresh was interrupted; the retained backup needs reconciliation");
+    finished = true;
+    throw error;
+  } finally {
+    if (finished) {
+      try { await unlink(marker); }
+      catch { fail("REFRESH_UNCERTAIN", "workspace refresh finished but its safety marker could not be removed"); }
+    }
+  }
+}
+
+export async function reuseRecordedIsolatedWorktree({ rootDir, childId, creatorChildId, reusedFromChildId, resumeSameChild = false,
+  ownerEpoch, sourcePath, sourceBranch, baseHead, branch, worktreePath, rootIdentity, gitIdentity, objectsIdentity }) {
+  if (typeof childId !== "string" || !CHILD_ID.test(childId)) fail("INVALID_INPUT", "childId is malformed");
+  if (typeof creatorChildId !== "string" || !CHILD_ID.test(creatorChildId)) {
+    fail("INVALID_INPUT", "creatorChildId is malformed");
+  }
+  if (typeof reusedFromChildId !== "string" || !CHILD_ID.test(reusedFromChildId) ||
+      (reusedFromChildId === childId && resumeSameChild !== true) ||
+      (resumeSameChild === true && reusedFromChildId !== childId)) {
+    fail("INVALID_INPUT", "reusedFromChildId is malformed");
+  }
+  if (!Number.isSafeInteger(ownerEpoch) || ownerEpoch < 2) {
+    fail("INVALID_INPUT", "reused isolated worktree requires ownerEpoch >= 2");
+  }
+  if (![rootIdentity, gitIdentity, objectsIdentity].every((v) => typeof v === "string" && /^[0-9]+:[0-9]+$/.test(v)))
+    fail("ROOT_IDENTITY_MISSING", "reusing a checkout requires its creation-time directory and Git identities");
+  const verified = await verifyRecordedIsolatedWorktree({
+    rootDir, childId, creatorChildId, sourcePath, sourceBranch, baseHead, branch, worktreePath,
+    expectedRootIdentity: rootIdentity, expectedGitIdentity: gitIdentity, expectedObjectsIdentity: objectsIdentity,
+  });
+  return Object.freeze({
+    sourcePath: absolute(sourcePath, "source checkout"),
+    sourceBranch,
+    baseHead,
+    childId,
+    creatorChildId,
+    reusedFromChildId,
+    ownerEpoch,
+    rootIdentity,
+    gitIdentity,
+    objectsIdentity,
+    branch,
+    worktreePath: verified.path,
+    gitDir: verified.gitDir,
+    objectDirectory: verified.objectDirectory,
+    refDirectory: verified.refDirectory,
+    head: verified.head,
+  });
+}
+
+export async function removeCreatedIsolatedWorktree(created, { rootDir } = {}) {
+  if (created === null || typeof created !== "object" || Array.isArray(created)) {
+    fail("INVALID_INPUT", "created isolated worktree receipt is required");
+  }
+  const verified = await verifyRecordedIsolatedWorktree({ rootDir, childId: created.childId,
+    sourcePath: created.sourcePath, sourceBranch: created.sourceBranch,
+    baseHead: created.baseHead, branch: created.branch,
+    worktreePath: created.worktreePath, expectedRootIdentity: created.rootIdentity ?? null,
+    expectedGitIdentity: created.gitIdentity ?? null, expectedObjectsIdentity: created.objectsIdentity ?? null });
+  await rm(verified.path, { recursive: true, force: false });
+  return Object.freeze({ removed: verified.path });
+}
+
+export async function removeRecordedIsolatedWorktree(record, { rootDir } = {}) {
+  if (record?.targetMode !== "isolated-worktree" || record?.worktree?.cleanupEligible !== true) {
+    fail("CLEANUP_UNAUTHORIZED", "only a cleanup-eligible isolated-worktree record authorizes removal");
+  }
+  if (record?.worktree?.reusedByChildId !== undefined) {
+    fail("CLEANUP_UNAUTHORIZED", "a worktree transferred to a successor child cannot be removed through the former child");
+  }
+  // A successor record is an alias of the creator's directory. Until removal
+  // has a ledger-bound current-owner check, never delete through that alias.
+  if (record.worktree.creatorChildId != null && record.worktree.creatorChildId !== record.childId) {
+    fail("CLEANUP_UNAUTHORIZED", "a reused checkout cannot be removed through a successor alias");
+  }
+  const verified = await verifyRecordedIsolatedWorktree({ rootDir, childId: record.childId,
+    creatorChildId: record.worktree.creatorChildId,
+    sourcePath: record.worktree.sourcePath, sourceBranch: record.worktree.sourceBranch,
+    baseHead: record.worktree.baseHead,
+    branch: record.worktree.branch, worktreePath: record.worktree.path,
+    expectedRootIdentity: record.worktree.rootIdentity ?? null,
+    expectedGitIdentity: record.worktree.gitIdentity ?? null,
+    expectedObjectsIdentity: record.worktree.objectsIdentity ?? null });
+  await rm(verified.path, { recursive: true, force: false });
+  return Object.freeze({ removed: verified.path });
+}
+
+const DEFAULT_MIGRATION_LIMITS = Object.freeze({
+  maxFiles: 512,
+  maxFileBytes: 8 * 1024 * 1024,
+  maxTotalBytes: 32 * 1024 * 1024,
+});
+const IDENTITY_RE = /^[0-9]+:[0-9]+$/u;
+const GIT_IN_PROGRESS_MARKERS = Object.freeze([
+  "MERGE_HEAD",
+  "REBASE_HEAD",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "rebase-merge",
+  "rebase-apply",
+]);
+
+function splitZBuffer(buffer) {
+  const items = [];
+  let start = 0;
+  while (start < buffer.length) {
+    const end = buffer.indexOf(0, start);
+    if (end === -1) {
+      if (start < buffer.length) items.push(buffer.subarray(start).toString("utf8"));
+      break;
+    }
+    if (end > start) items.push(buffer.subarray(start, end).toString("utf8"));
+    start = end + 1;
+  }
+  return items;
+}
+
+function safeMigrationPath(rel) {
+  if (typeof rel !== "string" || rel.length === 0 || rel.length > 512) return false;
+  if (rel.includes("\\") || rel.includes("\0") || rel.includes("\r") || rel.includes("\n")) return false;
+  if (path.posix.isAbsolute(rel)) return false;
+  return rel.split("/").every((part) => part.length > 0 && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
+}
+
+function pathInWriteScope(rel, prefixes) {
+  if (!Array.isArray(prefixes) || prefixes.length === 0) return false;
+  for (const raw of prefixes) {
+    if (raw === ".") return true;
+    const prefix = String(raw).replace(/^\.\//, "").replace(/\/+$/, "");
+    if (!prefix || prefix === ".") return true;
+    if (rel === prefix || rel.startsWith(`${prefix}/`)) return true;
+  }
+  return false;
+}
+
+function gitBlobOid(bytes, oidHexLength) {
+  const algorithm = oidHexLength === 64 ? "sha256" : "sha1";
+  return createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+function sha256Buffer(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function sameTreeEntry(left, right) {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return left.mode === right.mode && left.type === right.type && left.oid === right.oid;
+}
+
+function desiredMatchesTreeEntry(desired, treeEntry) {
+  if (desired.kind === "missing") return !treeEntry;
+  return Boolean(treeEntry && treeEntry.type === "blob" && desired.mode === treeEntry.mode && desired.blobOid === treeEntry.oid);
+}
+
+async function assertDirIdentity(candidate, expectedIdentity, label) {
+  const canonical = await canonicalDirectory(candidate, label);
+  const info = await lstat(canonical, { bigint: true });
+  const observed = `${info.dev}:${info.ino}`;
+  if (expectedIdentity !== null && expectedIdentity !== undefined && observed !== expectedIdentity) {
+    fail("WORKTREE_IDENTITY_CHANGED", `${label} identity mismatch`);
+  }
+  return { path: canonical, identity: observed };
+}
+
+async function inspectMigrationCheckoutRepo({ worktreePath, expectedRootIdentity, expectedGitIdentity, expectedObjectsIdentity, sourcePath, label }) {
+  const root = await assertDirIdentity(worktreePath, expectedRootIdentity, label);
+  const gitDir = await assertDirIdentity(path.join(root.path, ".git"), expectedGitIdentity, `${label} .git`);
+  const objectsDir = await assertDirIdentity(path.join(gitDir.path, "objects"), expectedObjectsIdentity, `${label} objects`);
+  if (await refreshPending(gitDir.path)) {
+    fail("REFRESH_PENDING", `an interrupted workspace refresh on ${label} needs reconciliation`);
+  }
+  const [reportedGitDir, reportedObjectPath, reportedRefPath] = await gitLines(root.path,
+    ["rev-parse", "--absolute-git-dir", "--git-path", "objects", "--git-path", "refs"], 3);
+  const cloneObjects = await realpath(resolveGitPath(root.path, reportedObjectPath));
+  const sourceObjects = await realpath(await gitPath(sourcePath, "objects"));
+  if (await realpath(reportedGitDir) !== gitDir.path || cloneObjects !== objectsDir.path) {
+    fail("REDIRECTED_OBJECTS", `${label} metadata or objects are redirected`);
+  }
+  if (sourceObjects === cloneObjects) fail("SHARED_OBJECTS", `${label} shares the source object database`);
+  if (await exists(path.join(cloneObjects, "info", "alternates"))) {
+    fail("ALTERNATES", `${label} has object alternates`);
+  }
+  const shared = await gitOptional(root.path, ["config", "--get", "core.sharedRepository"]);
+  if (shared && !["false", "0"].includes(shared.toLowerCase())) {
+    fail("SHARED_REPOSITORY", `${label} enables shared Git repository mode`);
+  }
+  const refDirectory = resolveGitPath(root.path, reportedRefPath);
+  const relativeRefs = path.relative(gitDir.path, await realpath(refDirectory));
+  if (relativeRefs === "" || relativeRefs.startsWith("..") || path.isAbsolute(relativeRefs)) {
+    fail("REDIRECTED_REFS", `${label} redirects ref writes outside its own .git`);
+  }
+  const head = await git(root.path, ["rev-parse", "--verify", "HEAD"]);
+  if (!SHA.test(head)) fail("GIT_FAILED", `${label} HEAD is invalid`);
+  return Object.freeze({ path: root.path, gitDir: gitDir.path, objectsDir: objectsDir.path, head,
+    rootIdentity: root.identity, gitIdentity: gitDir.identity, objectsIdentity: objectsDir.identity });
+}
+
+async function lsTreeMap(cwd, rev) {
+  const { stdout } = await isolatedGit(cwd, ["ls-tree", "-r", "-z", rev], { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 });
+  const records = splitZBuffer(stdout);
+  const map = new Map();
+  for (const record of records) {
+    const tab = record.indexOf("\t");
+    if (tab === -1) fail("GIT_FAILED", "Git returned a malformed ls-tree record");
+    const meta = record.slice(0, tab).split(" ");
+    if (meta.length !== 3) fail("GIT_FAILED", "Git returned malformed ls-tree metadata");
+    const [mode, type, oid] = meta;
+    const rel = record.slice(tab + 1);
+    map.set(rel, Object.freeze({ mode, type, oid }));
+  }
+  return map;
+}
+
+async function indexStageEntriesMap(cwd) {
+  const { stdout } = await isolatedGit(cwd, ["ls-files", "-s", "-z"], { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 });
+  const records = splitZBuffer(stdout);
+  const map = new Map();
+  for (const record of records) {
+    const tab = record.indexOf("\t");
+    if (tab === -1) fail("GIT_FAILED", "Git returned a malformed ls-files record");
+    const meta = record.slice(0, tab).split(" ");
+    if (meta.length !== 3) fail("GIT_FAILED", "Git returned malformed ls-files metadata");
+    const [mode, oid, stage] = meta;
+    const rel = record.slice(tab + 1);
+    const list = map.get(rel) ?? [];
+    list.push({ mode, oid, stage });
+    map.set(rel, list);
+  }
+  return map;
+}
+
+async function readOpenedFdBounded(handle, maxBytes, rel) {
+  const info = await handle.stat({ bigint: true });
+  if (!info.isFile()) fail("MIGRATION_UNSUPPORTED_ENTRY", `Non-regular file cannot be migrated: ${rel}`);
+  if (info.size > BigInt(maxBytes)) fail("MIGRATION_LIMIT_EXCEEDED", `File exceeds migration size limit: ${rel}`);
+  const expected = Number(info.size);
+  const bytes = Buffer.alloc(expected);
+  let offset = 0;
+  while (offset < expected) {
+    const { bytesRead } = await handle.read(bytes, offset, expected - offset, offset);
+    if (!bytesRead) break;
+    offset += bytesRead;
+  }
+  const extra = Buffer.alloc(1);
+  const tail = await handle.read(extra, 0, 1, offset);
+  if (offset !== expected || tail.bytesRead !== 0) {
+    fail("MIGRATION_SOURCE_CHANGED", `File changed while reading during migration: ${rel}`);
+  }
+  return { bytes, info };
+}
+
+async function inspectOldEntryAnchored(rootHandle, rel, { baseEntry, oidHexLength, maxFileBytes }) {
+  const parts = rel.split("/");
+  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_CLOEXEC;
+  let parent = rootHandle;
+  const held = [];
+  try {
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const last = i === parts.length - 1;
+      const fdTarget = `/proc/self/fd/${parent.fd}/${part}`;
+      let info;
+      try {
+        info = await lstat(fdTarget, { bigint: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") return { kind: "missing", identity: null };
+        throw error;
+      }
+      if (info.isSymbolicLink()) {
+        fail("MIGRATION_UNSUPPORTED_ENTRY", `Symbolic links cannot be migrated: ${rel}`);
+      }
+      if (!last) {
+        if (!info.isDirectory()) return { kind: "missing", identity: null };
+        const dirHandle = await open(fdTarget, flags | fsConstants.O_DIRECTORY);
+        const openedDir = await dirHandle.stat({ bigint: true });
+        if (openedDir.dev !== info.dev || openedDir.ino !== info.ino || !openedDir.isDirectory()) {
+          await dirHandle.close();
+          fail("MIGRATION_SOURCE_CHANGED", `Directory changed during migration inspection: ${rel}`);
+        }
+        held.push(dirHandle);
+        parent = dirHandle;
+        continue;
+      }
+      if (info.isDirectory()) {
+        if (baseEntry !== null) return { kind: "missing", identity: null };
+        fail("MIGRATION_UNSUPPORTED_ENTRY", `Directory entry cannot be migrated directly: ${rel}`);
+      }
+      if (!info.isFile()) {
+        fail("MIGRATION_UNSUPPORTED_ENTRY", `Special file cannot be migrated: ${rel}`);
+      }
+      const fileHandle = await open(fdTarget, flags | fsConstants.O_NONBLOCK);
+      try {
+        const { bytes, info: openedInfo } = await readOpenedFdBounded(fileHandle, maxFileBytes, rel);
+        if (openedInfo.dev !== info.dev || openedInfo.ino !== info.ino) {
+          fail("MIGRATION_SOURCE_CHANGED", `File identity changed during read: ${rel}`);
+        }
+        const mode = (openedInfo.mode & 0o111n) !== 0n ? "100755" : "100644";
+        return {
+          kind: "file",
+          mode,
+          bytes,
+          size: bytes.length,
+          sha256: sha256Buffer(bytes),
+          blobOid: gitBlobOid(bytes, oidHexLength),
+          identity: `${openedInfo.dev}:${openedInfo.ino}`,
+        };
+      } finally {
+        await fileHandle.close();
+      }
+    }
+  } finally {
+    for (const h of held.reverse()) await h.close().catch(() => {});
+  }
+  return { kind: "missing", identity: null };
+}
+
+async function openExistingDirChain(rootHandle, parts) {
+  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_CLOEXEC | fsConstants.O_DIRECTORY;
+  let parent = rootHandle;
+  const held = [];
+  try {
+    for (const part of parts) {
+      const target = `/proc/self/fd/${parent.fd}/${part}`;
+      const next = await open(target, flags);
+      held.push(next);
+      parent = next;
+    }
+    return held;
+  } catch (error) {
+    for (const h of held.reverse()) await h.close().catch(() => {});
+    throw error;
+  }
+}
+
+async function ensureFreshSubdir(parentHandle, name) {
+  const dirTarget = `/proc/self/fd/${parentHandle.fd}/${name}`;
+  try {
+    await mkdir(dirTarget, { mode: 0o755 });
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+  }
+  try {
+    return await open(dirTarget, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW | fsConstants.O_CLOEXEC);
+  } catch (error) {
+    if (["ELOOP", "ENOTDIR"].includes(error?.code)) {
+      fail("MIGRATION_PATH_CONFLICT", `Target parent component is not a safe directory: ${name}`);
+    }
+    throw error;
+  }
+}
+
+async function deleteFreshAnchored(rootHandle, rel) {
+  const parts = rel.split("/");
+  let held = [];
+  try {
+    held = await openExistingDirChain(rootHandle, parts.slice(0, -1));
+    const parent = held.length > 0 ? held.at(-1) : rootHandle;
+    const leaf = parts.at(-1);
+    const leafTarget = `/proc/self/fd/${parent.fd}/${leaf}`;
+    let info;
+    try {
+      info = await lstat(leafTarget, { bigint: true });
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      throw error;
+    }
+    if (info.isSymbolicLink() || info.isDirectory()) {
+      fail("MIGRATION_PATH_CONFLICT", `Fresh checkout contains non-file entry at delete target: ${rel}`);
+    }
+    await unlink(leafTarget);
+    for (let i = held.length - 1; i >= 0; i--) {
+      const ancestorParent = i === 0 ? rootHandle : held[i - 1];
+      const dirName = parts[i];
+      await held[i].close().catch(() => {});
+      held[i] = null;
+      try {
+        await rmdir(`/proc/self/fd/${ancestorParent.fd}/${dirName}`);
+      } catch (error) {
+        if (!["ENOTEMPTY", "EEXIST", "ENOENT"].includes(error?.code)) throw error;
+        break;
+      }
+    }
+  } finally {
+    for (const h of held.reverse()) {
+      if (h) await h.close().catch(() => {});
+    }
+  }
+}
+
+async function writeFreshFileAtomic(rootHandle, op) {
+  const parts = op.rel.split("/");
+  const held = [];
+  let parent = rootHandle;
+  let tempTarget = null;
+  try {
+    for (const part of parts.slice(0, -1)) {
+      parent = await ensureFreshSubdir(parent, part);
+      held.push(parent);
+    }
+    const leaf = parts.at(-1);
+    const destTarget = `/proc/self/fd/${parent.fd}/${leaf}`;
+    try {
+      const existing = await lstat(destTarget, { bigint: true });
+      if (existing.isSymbolicLink() || existing.isDirectory()) {
+        fail("MIGRATION_PATH_CONFLICT", `Fresh checkout destination is blocked by non-file entry: ${op.rel}`);
+      }
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    const modeNum = op.mode === "100755" ? 0o755 : 0o644;
+    const tempName = `.acp-migrate-${randomUUID()}`;
+    tempTarget = `/proc/self/fd/${parent.fd}/${tempName}`;
+    const fh = await open(tempTarget,
+      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW | fsConstants.O_CLOEXEC,
+      modeNum);
+    try {
+      await fh.writeFile(op.bytes);
+      await fh.chmod(modeNum);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await rename(tempTarget, destTarget);
+    tempTarget = null;
+  } finally {
+    if (tempTarget) await unlink(tempTarget).catch(() => {});
+    for (const h of held.reverse()) await h.close().catch(() => {});
+  }
+}
+
+export async function migrateIsolatedWorktreeChanges({
+  rootDir,
+  oldWorktree,
+  freshWorktree,
+  scopePrefixes = null,
+  limits = {},
+} = {}) {
+  const root = absolute(rootDir, "child-task root");
+  const worktrees = await worktreesRoot(root);
+  if (!oldWorktree || typeof oldWorktree !== "object" || !freshWorktree || typeof freshWorktree !== "object") {
+    fail("INVALID_INPUT", "migration requires both old and fresh worktree descriptors");
+  }
+  const oldPath = absolute(oldWorktree.path, "old worktree");
+  const freshPath = absolute(freshWorktree.path, "fresh worktree");
+  if (oldPath === freshPath) fail("INVALID_INPUT", "migration source and destination paths must differ");
+  if (path.dirname(oldPath) !== worktrees || path.dirname(freshPath) !== worktrees) {
+    fail("PATH_ESCAPE", "migration worktrees must live directly under worktrees root");
+  }
+  const sourcePath = absolute(oldWorktree.sourcePath, "source checkout");
+  if (absolute(freshWorktree.sourcePath, "fresh source checkout") !== sourcePath ||
+      typeof oldWorktree.sourceBranch !== "string" || !SOURCE_BRANCH.test(oldWorktree.sourceBranch) ||
+      freshWorktree.sourceBranch !== oldWorktree.sourceBranch ||
+      typeof oldWorktree.baseHead !== "string" || !SHA.test(oldWorktree.baseHead) ||
+      typeof freshWorktree.baseHead !== "string" || !SHA.test(freshWorktree.baseHead) ||
+      typeof freshWorktree.branch !== "string" || !BRANCH.test(freshWorktree.branch)) {
+    fail("INVALID_INPUT", "migration worktree baselines are invalid");
+  }
+  for (const [label, value] of [
+    ["oldWorktree.rootIdentity", oldWorktree.rootIdentity],
+    ["oldWorktree.gitIdentity", oldWorktree.gitIdentity],
+    ["oldWorktree.objectsIdentity", oldWorktree.objectsIdentity],
+    ["freshWorktree.rootIdentity", freshWorktree.rootIdentity],
+    ["freshWorktree.gitIdentity", freshWorktree.gitIdentity],
+    ["freshWorktree.objectsIdentity", freshWorktree.objectsIdentity],
+  ]) {
+    if (value !== undefined && value !== null && !IDENTITY_RE.test(String(value))) {
+      fail("INVALID_INPUT", `${label} is malformed`);
+    }
+  }
+  const normalizedScope = scopePrefixes === null ? null : normalizeWriteScope({ prefixes: scopePrefixes });
+  const effectiveLimits = {
+    maxFiles: Number.isSafeInteger(limits.maxFiles) && limits.maxFiles > 0 ? limits.maxFiles : DEFAULT_MIGRATION_LIMITS.maxFiles,
+    maxFileBytes: Number.isSafeInteger(limits.maxFileBytes) && limits.maxFileBytes > 0 ? limits.maxFileBytes : DEFAULT_MIGRATION_LIMITS.maxFileBytes,
+    maxTotalBytes: Number.isSafeInteger(limits.maxTotalBytes) && limits.maxTotalBytes > 0 ? limits.maxTotalBytes : DEFAULT_MIGRATION_LIMITS.maxTotalBytes,
+  };
+
+  await canonicalDirectory(sourcePath, "source checkout");
+  const oldRepo = await inspectMigrationCheckoutRepo({
+    worktreePath: oldPath,
+    expectedRootIdentity: oldWorktree.rootIdentity ?? null,
+    expectedGitIdentity: oldWorktree.gitIdentity ?? null,
+    expectedObjectsIdentity: oldWorktree.objectsIdentity ?? null,
+    sourcePath,
+    label: "old isolated worktree",
+  });
+  const freshRepo = await inspectMigrationCheckoutRepo({
+    worktreePath: freshPath,
+    expectedRootIdentity: freshWorktree.rootIdentity ?? null,
+    expectedGitIdentity: freshWorktree.gitIdentity ?? null,
+    expectedObjectsIdentity: freshWorktree.objectsIdentity ?? null,
+    sourcePath,
+    label: "fresh isolated worktree",
+  });
+  const verifiedFresh = await verifyClone({
+    sourcePath,
+    destination: freshRepo.path,
+    expectedHead: freshWorktree.baseHead,
+    branch: freshWorktree.branch,
+    requireExactHead: true,
+  });
+  const freshPorcelain = (await isolatedGit(verifiedFresh.path, ["status", "--porcelain=v1", "-z"],
+    { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 })).stdout;
+  if (freshPorcelain.length > 0) {
+    fail("MIGRATION_FRESH_NOT_CLEAN", "Fresh isolated checkout must be clean before migration");
+  }
+
+  for (const marker of GIT_IN_PROGRESS_MARKERS) {
+    if (await exists(path.join(oldRepo.gitDir, marker))) {
+      fail("MIGRATION_IN_PROGRESS_GIT_OP", `Old isolated checkout has an in-progress Git operation (${marker})`);
+    }
+  }
+  const unmerged = (await isolatedGit(oldRepo.path, ["ls-files", "-u", "-z"],
+    { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 })).stdout;
+  if (unmerged.length > 0) {
+    fail("MIGRATION_IN_PROGRESS_GIT_OP", "Old isolated checkout has unmerged index entries");
+  }
+
+  if (!await gitIsAncestor(oldRepo.path, oldWorktree.baseHead, oldRepo.head)) {
+    fail("BASE_NOT_ANCESTOR", "Recorded old base commit is not an ancestor of the old checkout HEAD");
+  }
+  try {
+    await isolatedGit(verifiedFresh.path, ["cat-file", "-e", `${oldWorktree.baseHead}^{commit}`]);
+  } catch {
+    fail("BASE_NOT_ANCESTOR", "Recorded old base commit is not in the fresh checkout ancestry");
+  }
+  if (!await gitIsAncestor(verifiedFresh.path, oldWorktree.baseHead, freshWorktree.baseHead)) {
+    fail("BASE_NOT_ANCESTOR", "Recorded old base commit is not an ancestor of the fresh checkout base commit");
+  }
+
+  const [committedBuf, cachedBuf, unstagedBuf, untrackedBuf] = await Promise.all([
+    oldRepo.head === oldWorktree.baseHead
+      ? Promise.resolve(Buffer.alloc(0))
+      : isolatedGit(oldRepo.path, ["diff", "--no-renames", "--name-only", "-z", oldWorktree.baseHead, oldRepo.head],
+          { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 }).then((r) => r.stdout),
+    isolatedGit(oldRepo.path, ["diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD"],
+      { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 }).then((r) => r.stdout),
+    isolatedGit(oldRepo.path, ["diff", "--no-renames", "--name-only", "-z"],
+      { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 }).then((r) => r.stdout),
+    isolatedGit(oldRepo.path, ["ls-files", "--others", "--exclude-standard", "-z"],
+      { encoding: "buffer", maxBuffer: 8 * 1024 * 1024 }).then((r) => r.stdout),
+  ]);
+
+  const stagedList = splitZBuffer(cachedBuf);
+  const unstagedSet = new Set(splitZBuffer(unstagedBuf));
+  for (const stagedRel of stagedList) {
+    if (unstagedSet.has(stagedRel)) {
+      fail("MIGRATION_STAGED_DIVERGENCE", `Staged and unstaged changes diverge on ${stagedRel}`);
+    }
+  }
+
+  const candidateSet = new Set([
+    ...splitZBuffer(committedBuf),
+    ...stagedList,
+    ...unstagedSet,
+    ...splitZBuffer(untrackedBuf),
+  ]);
+  const sortedCandidates = [...candidateSet].sort();
+  for (const rel of sortedCandidates) {
+    if (!safeMigrationPath(rel)) fail("MIGRATION_UNSAFE_PATH", `Unsafe relative path in checkout: ${rel}`);
+  }
+
+  const [oldBaseTree, freshBaseTree, oldIndexMap] = await Promise.all([
+    lsTreeMap(oldRepo.path, oldWorktree.baseHead),
+    lsTreeMap(verifiedFresh.path, freshWorktree.baseHead),
+    indexStageEntriesMap(oldRepo.path),
+  ]);
+  const oidHexLength = oldWorktree.baseHead.length;
+
+  const ops = [];
+  const snapshotChecks = [];
+  const alreadyLandedFiles = [];
+  let totalReadBytes = 0;
+
+  const oldRootHandle = await openVerifiedRoot(oldRepo.path);
+  try {
+    if (oldRootHandle.identity !== oldRepo.rootIdentity) {
+      fail("MIGRATION_SOURCE_CHANGED", "Old checkout root identity changed during snapshot");
+    }
+    for (const rel of sortedCandidates) {
+      const baseEntry = oldBaseTree.get(rel) ?? null;
+      const freshEntry = freshBaseTree.get(rel) ?? null;
+      if (baseEntry && (baseEntry.type !== "blob" || !["100644", "100755"].includes(baseEntry.mode))) {
+        fail("MIGRATION_UNSUPPORTED_ENTRY", `Unsupported base tree entry in old checkout: ${rel}`);
+      }
+      if (freshEntry && (freshEntry.type !== "blob" || !["100644", "100755"].includes(freshEntry.mode))) {
+        fail("MIGRATION_UNSUPPORTED_ENTRY", `Unsupported base tree entry in fresh checkout: ${rel}`);
+      }
+      const indexEntries = oldIndexMap.get(rel) ?? [];
+      for (const idxEntry of indexEntries) {
+        if (!["100644", "100755"].includes(idxEntry.mode)) {
+          fail("MIGRATION_UNSUPPORTED_ENTRY", `Unsupported index entry in old checkout: ${rel}`);
+        }
+      }
+      const desired = await inspectOldEntryAnchored(oldRootHandle.handle, rel, {
+        baseEntry,
+        oidHexLength,
+        maxFileBytes: effectiveLimits.maxFileBytes,
+      });
+      if (desiredMatchesTreeEntry(desired, baseEntry)) continue;
+      if (normalizedScope !== null && !pathInWriteScope(rel, normalizedScope.prefixes)) {
+        fail("MIGRATION_OUT_OF_SCOPE", `Modified path is outside the allowed write scope: ${rel}`);
+      }
+      if (desiredMatchesTreeEntry(desired, freshEntry)) {
+        alreadyLandedFiles.push(rel);
+        snapshotChecks.push({ rel, desired });
+        continue;
+      }
+      if (!sameTreeEntry(baseEntry, freshEntry)) {
+        fail("MIGRATION_CONFLICT", `3-way migration conflict on ${rel}`);
+      }
+      if (desired.kind === "file") {
+        totalReadBytes += desired.size;
+        if (totalReadBytes > effectiveLimits.maxTotalBytes) {
+          fail("MIGRATION_LIMIT_EXCEEDED", "Total migrated bytes exceed limit");
+        }
+      }
+      if (ops.length + 1 > effectiveLimits.maxFiles) {
+        fail("MIGRATION_LIMIT_EXCEEDED", "Migrated file count exceeds limit");
+      }
+      ops.push({
+        kind: desired.kind === "missing" ? "delete" : "write",
+        rel,
+        ...(desired.kind === "file" ? { mode: desired.mode, bytes: desired.bytes, sha256: desired.sha256, identity: desired.identity } : {}),
+      });
+      snapshotChecks.push({ rel, desired });
+    }
+
+    // Reject file/directory prefix collisions in the resulting fresh tree.
+    const postPaths = new Map();
+    for (const [rel, entry] of freshBaseTree.entries()) {
+      postPaths.set(rel, entry.type);
+    }
+    for (const op of ops) {
+      if (op.kind === "delete") postPaths.delete(op.rel);
+      else postPaths.set(op.rel, "blob");
+    }
+    const dirPrefixes = new Set();
+    for (const rel of postPaths.keys()) {
+      const parts = rel.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        dirPrefixes.add(parts.slice(0, i).join("/"));
+      }
+    }
+    for (const rel of postPaths.keys()) {
+      if (dirPrefixes.has(rel)) {
+        fail("MIGRATION_PATH_CONFLICT", `File/directory collision in migrated tree at ${rel}`);
+      }
+    }
+
+    // Re-verify old checkout stability before applying any change to fresh.
+    const oldStable = await inspectMigrationCheckoutRepo({
+      worktreePath: oldRepo.path,
+      expectedRootIdentity: oldRepo.rootIdentity,
+      expectedGitIdentity: oldRepo.gitIdentity,
+      expectedObjectsIdentity: oldRepo.objectsIdentity,
+      sourcePath,
+      label: "old isolated worktree",
+    });
+    if (oldStable.head !== oldRepo.head) {
+      fail("MIGRATION_SOURCE_CHANGED", "Old checkout HEAD changed before migration apply");
+    }
+    for (const check of snapshotChecks) {
+      const rechecked = await inspectOldEntryAnchored(oldRootHandle.handle, check.rel, {
+        baseEntry: oldBaseTree.get(check.rel) ?? null,
+        oidHexLength,
+        maxFileBytes: effectiveLimits.maxFileBytes,
+      });
+      const unchanged = check.desired.kind === "missing"
+        ? rechecked.kind === "missing"
+        : rechecked.kind === "file" && rechecked.identity === check.desired.identity &&
+          rechecked.mode === check.desired.mode && rechecked.sha256 === check.desired.sha256;
+      if (!unchanged) fail("MIGRATION_SOURCE_CHANGED", `Old checkout file changed before apply: ${check.rel}`);
+    }
+
+    if (ops.length > 0) {
+      const freshRootHandle = await openVerifiedRoot(verifiedFresh.path);
+      try {
+        if (freshRootHandle.identity !== freshRepo.rootIdentity) {
+          fail("WORKTREE_IDENTITY_CHANGED", "Fresh checkout root identity changed before apply");
+        }
+        const deletes = ops.filter((op) => op.kind === "delete")
+          .sort((a, b) => b.rel.split("/").length - a.rel.split("/").length || b.rel.localeCompare(a.rel));
+        const writes = ops.filter((op) => op.kind === "write")
+          .sort((a, b) => a.rel.localeCompare(b.rel));
+        for (const op of deletes) await deleteFreshAnchored(freshRootHandle.handle, op.rel);
+        for (const op of writes) await writeFreshFileAtomic(freshRootHandle.handle, op);
+      } finally {
+        await freshRootHandle.handle.close().catch(() => {});
+      }
+    }
+
+    // Verify old checkout was left completely intact after apply.
+    const oldAfter = await inspectMigrationCheckoutRepo({
+      worktreePath: oldRepo.path,
+      expectedRootIdentity: oldRepo.rootIdentity,
+      expectedGitIdentity: oldRepo.gitIdentity,
+      expectedObjectsIdentity: oldRepo.objectsIdentity,
+      sourcePath,
+      label: "old isolated worktree",
+    });
+    if (oldAfter.head !== oldRepo.head) {
+      fail("MIGRATION_SOURCE_CHANGED", "Old checkout HEAD changed unexpectedly during migration");
+    }
+    for (const check of snapshotChecks) {
+      const afterEntry = await inspectOldEntryAnchored(oldRootHandle.handle, check.rel, {
+        baseEntry: oldBaseTree.get(check.rel) ?? null,
+        oidHexLength,
+        maxFileBytes: effectiveLimits.maxFileBytes,
+      });
+      const intact = check.desired.kind === "missing"
+        ? afterEntry.kind === "missing"
+        : afterEntry.kind === "file" && afterEntry.identity === check.desired.identity &&
+          afterEntry.mode === check.desired.mode && afterEntry.sha256 === check.desired.sha256;
+      if (!intact) fail("MIGRATION_SOURCE_CHANGED", `Old checkout file mutated during migration: ${check.rel}`);
+    }
+  } finally {
+    await oldRootHandle.handle.close().catch(() => {});
+  }
+
+  await inspectMigrationCheckoutRepo({
+    worktreePath: verifiedFresh.path,
+    expectedRootIdentity: freshRepo.rootIdentity,
+    expectedGitIdentity: freshRepo.gitIdentity,
+    expectedObjectsIdentity: freshRepo.objectsIdentity,
+    sourcePath,
+    label: "fresh isolated worktree",
+  });
+  await verifyClone({
+    sourcePath,
+    destination: verifiedFresh.path,
+    expectedHead: freshWorktree.baseHead,
+    branch: freshWorktree.branch,
+    requireExactHead: true,
+  });
+
+  const migratedFiles = Object.freeze(ops.filter((op) => op.kind === "write").map((op) => op.rel));
+  const deletedFiles = Object.freeze(ops.filter((op) => op.kind === "delete").map((op) => op.rel));
+  const frozenAlreadyLanded = Object.freeze([...alreadyLandedFiles]);
+  const summaryOps = ops.map((op) => op.kind === "delete"
+    ? { kind: "delete", rel: op.rel }
+    : { kind: "write", rel: op.rel, mode: op.mode, sha256: op.sha256 });
+  const migrationDigest = createHash("sha256").update(JSON.stringify({
+    schema: 1,
+    oldPath: oldRepo.path,
+    oldBaseHead: oldWorktree.baseHead,
+    oldHead: oldRepo.head,
+    freshPath: verifiedFresh.path,
+    freshBaseHead: freshWorktree.baseHead,
+    ops: summaryOps,
+    alreadyLandedFiles: frozenAlreadyLanded,
+  })).digest("hex");
+
+  return Object.freeze({
+    migrated: true,
+    oldPath: oldRepo.path,
+    oldHead: oldRepo.head,
+    oldBaseHead: oldWorktree.baseHead,
+    freshPath: verifiedFresh.path,
+    freshBaseHead: freshWorktree.baseHead,
+    migratedFiles,
+    deletedFiles,
+    alreadyLandedFiles: frozenAlreadyLanded,
+    migratedCount: migratedFiles.length + deletedFiles.length,
+    migrationDigest,
+  });
+}

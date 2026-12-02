@@ -318,7 +318,6 @@ function verifyInRelease(inReleasePath, keyPath, expectedFingerprint = EXPECTED_
 function localPackageVerificationFailure(error, context) {
   return new Error(
     `${context}\n` +
-    "For an intentional unverified local build, pass --skip-oai-official-sig-verification to install.sh; structural checks still apply.\n" +
     `Cause: ${error instanceof Error ? error.message : String(error)}`,
     { cause: error },
   );

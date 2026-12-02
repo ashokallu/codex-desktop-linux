@@ -1,0 +1,27 @@
+{
+  "upstreamVersion": "26.1016.51333",
+  "packageSha256": "c79f7fd24fd7d8b6439942a97306c5613d8e049903d893f136a05bfed551dc8a",
+  "asarSha256": "7bb9800c449691ea744186b91e35dca478dfd7d37cc2a0d08297cff33026ce38",
+  "chunks": [
+    {
+      "name": "app-initial-cee63c8dd6e9.js",
+      "sha256": "55c1c72cf00b951ffaa05218d6c278e8555869a24857396f9b254f72db632358"
+    },
+    {
+      "name": "app-shared-82319158cc03.js",
+      "sha256": "049ff1673353fcde3795ab980cc38a163ec1d87e0e96bf0814078642ad7063ae"
+    },
+    {
+      "name": "execution-a4b5c54bf331.js",
+      "sha256": "6459c1a23a674d01c866f9341c99fa839ae1e9d6bb378d65c28bd077d3fd9ec1"
+    }
+  ],
+  "snippets": {
+    "home": "async function Gvn(e){if(ol?.executionPaths!=null)return ys(ol.executionPaths.readCodexHome(e));throw Error(`Execution paths are unavailable`)}",
+    "readFile": "Ll(`read-file`,{params:{hostId:e,path:n}})",
+    "send": "async sendRequest(e,t,n){if(this.dispatchMessage==null)throw Error(`AppServerRequestClient is missing a message dispatcher`);return e===`config/read`?this.sendConfigReadRequest(t,n):this.enqueueRequest(e,t,e===`plugin/list`&&n?.timeoutMs==null?{...n,timeoutMs:N0t}:n)}",
+    "prewarm": "prewarmConversation(e,t){let n=this.getRequestedThreadHistoryMode(`default`);if(this.params.prewarmedThreadManager.hasPrewarmedThread(",
+    "model": "writeModel(t,n,r){return e.sendRequest(`config/batchWrite`,WCt(t,n,r))}",
+    "tier": "async writeServiceTier(t,n){let o=a,s=(async()=>(await o?.catch(()=>void 0),r(),e.sendRequest(`config/batchWrite`,{edits:[{keyPath:n==null?`service_tier`:`profiles.${n}.service_tier`,value:t??`default`,mergeStrategy:`upsert`}],filePath:null,expectedVersion:null,reloadUserConfig:!0})))();a=s;try{return await s}finally{a===s&&(a=null,i())}}"
+  }
+}

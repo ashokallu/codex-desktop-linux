@@ -1,0 +1,532 @@
+"use strict";
+
+// Read project council preferences for the owner-facing ACP picker. This is a
+// preference import only: it never grants ACP access, admits an agent, or
+// invokes a provider. The renderer still checks every tuple against the live
+// host catalog before changing the draft.
+
+import { constants as fsConstants, lstatSync, realpathSync, openSync, closeSync, fstatSync, readSync } from "node:fs";
+import { open, lstat, realpath } from "node:fs/promises";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import {classifyDeclaredCouncil} from "./host-council-demand.mjs";
+import { councilMemberSelected } from "./host-council-continuity.mjs";
+
+const execFileAsync = promisify(execFile);
+const COUNCIL_DIRECTORY = ".codex-council";
+const CONFIG_BASENAME = "config.jsonc";
+const LOCAL_BASENAME = "local.jsonc";
+const MAX_CONFIG_BYTES = 64 * 1024;
+const ROLE_NAMES = Object.freeze([
+  "investigator", "planner", "critic", "architect", "workhorse", "code-reviewer",
+]);
+const AGENT_KINDS = Object.freeze([
+  "agy", "claude-code", "codex-acp", "cursor", "deepseek", "grok-build", "mcode", "qwen-code", "mimo", "muse", "opencode", "pi", "vibe",
+]);
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function unknownFields(value, allowed, label, errors) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) errors.push(`${label}: unknown field ${JSON.stringify(key)}`);
+  }
+}
+
+// Keep comments as whitespace so removing them cannot join adjacent JSON
+// tokens. This mirrors the shipped council parser's JSONC behavior.
+export function stripJsonComments(text) {
+  if (typeof text !== "string") throw new TypeError("council config must be text");
+  let output = "";
+  let state = "json";
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    const next = text[index + 1];
+    if (state === "string") {
+      output += character;
+      if (character === "\\") { output += next ?? ""; index += 1; }
+      else if (character === '"') state = "json";
+    } else if (state === "line") {
+      output += character === "\n" || character === "\r" ? character : " ";
+      if (character === "\n" || character === "\r") state = "json";
+    } else if (state === "block") {
+      if (character === "*" && next === "/") { output += "  "; index += 1; state = "json"; }
+      else output += character === "\n" || character === "\r" ? character : " ";
+    } else if (character === '"') { output += character; state = "string"; }
+    else if (character === "/" && (next === "/" || next === "*")) {
+      state = next === "/" ? "line" : "block";
+      output += "  ";
+      index += 1;
+    } else output += character;
+  }
+  if (state === "block") throw new SyntaxError("unterminated block comment");
+  return output;
+}
+
+export function parseCouncilConfig(text, { overlay = false } = {}) {
+  let parsed;
+  try {
+    const json = stripJsonComments(text);
+    parsed = JSON.parse(json);
+    // JSON.parse accepts duplicate object keys. Reject them instead of hiding
+    // an earlier owner declaration behind a later value.
+    const scopes = [];
+    for (const token of json.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\]]/g)) {
+      const value = token[0];
+      if (value === "{") scopes.push(new Set());
+      else if (value === "[") scopes.push(null);
+      else if (value === "}" || value === "]") scopes.pop();
+      else if (/^\s*:/.test(json.slice(token.index + value.length))) {
+        const key = JSON.parse(value);
+        const keys = scopes.at(-1);
+        if (!(keys instanceof Set)) throw new SyntaxError("object field outside an object");
+        if (keys.has(key)) throw new SyntaxError(`duplicate field ${JSON.stringify(key)}`);
+        keys.add(key);
+      }
+    }
+  } catch (error) {
+    return { ok: false, roles: {}, errors: [`not valid JSONC: ${error.message}`] };
+  }
+  const errors = [];
+  const roles = {};
+  if (!isObject(parsed)) return { ok: false, roles, errors: ["top level must be an object"] };
+  unknownFields(parsed, ["version", "roles"], "config", errors);
+  if (parsed.version !== 2) errors.push("version must be 2; explicitly migrate base and overlay, preserving seats and adding an unselected investigator; see council-setup.md#version-1-migration");
+  if (!isObject(parsed.roles)) errors.push("roles must be an object");
+  else {
+    unknownFields(parsed.roles, ROLE_NAMES, "roles", errors);
+    for (const name of ROLE_NAMES) {
+      if (!Object.hasOwn(parsed.roles, name)) {
+        if (!overlay) errors.push(`${name}: role is required`);
+        continue;
+      }
+      const block = parsed.roles[name];
+      if (!isObject(block)) { errors.push(`${name}: must be an object`); continue; }
+      unknownFields(block, ["quorum", "width", "parallel-agents", "reuse-from", "auto-writes", "seats"], name, errors);
+      if (Object.hasOwn(block, "auto-writes") && (name !== "workhorse" || typeof block["auto-writes"] !== "boolean"))
+        errors.push(`${name}: auto-writes must be a boolean on the workhorse role only`);
+      if (!Number.isSafeInteger(block.width) || block.width < 1) {
+        errors.push(`${name}: width must be an integer at least 1`);
+      }
+      if (!Number.isSafeInteger(block.quorum) || block.quorum < 0 || block.quorum > block.width) {
+        errors.push(`${name}: quorum must be a non-negative integer no greater than width`);
+      }
+      if (Object.hasOwn(block, "parallel-agents")) {
+        if (!Number.isSafeInteger(block["parallel-agents"]) || block["parallel-agents"] < 1 || block["parallel-agents"] > block.width) {
+          errors.push(`${name}: parallel-agents must be an integer from 1 through width`);
+        }
+      }
+      if (Object.hasOwn(block, "reuse-from")) {
+        const producers = ["investigator", "planner", "architect"];
+        if (!producers.includes(name) || !Array.isArray(block["reuse-from"]) ||
+            block["reuse-from"].some((role) => !producers.includes(role) || role === name) ||
+            new Set(block["reuse-from"]).size !== block["reuse-from"].length) {
+          errors.push(`${name}: reuse-from must list distinct other read-only producer roles`);
+        }
+      }
+      if (!Array.isArray(block.seats)) { errors.push(`${name}: seats must be an array`); continue; }
+      const identities = new Set();
+      const seats = [];
+      block.seats.forEach((seat, index) => {
+        const label = `${name}.seats[${index}]`;
+        if (!isObject(seat)) { errors.push(`${label}: must be an object`); return; }
+        unknownFields(seat, ["agent", "model", "reasoning-effort", "rank"], label, errors);
+        if (!AGENT_KINDS.includes(seat.agent)) errors.push(`${label}: unknown agent ${JSON.stringify(seat.agent)}`);
+        if (typeof seat.model !== "string" || !seat.model.trim()) errors.push(`${label}: model is required`);
+        if (typeof seat["reasoning-effort"] !== "string") {
+          errors.push(`${label}: reasoning-effort is required (use \"\" when none)`);
+        }
+        if (Object.hasOwn(seat, "rank") && (!Number.isSafeInteger(seat.rank) || seat.rank < 1)) {
+          errors.push(`${label}: rank must be an integer at least 1`);
+        }
+        const identity = JSON.stringify([seat.agent, seat.model, seat["reasoning-effort"]]);
+        if (identities.has(identity)) errors.push(`${label}: duplicate seat cannot count toward quorum`);
+        identities.add(identity);
+        seats.push({ agent: seat.agent, model: seat.model,
+          "reasoning-effort": seat["reasoning-effort"],
+          ...(Object.hasOwn(seat, "rank") ? { rank: seat.rank } : {}) });
+      });
+      roles[name] = { quorum: block.quorum, width: block.width,
+        ...(Object.hasOwn(block, "auto-writes") ? { "auto-writes": block["auto-writes"] } : {}),
+        ...(Object.hasOwn(block, "reuse-from") ? { "reuse-from": block["reuse-from"] } : {}),
+        ...(Object.hasOwn(block, "parallel-agents") ? { "parallel-agents": block["parallel-agents"] } : {}), seats };
+    }
+  }
+  return { ok: errors.length === 0, roles: errors.length ? {} : roles, errors };
+}
+
+async function assertNoSymlinks(target) {
+  const absolute = path.resolve(target);
+  let cursor = path.parse(absolute).root;
+  for (const part of absolute.slice(cursor.length).split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part);
+    let item;
+    try { item = await lstat(cursor); } catch (error) {
+      if (error?.code === "ENOENT") break;
+      throw error;
+    }
+    if (item.isSymbolicLink()) throw new Error(`symbolic links are not allowed in ${path.basename(target)}`);
+  }
+  return absolute;
+}
+
+async function readRegular(filePath, { optional = false } = {}) {
+  await assertNoSymlinks(filePath);
+  let handle;
+  try {
+    handle = await open(filePath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  } catch (error) {
+    if (optional && error?.code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error(`${path.basename(filePath)} is not a regular file`);
+    if (info.size > MAX_CONFIG_BYTES) throw new Error(`${path.basename(filePath)} exceeds 64 KiB`);
+    return await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function canonicalProjectRoot(projectRoot) {
+  if (typeof projectRoot !== "string" || projectRoot.length === 0 || projectRoot.length > 4096 ||
+      !path.isAbsolute(projectRoot) || /[\0\r\n]/.test(projectRoot)) {
+    throw new Error("the current task did not provide an absolute local project checkout");
+  }
+  const absolute = await assertNoSymlinks(projectRoot);
+  const canonical = await realpath(absolute);
+  if (canonical !== absolute) throw new Error("the project checkout must use its canonical path");
+  let stdout;
+  try {
+    ({ stdout } = await execFileAsync("git", ["-C", canonical, "rev-parse", "--show-toplevel"], {
+      encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024,
+    }));
+  } catch {
+    throw new Error("the project checkout is not a readable Git repository");
+  }
+  const topLevel = stdout.trim();
+  if (!path.isAbsolute(topLevel) || await realpath(topLevel) !== canonical) {
+    throw new Error("the project checkout must be the repository top level");
+  }
+  return canonical;
+}
+
+// Presence is advisory for the picker and does not load or create a council.
+// Unlike role-policy loading, it also works for a non-Git project directory.
+export async function projectCouncilPresence({ projectRoot } = {}) {
+  if (typeof projectRoot !== "string" || !path.isAbsolute(projectRoot) ||
+      projectRoot.length > 4096 || /[\0\r\n]/.test(projectRoot))
+    throw new Error("an absolute project directory is required");
+  const root = await assertNoSymlinks(projectRoot);
+  if (await realpath(root) !== root) throw new Error("the project directory must use its canonical path");
+  // Advisory picker copy only. Launch still verifies the checkout and route.
+  const gitCheckout = await lstat(path.join(root, ".git"))
+    .then(info => info.isDirectory() || info.isFile(), () => false);
+  const checkout = { gitCheckout };
+  if (gitCheckout) {
+    const branch = await execFileAsync("git", ["-C", root, "branch", "--show-current"], {
+      timeout: 3000, maxBuffer: 4096, encoding: "utf8",
+    }).then(({ stdout }) => stdout.trim(), () => "");
+    if (branch && branch.length <= 1024 && !/[ -]/.test(branch)) checkout.projectBranch = branch;
+  }
+  const directory = path.join(root, COUNCIL_DIRECTORY);
+  try {
+    const info = await lstat(directory);
+    return { present: info.isDirectory() && !info.isSymbolicLink(), ...checkout };
+  } catch (error) {
+    if (error?.code === "ENOENT") return { present: false, ...checkout };
+    throw error;
+  }
+}
+
+function collectDefaults(roles) {
+  const byAgent = new Map();
+  for (const role of ROLE_NAMES) {
+    for (const seat of roles[role].seats) {
+      const key = JSON.stringify([seat.agent, seat.model, seat["reasoning-effort"]]);
+      const prior = byAgent.get(key);
+      if (prior) prior.roles.push(role);
+      else byAgent.set(key, { kind: seat.agent, modelId: seat.model,
+        effortId: seat["reasoning-effort"], roles: [role] });
+    }
+  }
+  return Array.from(byAgent.values());
+}
+
+export function councilPreferencesPolicy(roles) {
+  return {
+    revision: createHash("sha256").update(JSON.stringify(roles)).digest("hex"),
+    roles: Object.fromEntries(ROLE_NAMES.map(role => [role, {
+      quorum: roles[role].quorum, width: roles[role].width,
+      parallelAgents: roles[role]["parallel-agents"] ?? roles[role].width,
+    }])),
+  };
+}
+
+// Dispatch must recheck the selected project's policy after every asynchronous
+// host read. The lease never trusts renderer state or a cached declaration.
+export function createCouncilPolicyGuard(projectRoot, expectedRevision) {
+  const directory = path.join(projectRoot, COUNCIL_DIRECTORY);
+  const identity = stat => `${stat.dev}:${stat.ino}`;
+  const signature = stat => stat === null ? null :
+    `${identity(stat)}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  const optionalStat = file => {
+    try { return lstatSync(file, { bigint: true }); }
+    catch (error) { if (error?.code === "ENOENT") return null; throw error; }
+  };
+  const gitIdentity = () => {
+    const entryPath = path.join(projectRoot, ".git"), entry = lstatSync(entryPath, { bigint: true });
+    if (entry.isSymbolicLink() || !entry.isDirectory() && !entry.isFile())
+      throw new Error("Council Git metadata is invalid");
+    let entryProof = identity(entry);
+    if (entry.isFile()) {
+      if (entry.size > 8192n) throw new Error("Council Git metadata is invalid");
+      const fd = openSync(entryPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+      try {
+        if (signature(fstatSync(fd, { bigint: true })) !== signature(entry)) throw new Error("Council Git metadata changed");
+        const data = Buffer.alloc(8193); let count = 0, size;
+        while (count < data.length && (size = readSync(fd, data, count, data.length - count, count)) > 0) count += size;
+        if (count > 8192 || signature(fstatSync(fd, { bigint: true })) !== signature(entry)) throw new Error("Council Git metadata changed");
+        entryProof += ":" + createHash("sha256").update(data.subarray(0, count)).digest("hex");
+      } finally { closeSync(fd); }
+    }
+    const output = execFileSync("git", ["-C", projectRoot, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"],
+      { encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024, stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n");
+    if (output.length !== 3 || !path.isAbsolute(output[0]) || realpathSync(output[0]) !== projectRoot || !path.isAbsolute(output[1]))
+      throw new Error("Council checkout is not a readable Git top level");
+    const gitDir = realpathSync(output[1]), commonDir = realpathSync(path.resolve(projectRoot, output[2]));
+    const gitStat = lstatSync(gitDir, { bigint: true }), commonStat = lstatSync(commonDir, { bigint: true });
+    if (!gitStat.isDirectory() || !commonStat.isDirectory() ||
+        (entry.isFile() ? signature(lstatSync(entryPath, { bigint: true })) !== signature(entry) :
+          identity(lstatSync(entryPath, { bigint: true })) !== identity(entry)))
+      throw new Error("Council Git metadata changed");
+    return JSON.stringify([entryProof, gitDir, identity(gitStat), commonDir, identity(commonStat)]);
+  };
+  const readPolicy = () => {
+    const root = lstatSync(projectRoot, { bigint: true });
+    const dir = lstatSync(directory, { bigint: true });
+    if (!root.isDirectory() || root.isSymbolicLink() || realpathSync(projectRoot) !== projectRoot ||
+        !dir.isDirectory() || dir.isSymbolicLink() || realpathSync(directory) !== directory)
+      throw new Error("Council checkout or policy directory changed");
+    let git;
+    try { git = gitIdentity(); }
+    catch { throw new Error("Council checkout is not a readable Git top level"); }
+    const read = (name, optional) => {
+      const file = path.join(directory, name), before = optionalStat(file);
+      if (!before && optional) return { text: null, file, before };
+      if (!before || !before.isFile() || before.isSymbolicLink() || before.size > BigInt(MAX_CONFIG_BYTES))
+        throw new Error("Council policy is absent or invalid");
+      const fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+      try {
+        const opened = fstatSync(fd, { bigint: true });
+        if (signature(opened) !== signature(before)) throw new Error("Council policy changed while opening");
+        const data = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+        let count = 0, size;
+        while (count < data.length && (size = readSync(fd, data, count, data.length - count, count)) > 0) count += size;
+        if (count > MAX_CONFIG_BYTES || signature(fstatSync(fd, { bigint: true })) !== signature(before))
+          throw new Error("Council policy changed while reading");
+        return { text: data.subarray(0, count).toString("utf8"), file, before };
+      } finally { closeSync(fd); }
+    };
+    const base = read(CONFIG_BASENAME, false), overlay = read(LOCAL_BASENAME, true);
+    const parsed = parseCouncilConfig(base.text);
+    if (!parsed.ok) throw new Error("Council policy is invalid");
+    let roles = parsed.roles;
+    if (overlay.text !== null) {
+      const local = parseCouncilConfig(overlay.text, { overlay: true });
+      if (!local.ok) throw new Error("Council overlay is invalid");
+      roles = { ...roles, ...local.roles };
+    }
+    if (signature(optionalStat(base.file)) !== signature(base.before) ||
+        signature(optionalStat(overlay.file)) !== signature(overlay.before) ||
+        identity(lstatSync(projectRoot, { bigint: true })) !== identity(root) ||
+        identity(lstatSync(directory, { bigint: true })) !== identity(dir) ||
+        gitIdentity() !== git ||
+        classifyDeclaredCouncil({ ok: true, roles }).held ||
+        councilPreferencesPolicy(roles).revision !== expectedRevision)
+      throw new Error("Council policy changed or is held");
+    return { root: identity(root), directory: identity(dir), git };
+  };
+  const captured = readPolicy();
+  return Object.freeze({ assertCurrent() {
+    const current = readPolicy();
+    if (current.root !== captured.root || current.directory !== captured.directory || current.git !== captured.git)
+      throw new Error("Council checkout or policy directory was replaced");
+  } });
+}
+
+// Explicit task/turn membership may include other exact granted choices.
+// It never changes project files, quorum, access or the policy revision.
+export function selectedCouncilRoles(roles, preferences) {
+  return Object.fromEntries(Object.entries(roles).map(([role, block]) => {
+    const seats = preferences?.mainRoles?.includes(role) || preferences?.parallelAgents?.[role] === 0 ? [] : preferences?.selectedMembers?.[role]?.map((member, index) =>
+      block.seats.find(seat => seat.agent === member.kind && seat.model === member.modelId &&
+        seat['reasoning-effort'] === member.effortId) ?? { agent: member.kind, model: member.modelId,
+        'reasoning-effort': member.effortId, rank: (index + 1) * 10 }) ?? block.seats;
+    return [role, { ...block, seats }];
+  }));
+}
+
+// Validate only the active turn, after the exact selected tuples are known.
+// Off roles and Main-owned roles deliberately pause their saved ACP members.
+// Saved seats whose model is not selected are dormant as well.
+export function validateActiveRoleSelection(preferences, roles, selectedConfigs) {
+  if (preferences === null) return { ok: true, blockers: [] };
+  if (!isObject(preferences) || !isObject(preferences.parallelAgents) || !isObject(roles) ||
+      !Array.isArray(selectedConfigs) ||
+      (preferences.mainRoles !== undefined && !Array.isArray(preferences.mainRoles)) ||
+      (preferences.selectedMembers !== undefined && !isObject(preferences.selectedMembers)) ||
+      selectedConfigs.some(config => !isObject(config) || !['kind', 'modelId', 'effortId'].every(key =>
+        typeof config[key] === 'string' && config[key].length > 0)))
+    throw new TypeError('active council selection is invalid');
+  const configByKey = new Map(selectedConfigs.map(config => [JSON.stringify([config.kind, config.modelId, config.effortId]), config]));
+  const keys = new Set(configByKey.keys());
+  const blockers = [];
+  for (const role of ROLE_NAMES) {
+    if (!Number.isSafeInteger(preferences.parallelAgents[role]) || preferences.parallelAgents[role] < 0)
+      throw new TypeError(`${role}: invalid parallel count`);
+    if (preferences.mainRoles?.includes(role)) continue;
+    const enabled = preferences.parallelAgents[role] > 0;
+    const explicit = preferences.selectedMembers !== undefined;
+    const members = explicit ? preferences.selectedMembers[role] : (roles[role]?.seats ?? []).map(seat =>
+      ({ kind: seat.agent, modelId: seat.model, effortId: seat['reasoning-effort'] }));
+    if (!Array.isArray(members) || members.some(member => !isObject(member) ||
+        !['kind', 'modelId', 'effortId'].every(key => typeof member[key] === 'string' && member[key].length > 0)))
+      throw new TypeError(`${role}: invalid member selection`);
+    const selectedConfigsForRole = members
+      .filter(member => keys.has(JSON.stringify([member.kind, member.modelId, member.effortId])))
+      .map(member => configByKey.get(JSON.stringify([member.kind, member.modelId, member.effortId])));
+    const selected = selectedConfigsForRole.length > 0;
+    if (enabled && !selected) blockers.push({ code: 'council_role_model_required', role,
+      message: `${role}: this role is enabled but no model is selected for it; select a model or turn the role off` });
+    // A Workhorse must have write access. Honor valid isolated-worktree and supported
+    // current-checkout write modes; read-only is preserved for other roles. Never
+    // grant or change permissions automatically. A mixed selection with any
+    // read-only Workhorse is itself flagged, even when quorum is met.
+    if (enabled && role === "workhorse" && selected) {
+      const isWritable = (cfg) => ["isolated-worktree", "current-branch"].includes(cfg?.targetMode) ||
+        cfg?.assignedWorkspace?.access === "read-write";
+      const writable = selectedConfigsForRole.filter(isWritable);
+      const nonWritable = selectedConfigsForRole.filter((cfg) => !isWritable(cfg));
+      const required = Math.max(1, Number.isSafeInteger(roles?.[role]?.quorum) ? roles[role].quorum : 1);
+      if (writable.length < required || nonWritable.length > 0) {
+        const tuples = selectedConfigsForRole.map(cfg => `${cfg.kind} / ${cfg.modelId} / ${cfg.effortId} (effective: ${cfg?.targetMode ?? cfg?.assignedWorkspace?.access ?? "read-only"})`).join("; ");
+        const detail = nonWritable.length > 0
+          ? `mixed write access with ${nonWritable.length} read-only tuple(s) among ${selectedConfigsForRole.length} selected; all selected Workhorse tuples must be writable`
+          : `only ${writable.length} writable of ${selectedConfigsForRole.length} selected; requires ${required}`;
+        blockers.push({ code: 'workhorse_write_access_required', role,
+          message: `workhorse: the selected Workhorse tuple(s) ${tuples} have ${detail}, but Workhorse requires an isolated-worktree or supported current-branch write target for every selected tuple. Re-select each tuple with targetMode 'isolated-worktree' or 'current-branch' (or a writable assigned folder), or disable the Workhorse role for this turn. No permissions were changed automatically.` });
+      }
+    }
+  }
+  return { ok: blockers.length === 0, blockers };
+}
+
+export function validateCouncilPreferences(value, roles, eligibleSelectedConfigs = []) {
+  if (!isObject(value) || Object.keys(value).some(key => !["version", "revision", "parallelAgents", "rankWorkhorses", "newPlanningTask", "selectedMembers", "mainRoles", "autoApprovePlans"].includes(key)) ||
+      value.version !== 1 || value.revision !== councilPreferencesPolicy(roles).revision ||
+      typeof value.rankWorkhorses !== "boolean" || !isObject(value.parallelAgents) ||
+      (value.newPlanningTask !== undefined && typeof value.newPlanningTask !== "boolean") ||
+      (value.autoApprovePlans !== undefined && typeof value.autoApprovePlans !== "boolean") ||
+      Object.keys(value.parallelAgents).length !== ROLE_NAMES.length ||
+      Object.keys(value.parallelAgents).some(role => !ROLE_NAMES.includes(role)))
+    throw new Error("Council turn settings are invalid or project policy changed; load project council again");
+  let selectedMembers;
+  if (value.selectedMembers !== undefined) {
+    if (!isObject(value.selectedMembers) || Object.keys(value.selectedMembers).length !== ROLE_NAMES.length ||
+        Object.keys(value.selectedMembers).some(role => !ROLE_NAMES.includes(role)))
+      throw new Error("Council member selection must name every role");
+    selectedMembers = Object.fromEntries(ROLE_NAMES.map(role => {
+      const members = value.selectedMembers[role], seen = new Set();
+      if (!Array.isArray(members) || members.length > 64) throw new Error(`${role}: invalid member selection`);
+      return [role, members.map(member => {
+        if (!isObject(member) || Object.keys(member).length !== 3 ||
+            !AGENT_KINDS.includes(member.kind) || typeof member.modelId !== "string" ||
+            member.modelId.length < 1 || member.modelId.length > 256 || /[\0\r\n]/.test(member.modelId) ||
+            typeof member.effortId !== "string" || member.effortId.length > 64 || /[\0\r\n]/.test(member.effortId))
+          throw new Error(`${role}: invalid member selection`);
+        // Saved members of an inactive role are preferences, not seats in this
+        // turn. Recheck their current grant when that role becomes active.
+        const dormant = value.parallelAgents[role] === 0 ||
+          Array.isArray(value.mainRoles) && value.mainRoles.includes(role);
+        if (!dormant && !(roles[role].seats.some(seat => seat.agent === member.kind && seat.model === member.modelId &&
+              seat["reasoning-effort"] === member.effortId) || eligibleSelectedConfigs.some(config =>
+                config.kind === member.kind && config.modelId === member.modelId && config.effortId === member.effortId)))
+          throw new Error(`${role}: member is outside the project roster and exact selected grant`);
+        const key = JSON.stringify([member.kind, member.modelId, member.effortId]);
+        if (seen.has(key)) throw new Error(`${role}: duplicate member selection`);
+        seen.add(key);
+        return { kind: member.kind, modelId: member.modelId, effortId: member.effortId };
+      })];
+    }));
+  }
+  const parallelAgents = Object.fromEntries(ROLE_NAMES.map(role => {
+    const count = value.parallelAgents[role], configuredCap = roles[role]["parallel-agents"] ?? roles[role].width;
+    const cap = value.mainRoles?.includes(role) ? Math.max(1, configuredCap) : configuredCap;
+    if (!Number.isSafeInteger(count) || count < 0 || count > cap)
+      throw new Error(`${role}: requested parallel agents must be from 0 through ${cap}`);
+    return [role, count];
+  }));
+  let mainRoles;
+  if (value.mainRoles !== undefined) {
+    if (!Array.isArray(value.mainRoles) || value.mainRoles.length > ROLE_NAMES.length ||
+        new Set(value.mainRoles).size !== value.mainRoles.length || value.mainRoles.some(role =>
+          !ROLE_NAMES.includes(role) || parallelAgents[role] === 0))
+      throw new Error('Main ownership must name distinct enabled council roles');
+    mainRoles = ROLE_NAMES.filter(role => value.mainRoles.includes(role));
+    if (mainRoles.includes('planner') && value.newPlanningTask)
+      throw new Error('Main ownership pauses agent-only planning');
+  }
+  const newPlanningTask = value.newPlanningTask === true;
+  if (newPlanningTask) {
+    // The host supplies current admission-checked choices, never the roster alone.
+    const plannerSeats = new Set(selectedCouncilRoles(roles, value).planner.seats.map(seat =>
+      JSON.stringify([seat.agent, seat.model, seat["reasoning-effort"]])));
+    const selectedPlanners = new Set(eligibleSelectedConfigs.filter(config => councilMemberSelected(value, "planner", config) && plannerSeats.has(
+      JSON.stringify([config.kind, config.modelId, config.effortId]))).map(config =>
+      JSON.stringify([config.kind, config.modelId, config.effortId])));
+    if (parallelAgents.planner <= 2 || selectedPlanners.size <= 2)
+      throw new Error("New planning task requires at least three eligible selected Planner choices and Planner parallel agents above two");
+  }
+  // Older saved settings may carry this retired preference. Keep the wire
+  // field for compatibility, but never let it reactivate the benchmark.
+  return { version: 1, revision: value.revision, parallelAgents, rankWorkhorses: false, newPlanningTask,
+    ...(Object.hasOwn(value, "autoApprovePlans") ? { autoApprovePlans: value.autoApprovePlans } : {}),
+    ...(selectedMembers ? { selectedMembers } : {}),
+    ...(mainRoles ? { mainRoles } : {}) };
+}
+
+export async function loadProjectCouncilDefaults({ projectRoot } = {}) {
+  const root = await canonicalProjectRoot(projectRoot);
+  const directory = path.join(root, COUNCIL_DIRECTORY);
+  await assertNoSymlinks(directory);
+  let directoryInfo;
+  try { directoryInfo = await lstat(directory); }
+  catch (error) {
+    if (error?.code === "ENOENT") throw new Error("no .codex-council/config.jsonc was found in this project");
+    throw error;
+  }
+  if (!directoryInfo.isDirectory()) throw new Error(".codex-council is not a real directory");
+  let configText;
+  try { configText = await readRegular(path.join(directory, CONFIG_BASENAME)); }
+  catch (error) {
+    if (error?.code === "ENOENT") throw new Error("no .codex-council/config.jsonc was found in this project");
+    throw error;
+  }
+  const base = parseCouncilConfig(configText);
+  if (!base.ok) throw new Error(`config.jsonc: ${base.errors.slice(0, 4).join("; ")}`);
+  const localText = await readRegular(path.join(directory, LOCAL_BASENAME), { optional: true });
+  let roles = base.roles;
+  if (localText !== null) {
+    const local = parseCouncilConfig(localText, { overlay: true });
+    if (!local.ok) throw new Error(`local.jsonc: ${local.errors.slice(0, 4).join("; ")}`);
+    roles = { ...roles, ...local.roles };
+  }
+  return Object.freeze({ projectRoot: root, defaults: Object.freeze(collectDefaults(roles)),
+    roles, turnPolicy: councilPreferencesPolicy(roles), workflowVersion:3, declaration:classifyDeclaredCouncil({ok:true,roles}), autoWorkhorseWrites: roles.workhorse["auto-writes"] === true, roleCount: ROLE_NAMES.length });
+}

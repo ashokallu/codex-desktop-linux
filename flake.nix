@@ -387,6 +387,14 @@
           cargoLock.lockFile = ./linux-features/mcp-helper-reaper/reaper/Cargo.lock;
           doCheck = false;
         };
+        # LD_PRELOAD guard that keeps libuv's SIGCHLD handler ahead of the
+        # runtime's no-op replacement; see launcher/sigchld-guard/README.md.
+        sigchldGuard = pkgs.runCommandCC "codex-sigchld-guard" { } ''
+          mkdir -p "$out/lib"
+          $CC -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -fvisibility=hidden \
+            -Wl,-z,relro,-z,now -o "$out/lib/libcodex-sigchld-guard.so" \
+            ${./launcher/sigchld-guard/sigchld-guard.c} -ldl
+        '';
         watchboundArtifacts = builtins.fromJSON (
           builtins.readFile ./linux-features/directory-only-working-tree-watch/watchbound-artifacts.json
         );
@@ -569,7 +577,8 @@
               ''}
               # Nix verified the signed-release pin's fixed-output hash; the
               # sandbox cannot fetch live APT metadata during this build.
-              bash "$source_dir/install.sh" --skip-oai-official-sig-verification "${upstreamDeb}"
+              export CODEX_SIGCHLD_GUARD_SOURCE="${sigchldGuard}/lib/libcodex-sigchld-guard.so"
+              bash "$source_dir/install.sh" "${upstreamDeb}"
 
               app="$out/opt/codex-desktop"
               test -d "$app"
@@ -677,7 +686,7 @@
           lib.concatMapStringsSep "\n" toString (
             [
               sourceRoot upstreamDeb installedLauncher installerWorkspaceHelpers
-              globalDictationHelper petKwinHelper mcpReaperHelper watchboundPackage pkgs.asar
+              globalDictationHelper petKwinHelper mcpReaperHelper sigchldGuard watchboundPackage pkgs.asar
               pkgs.stdenv pkgs.stdenv.cc pkgs.bash pkgs.nodejs pkgs.patchelf
             ]
             ++ runtimeLibraries
@@ -817,7 +826,8 @@
             rm -rf -- "$upstream_contract_root"
             export CODEX_ASAR_BIN="${pkgs.asar}/bin/asar"
             # The fixed-output upstreamDeb has already passed Nix hash verification.
-            ${pkgs.bash}/bin/bash ${sourceRoot}/install.sh --skip-oai-official-sig-verification ${upstreamDeb} "$@"
+            export CODEX_SIGCHLD_GUARD_SOURCE="${sigchldGuard}/lib/libcodex-sigchld-guard.so"
+            ${pkgs.bash}/bin/bash ${sourceRoot}/install.sh ${upstreamDeb} "$@"
 
             dynamic_linker="$(cat ${pkgs.stdenv.cc}/nix-support/dynamic-linker)"
             node ${sourceRoot}/nix/elf-runtime.cjs fix \

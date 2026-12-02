@@ -1,5 +1,5 @@
 use crate::diagnostics::hydrate_session_bus_env;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use atspi::{
     proxy::{
         accessible::{AccessibleProxy, ObjectRefExt},
@@ -17,7 +17,7 @@ use futures_util::{stream, StreamExt};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::{collections::VecDeque, future::Future, time::Duration};
-use tokio::time::{sleep_until, timeout, timeout_at, Instant};
+use tokio::time::{sleep, sleep_until, timeout, timeout_at, Instant};
 use zbus::{
     fdo::DBusProxy,
     names::{BusName, UniqueName},
@@ -92,6 +92,28 @@ pub struct AccessibilityTextSelection {
     pub end_offset: i32,
 }
 
+/// The complete editable text, caret and selection state used as the
+/// compare-and-swap baseline for a target-owned bulk edit. The snapshot
+/// readback is deliberately not reused: it is capped at 4096 characters and
+/// cannot prove an exact draft.
+#[derive(Debug, Clone)]
+pub struct EditableTextState {
+    pub content: String,
+    pub character_count: i32,
+    pub caret_offset: Option<i32>,
+    pub selections: Vec<AccessibilityTextSelection>,
+}
+
+// Scoped to an individual asynchronous test task; never compiled into the
+// desktop backend. These let transaction tests exercise failed AT-SPI reads
+// without sending input to a real editor.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_EDITABLE_TEXT_STATE: std::result::Result<EditableTextState, String>;
+    pub(crate) static TEST_ACCESSIBLE_FOCUS: bool;
+    pub(crate) static TEST_ACCESSIBLE_SELECTION: bool;
+}
+
 #[derive(Debug, Clone)]
 pub struct ActionInvocation {
     pub action_index: i32,
@@ -114,11 +136,87 @@ pub enum EditableTextSetOutcome {
     PasswordUnverifiable,
 }
 
-const MAX_TEXT_READBACK_CHARS: i32 = 4096;
+pub const MAX_TEXT_READBACK_CHARS: i32 = 4096;
 const EDITABLE_TEXT_READ_CHUNK_UNITS: usize = 4096;
 const EDITABLE_TEXT_VERIFY_TIMEOUT: Duration = Duration::from_secs(1);
 const EDITABLE_TEXT_VERIFY_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_TEXT_SELECTIONS: i32 = 8;
+
+/// A raw AT-SPI selection count that can be bound exactly: unreadable-shape
+/// evidence fails the read. Counts above the supported bound are rejected,
+/// never silently truncated into an "exact" baseline.
+fn validate_selection_count(count: i32) -> Result<usize> {
+    if !(0..=MAX_TEXT_SELECTIONS).contains(&count) {
+        return Err(anyhow!(
+            "AT-SPI reported {count} selections, outside the supported maximum of {MAX_TEXT_SELECTIONS}"
+        ));
+    }
+    Ok(count as usize)
+}
+
+fn validate_editable_character_count(count: i32, maximum: usize) -> Result<i32> {
+    if count < 0 {
+        return Err(anyhow!(
+            "AT-SPI returned a negative character count; the draft cannot be bound exactly"
+        ));
+    }
+    if count as usize > maximum || count as usize > MAX_EDITABLE_TEXT_CHARS {
+        return Err(anyhow!(
+            "the editable text is {count} characters, exceeding the safe readback limit"
+        ));
+    }
+    Ok(count)
+}
+
+// Keep the caret and every selection in one fallible observation. A failed
+// accessibility call must never become an apparently empty selection.
+async fn read_text_selection_state<C, CF, N, NF, S, SF>(
+    character_count: i32,
+    read_caret: C,
+    read_count: N,
+    read_selection: S,
+) -> Result<(Option<i32>, Vec<AccessibilityTextSelection>)>
+where
+    C: FnOnce() -> CF,
+    CF: Future<Output = Result<i32>>,
+    N: FnOnce() -> NF,
+    NF: Future<Output = Result<i32>>,
+    S: Fn(i32) -> SF,
+    SF: Future<Output = Result<(i32, i32)>>,
+{
+    let caret_offset = Some(
+        read_caret()
+            .await
+            .context("failed to read the AT-SPI caret offset")?,
+    );
+    let selection_count = validate_selection_count(
+        read_count()
+            .await
+            .context("failed to read the AT-SPI selection count")?,
+    )?;
+    let mut selections = Vec::new();
+    for index in 0..selection_count {
+        let (start_offset, end_offset) = read_selection(index as i32)
+            .await
+            .context("failed to read an AT-SPI selection")?;
+        if start_offset < 0 || end_offset < start_offset || end_offset > character_count {
+            return Err(anyhow!(
+                "AT-SPI returned an invalid selection ({start_offset}..{end_offset}) for a {character_count}-character draft"
+            ));
+        }
+        selections.push(AccessibilityTextSelection {
+            start_offset,
+            end_offset,
+        });
+    }
+    Ok((caret_offset, selections))
+}
+
+/// Full editable-text reads used by the bulk transaction must fit the same
+/// host payload ceiling as the staged text itself.
+pub const MAX_EDITABLE_TEXT_CHARS: usize = 1024 * 1024;
+const MAX_ACTIONS_PER_OBJECT: i32 = 64;
+const ACTION_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_SNAPSHOT_MAX_NODES: usize = 1_000;
 // Larger trees are opt-in; the default and the 10-second deadline stay unchanged.
 const HARD_SNAPSHOT_MAX_NODES: usize = 10_000;
@@ -129,8 +227,6 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time past `SNAPSHOT_TIMEOUT` for the node being read to finish; a node still
 /// reading after it is dropped and the tree is returned truncated.
 const SNAPSHOT_HARD_GRACE: Duration = Duration::from_secs(2);
-const MAX_ACTIONS_PER_OBJECT: i32 = 64;
-const ACTION_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DISCOVERY_ROOTS: usize = 256;
 const ROOT_MATCH_CHILD_LIMIT: usize = 8;
 const MAX_DISCOVERY_CHILD_READS: usize = MAX_DISCOVERY_ROOTS * ROOT_MATCH_CHILD_LIMIT;
@@ -139,7 +235,7 @@ fn snapshot_child_read_budgets(max_nodes: usize) -> (usize, usize, usize) {
     (MAX_DISCOVERY_ROOTS, MAX_DISCOVERY_CHILD_READS, max_nodes)
 }
 
-pub(crate) fn snapshot_limits(
+pub fn snapshot_limits(
     requested_max_nodes: Option<usize>,
     requested_max_depth: Option<u32>,
 ) -> (usize, u32) {
@@ -217,9 +313,7 @@ fn bounded_child_count(reported: i32, limit: usize) -> usize {
 struct IndexedReadBatch<T> {
     items: Vec<T>,
     attempted: usize,
-    /// True when fewer children were attempted than the parent reported, because
-    /// the caller's limit or the shared read budget ran out. Failed reads do not
-    /// count; they were attempted.
+    /// True when a child was not attempted or its indexed read failed.
     incomplete: bool,
 }
 
@@ -243,17 +337,19 @@ where
     *remaining_attempts = (*remaining_attempts).saturating_sub(attempt_count);
     let end_index = i32::try_from(attempt_count).unwrap_or(i32::MAX);
 
-    let items = stream::iter(0..end_index)
+    let items: Vec<T> = stream::iter(0..end_index)
         .map(fetch)
         .buffered(CHILD_READ_CONCURRENCY)
         .filter_map(|result| async move { result.ok() })
         .collect()
         .await;
 
+    let incomplete = attempt_count < usize::try_from(reported).unwrap_or_default()
+        || items.len() != attempt_count;
     IndexedReadBatch {
         items,
         attempted: attempt_count,
-        incomplete: attempt_count < usize::try_from(reported).unwrap_or_default(),
+        incomplete,
     }
 }
 
@@ -327,12 +423,8 @@ pub(crate) struct AccessibilitySnapshot {
     /// when they were matched by app name alone or not filtered at all: those
     /// roots can belong to any app, so no single pid describes the tree.
     pub root_pid: Option<u32>,
-    /// True when selected roots satisfy the supplied app/name filter, or no
-    /// filter was supplied. Normal snapshots retain their PID-only fallback;
-    /// action recovery requires this evidence before invoking a fresh node.
     pub app_filter_matched: bool,
-    /// True when max_nodes, max_depth, the child read budget, or the deadline stopped
-    /// traversal with unread elements left. Failed element reads do not count.
+    /// True when limits, deadlines, or failed reads left elements unread.
     pub truncated: bool,
     /// Name of the AT-SPI window the tree was narrowed to, when an app root
     /// exposed several windows and exactly one matched the window title.
@@ -371,6 +463,165 @@ pub(crate) async fn snapshot_accessibility_tree(
     max_nodes: usize,
     max_depth: u32,
 ) -> Result<AccessibilitySnapshot> {
+    snapshot_with_pid_policy(
+        app_name_or_bundle_identifier,
+        target_pid,
+        false,
+        window_title,
+        pid_fallback_name,
+        max_nodes,
+        max_depth,
+    )
+    .await
+}
+
+/// Security-sensitive semantic transactions may not fall back to another app.
+pub async fn snapshot_tree_for_exact_pid(
+    target_pid: u32,
+    max_nodes: usize,
+    max_depth: u32,
+) -> Result<Vec<AccessibilityNode>> {
+    Ok(
+        snapshot_with_pid_policy(None, Some(target_pid), true, None, None, max_nodes, max_depth)
+            .await?
+            .nodes,
+    )
+}
+
+/// Whether an exact-tree snapshot is complete enough to prove uniqueness.
+/// A truncated tree may omit a second frame or menu with the same label, so
+/// callers that select by title must refuse it.
+pub(crate) fn require_complete_snapshot(snapshot: &AccessibilitySnapshot) -> Result<()> {
+    if snapshot.truncated {
+        bail!("the target window accessibility tree is incomplete");
+    }
+    Ok(())
+}
+
+/// A Sublime frame/menu target needs a complete tree to prove exactly one
+/// frame shows the document. A partial tree is not evidence that no other
+/// frame with the same title exists.
+pub async fn snapshot_tree_for_exact_pid_complete(
+    target_pid: u32,
+    max_nodes: usize,
+    max_depth: u32,
+) -> Result<Vec<AccessibilityNode>> {
+    let snapshot = snapshot_with_pid_policy(None, Some(target_pid), true, None, None, max_nodes, max_depth)
+        .await?;
+    require_complete_snapshot(&snapshot)?;
+    Ok(snapshot.nodes)
+}
+
+pub(crate) struct NativeFrameEntryFocus {
+    pub frame_ref: String,
+    pub focused: bool,
+}
+
+/// Observe the native toolbars of one process's top-level frames without
+/// entering a renderer document or an embedded accessibility subtree.
+pub(crate) async fn native_frame_entry_focus(
+    target_pid: u32,
+    matches_title: impl Fn(&str) -> bool,
+) -> Result<Vec<NativeFrameEntryFocus>> {
+    timeout(SNAPSHOT_TIMEOUT, async {
+        let conn = connect().await?;
+        let (mut registry_budget, mut filter_budget, mut child_budget) =
+            snapshot_child_read_budgets(1_024);
+        let (roots, registry_incomplete) = registry_children_with_completeness(
+            &conn, MAX_DISCOVERY_ROOTS, &mut registry_budget,
+        ).await?;
+        let selected = select_roots(
+            &conn, roots, None, Some(target_pid), None, &mut filter_budget,
+        ).await;
+        anyhow::ensure!(!registry_incomplete && !selected.incomplete && selected.pid == Some(target_pid),
+            "the native frame roots are incomplete for the exact process");
+
+        let mut entries = Vec::new();
+        for root_ref in selected.roots {
+            let root = open_accessible(&conn, &root_ref).await?;
+            anyhow::ensure!(child_budget > 0, "the native frame read budget was exhausted");
+            let frames = children_up_to(&root, 128, &mut child_budget).await?;
+            anyhow::ensure!(!frames.incomplete, "the process's native frames are incomplete");
+            for frame_ref in frames.items {
+                let frame = open_accessible(&conn, &frame_ref).await?;
+                if !matches!(frame.get_role().await?, atspi::Role::Frame | atspi::Role::Window) {
+                    continue;
+                }
+                if !matches_title(&frame.name().await?) {
+                    continue;
+                }
+                drop(frame);
+                entries.extend(native_toolbar_entries(&conn, frame_ref, &mut child_budget).await?);
+            }
+        }
+        Ok(entries)
+    }).await.context("the native frame focus observation timed out")?
+}
+
+async fn native_toolbar_entries(
+    conn: &AccessibilityConnection,
+    frame_ref: ObjectRefOwned,
+    child_budget: &mut usize,
+) -> Result<Vec<NativeFrameEntryFocus>> {
+    use atspi::Role;
+
+    let frame_id = object_ref_id(&frame_ref);
+    let mut pending = vec![(frame_ref, false, 0_u8)];
+    let mut entries = Vec::new();
+    while let Some((node_ref, in_toolbar, depth)) = pending.pop() {
+        let node = open_accessible(conn, &node_ref).await?;
+        let role = node.get_role().await?;
+        if role == Role::Entry && in_toolbar {
+            entries.push(NativeFrameEntryFocus {
+                frame_ref: frame_id.clone(),
+                focused: node.get_state().await?.contains(atspi::State::Focused),
+            });
+            continue;
+        }
+        // Chrome wraps the toolbar and omnibox in native panels. Expanding
+        // only these containers excludes document and embedded web content.
+        if depth != 0 && !matches!(role, Role::Panel | Role::Filler | Role::Grouping | Role::ToolBar) {
+            continue;
+        }
+        anyhow::ensure!(depth < 12 && *child_budget > 0, "the native toolbar read budget was exhausted");
+        let children = children_up_to(&node, 128, child_budget).await?;
+        anyhow::ensure!(!children.incomplete, "the frame's native toolbar controls are incomplete");
+        let in_toolbar = in_toolbar || role == Role::ToolBar;
+        pending.extend(children.items.into_iter().map(|child| (child, in_toolbar, depth + 1)));
+    }
+    Ok(entries)
+}
+
+/// A bulk-edit target needs a complete tree to prove its selectors are
+/// unique and to bind the editor to the chosen window. A partial tree is not
+/// evidence that no matching editor or window exists elsewhere.
+pub async fn snapshot_tree_for_exact_text_window(
+    target_pid: u32,
+    window_title: &str,
+    max_nodes: usize,
+    max_depth: u32,
+) -> Result<Vec<AccessibilityNode>> {
+    if window_title.trim().is_empty() {
+        bail!("the exact target window has no title");
+    }
+    let snapshot = snapshot_with_pid_policy(
+        None, Some(target_pid), true, Some(window_title), None, max_nodes, max_depth,
+    ).await?;
+    if snapshot.truncated || snapshot.root_pid != Some(target_pid) {
+        bail!("the target window accessibility tree is incomplete");
+    }
+    Ok(snapshot.nodes)
+}
+
+async fn snapshot_with_pid_policy(
+    app_name_or_bundle_identifier: Option<&str>,
+    target_pid: Option<u32>,
+    require_target_pid: bool,
+    window_title: Option<&str>,
+    pid_fallback_name: Option<&str>,
+    max_nodes: usize,
+    max_depth: u32,
+) -> Result<AccessibilitySnapshot> {
     let (max_nodes, max_depth) = snapshot_limits(Some(max_nodes), Some(max_depth));
     // Traversal stops at the deadline and returns what it read, marked truncated.
     // The outer timeout only bounds app discovery, which runs before any node
@@ -381,6 +632,7 @@ pub(crate) async fn snapshot_accessibility_tree(
         snapshot_tree_inner(
             app_name_or_bundle_identifier,
             target_pid,
+            require_target_pid,
             window_title
                 .map(str::trim)
                 .filter(|title| !title.is_empty()),
@@ -397,6 +649,7 @@ pub(crate) async fn snapshot_accessibility_tree(
 async fn snapshot_tree_inner(
     app_name_or_bundle_identifier: Option<&str>,
     target_pid: Option<u32>,
+    require_target_pid: bool,
     window_title: Option<&str>,
     pid_fallback_name: Option<&str>,
     max_nodes: usize,
@@ -408,8 +661,12 @@ async fn snapshot_tree_inner(
     // finds a target registered after the first accessibility root.
     let (mut remaining_registry_reads, mut remaining_filter_reads, mut remaining_traversal_reads) =
         snapshot_child_read_budgets(max_nodes);
-    let roots =
-        registry_children(&conn, MAX_DISCOVERY_ROOTS, &mut remaining_registry_reads).await?;
+    let (roots, registry_incomplete) = registry_children_with_completeness(
+        &conn,
+        MAX_DISCOVERY_ROOTS,
+        &mut remaining_registry_reads,
+    )
+    .await?;
     let selected_roots = select_roots(
         &conn,
         roots,
@@ -419,11 +676,14 @@ async fn snapshot_tree_inner(
         &mut remaining_filter_reads,
     )
     .await;
+    if require_target_pid && selected_roots.pid != target_pid {
+        bail!("the exact target process has no matching accessibility root");
+    }
     let scoped = selected_roots.scoped;
     let root_pid = selected_roots.pid;
     let app_filter_matched = selected_roots.app_filter_matched;
     let mut nodes = Vec::new();
-    let mut truncated = false;
+    let mut truncated = registry_incomplete || selected_roots.incomplete;
     let mut window_scope = None;
     let mut traversal = BoundedTraversal::new(max_nodes);
 
@@ -450,7 +710,7 @@ async fn snapshot_tree_inner(
                 return None;
             };
             let node = read_node(&proxy, &object_ref, index, parent_index, depth).await;
-            let mut cut = false;
+            let cut;
             let mut scope = None;
             let child_refs = if depth < max_depth && remaining > 0 {
                 match children_up_to(&proxy, remaining, &mut remaining_traversal_reads).await {
@@ -469,7 +729,10 @@ async fn snapshot_tree_inner(
                             None => batch.items,
                         }
                     }
-                    Err(_) => Vec::new(),
+                    Err(_) => {
+                        cut = true;
+                        Vec::new()
+                    },
                 }
             } else {
                 // Depth or node cap reached: any child this node reports is unread.
@@ -484,6 +747,7 @@ async fn snapshot_tree_inner(
             break;
         };
         let Some((node, child_refs, cut, scope)) = read else {
+            truncated = true;
             continue;
         };
         truncated |= cut;
@@ -578,7 +842,7 @@ fn matching_window(children: &[(String, Option<String>)], title: &str) -> Option
         .filter(|(_, (role, _))| is_window_role(role))
         .map(|(index, (_, name))| (index, name.as_deref().unwrap_or_default().trim()))
         .collect();
-    if windows.len() < 2 {
+    if windows.is_empty() {
         return None;
     }
     let title = title.trim();
@@ -889,32 +1153,26 @@ async fn perform_action_inner(
     requested_action: Option<&str>,
     name_only: bool,
 ) -> Result<ActionInvocation> {
+    let conn = connect().await?;
     let object_ref = object_ref_from_id(object_ref_id)?;
-    let (action, action_index, action_name) = timeout(ACTION_QUERY_TIMEOUT, async {
-        let conn = connect().await?;
-        let proxy = open_accessible(&conn, &object_ref)
-            .await
-            .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
-        let action = proxy
-            .proxies()
-            .await?
-            .action()
-            .await
-            .context("element does not expose the AT-SPI Action interface")?;
-        let actions = read_actions(&action).await?;
-        let action_index = if name_only {
-            select_named_action_index(&actions, requested_action.unwrap_or_default())?
-        } else {
-            select_action_index(&actions, requested_action)?
-        };
-        let action_name = actions
-            .get(action_index as usize)
-            .map(|action| action.name.clone());
-        Ok::<_, anyhow::Error>((action, action_index, action_name))
-    })
-    .await
-    .context("AT-SPI action revalidation exceeded its 5-second deadline")??;
-    // Only time out the reads: once DoAction is sent, it may already have acted.
+    let proxy = open_accessible(&conn, &object_ref)
+        .await
+        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
+    let action = proxy
+        .proxies()
+        .await?
+        .action()
+        .await
+        .context("element does not expose the AT-SPI Action interface")?;
+    let actions = read_actions(&action).await?;
+    let action_index = if name_only {
+        select_named_action_index(&actions, requested_action.unwrap_or_default())?
+    } else {
+        select_action_index(&actions, requested_action)?
+    };
+    let action_name = actions
+        .get(action_index as usize)
+        .map(|action| action.name.clone());
     let ok = action
         .do_action(action_index)
         .await
@@ -925,6 +1183,59 @@ async fn perform_action_inner(
         action_name,
         ok,
     })
+}
+
+pub(crate) async fn accessible_button_is_showing(
+    object_ref_id: &str,
+    expected_name: &str,
+) -> bool {
+    matches!(
+        timeout(Duration::from_millis(350), async {
+            let conn = connect().await?;
+            let object_ref = object_ref_from_id(object_ref_id)?;
+            let proxy = open_accessible(&conn, &object_ref).await?;
+            let name = proxy.name().await?;
+            let states = states_from_proxy(&proxy).await;
+            Ok::<_, anyhow::Error>(
+                name == expected_name
+                    && role_name(&proxy).await == "push button"
+                    && ["enabled", "sensitive", "showing", "visible"]
+                        .iter()
+                        .all(|required| states.iter().any(|state| state == required)),
+            )
+        })
+        .await,
+        Ok(Ok(true))
+    )
+}
+
+pub async fn wait_for_accessible_name_change(
+    object_ref_id: &str,
+    previous_name: &str,
+    wait_bound: Duration,
+) -> Result<bool> {
+    let conn = connect().await?;
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let proxy = open_accessible(&conn, &object_ref)
+        .await
+        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
+    match timeout(wait_bound, async {
+        loop {
+            let current_name = proxy
+                .name()
+                .await
+                .with_context(|| format!("failed to read AT-SPI name for {object_ref_id}"))?;
+            if current_name != previous_name {
+                return Ok::<_, anyhow::Error>(true);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Ok(false),
+    }
 }
 
 pub async fn set_element_value(object_ref_id: &str, value: &str) -> Result<ValueSetInvocation> {
@@ -1137,6 +1448,234 @@ async fn verify_editable_text_contents(
     }
 }
 
+/// Read the complete draft, caret and selections of an object that exposes
+/// both AT-SPI `Text` and `EditableText`. A truncated, mismatched, or oversized
+/// read is refused rather than treated as a baseline. This is a read-only
+/// observation; the caller must still prove a target-owned conditional
+/// transaction before mutating.
+pub async fn read_editable_text_state(
+    object_ref_id: &str,
+    max_characters: usize,
+) -> Result<EditableTextState> {
+    let conn = connect().await?;
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let proxy = open_accessible(&conn, &object_ref)
+        .await
+        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
+    let proxies = proxy.proxies().await?;
+    let _editable_text = proxies
+        .editable_text()
+        .await
+        .context("the resolved editor does not expose AT-SPI EditableText")?;
+    read_text_state_from_proxies(&proxies, object_ref_id, max_characters).await
+}
+
+/// Read complete draft/caret/selections from any object that exposes the
+/// AT-SPI Text interface. Chromium and Electron editors expose Text but not
+/// EditableText; a caller may use this observation for a practical,
+/// focus- and readback-checked edit even though it is not an atomic
+/// target-owned transaction.
+pub async fn read_accessible_text_state(
+    object_ref_id: &str,
+    max_characters: usize,
+) -> Result<EditableTextState> {
+    #[cfg(test)]
+    if let Ok(result) = TEST_EDITABLE_TEXT_STATE.try_with(Clone::clone) {
+        return result.map_err(anyhow::Error::msg);
+    }
+    let conn = connect().await?;
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let proxy = open_accessible(&conn, &object_ref)
+        .await
+        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
+    let proxies = proxy.proxies().await?;
+    read_text_state_from_proxies(&proxies, object_ref_id, max_characters).await
+}
+
+pub(crate) async fn read_accessible_document_uri(object_ref_id: &str) -> Result<String> {
+    let connection = connect().await?;
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let accessible = open_accessible(&connection, &object_ref).await?;
+    let proxies = accessible.proxies().await?;
+    Ok(proxies.document().await?.get_attribute_value("URI").await?)
+}
+
+async fn read_text_state_from_proxies(
+    proxies: &atspi::proxy::proxy_ext::Proxies<'_>,
+    _object_ref_id: &str,
+    max_characters: usize,
+) -> Result<EditableTextState> {
+    let text = proxies
+        .text()
+        .await
+        .context("the resolved editor does not expose AT-SPI Text")?;
+    let character_count = validate_editable_character_count(
+        text.character_count()
+            .await
+            .context("failed to read the AT-SPI character count")?,
+        max_characters,
+    )?;
+    let content = if character_count == 0 {
+        String::new()
+    } else {
+        text.get_text(0, character_count)
+            .await
+            .context("failed to read the complete AT-SPI editable text")?
+    };
+    if content.chars().count() != character_count as usize {
+        return Err(anyhow!(
+            "AT-SPI returned {count} characters for an object that reports {character_count}; the draft cannot be bound exactly",
+            count = content.chars().count()
+        ));
+    }
+    // Unreadable caret/selection evidence fails the read: callers must not
+    // treat a suppressed failure as an empty selection at a proven position.
+    let (caret_offset, selections) = read_text_selection_state(
+        character_count,
+        || async { text.caret_offset().await.map_err(Into::into) },
+        || async { text_selection_count(&text).await.map_err(Into::into) },
+        |index| {
+            let text = &text;
+            async move { text.get_selection(index).await.map_err(Into::into) }
+        },
+    ).await?;
+    Ok(EditableTextState {
+        content,
+        character_count,
+        caret_offset,
+        selections,
+    })
+}
+
+/// Whether the object exposes the practical Text+Component route used for
+/// ordinary browser and Electron fields that do not implement EditableText.
+pub async fn accessible_text_write_available(object_ref_id: &str) -> Result<bool> {
+    let conn = connect().await?;
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let proxy = open_accessible(&conn, &object_ref)
+        .await
+        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
+    let proxies = proxy.proxies().await?;
+    Ok(proxies.text().await.is_ok() && proxies.component().await.is_ok())
+}
+
+pub async fn accessible_object_supports_text(object_ref_id: &str) -> Result<bool> {
+    let conn = connect().await?;
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let proxy = open_accessible(&conn, &object_ref)
+        .await
+        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
+    Ok(proxy.proxies().await?.text().await.is_ok())
+}
+
+pub async fn accessible_object_is_focused(object_ref_id: &str) -> Result<bool> {
+    #[cfg(test)]
+    if let Ok(focused) = TEST_ACCESSIBLE_FOCUS.try_with(|value| *value) {
+        return Ok(focused);
+    }
+    let conn = connect().await?;
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let proxy = open_accessible(&conn, &object_ref)
+        .await
+        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
+    Ok(proxy
+        .get_state()
+        .await
+        .context("failed to read AT-SPI focus state")?
+        .contains(atspi::State::Focused))
+}
+
+pub async fn focus_accessible_object(object_ref_id: &str) -> Result<bool> {
+    let conn = connect().await?;
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let proxy = open_accessible(&conn, &object_ref)
+        .await
+        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
+    let component = proxy
+        .proxies()
+        .await?
+        .component()
+        .await
+        .context("the resolved editor does not expose AT-SPI Component")?;
+    component
+        .grab_focus()
+        .await
+        .context("AT-SPI Component.GrabFocus failed")
+}
+
+/// Set the exact insertion caret or authorized selection and verify what the
+/// target actually accepted. A collapsed caret has no AT-SPI GetSelection
+/// entry on Chromium, so this verifies the cleared selection. Callers verify
+/// the caret offset through the full text state before delivery.
+pub async fn set_accessible_text_selection(
+    object_ref_id: &str,
+    start_offset: i32,
+    end_offset: i32,
+    character_count: i32,
+) -> Result<()> {
+    if start_offset < 0 || end_offset < start_offset || end_offset > character_count {
+        bail!("requested AT-SPI selection is outside the bound text");
+    }
+    #[cfg(test)]
+    if let Ok(accepted) = TEST_ACCESSIBLE_SELECTION.try_with(|accepted| *accepted) {
+        if accepted {
+            return Ok(());
+        }
+        bail!("fixture selection refused");
+    }
+    let conn = connect().await?;
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let proxy = open_accessible(&conn, &object_ref)
+        .await
+        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
+    let text = proxy
+        .proxies()
+        .await?
+        .text()
+        .await
+        .context("the resolved editor does not expose AT-SPI Text")?;
+    if start_offset == end_offset {
+        // A zero-length SetSelection clears an existing selection on both
+        // Chromium and Electron. SetCaretOffset alone does not clear a
+        // selection in VS Code, so use SetSelection first and fall back only
+        // when the target rejects the collapsed range.
+        match text.set_selection(0, start_offset, start_offset).await {
+            Ok(true) => {}
+            Ok(false) | Err(_) => {
+                let accepted = text
+                    .set_caret_offset(start_offset)
+                    .await
+                    .context("failed to set the AT-SPI caret")?;
+                if !accepted {
+                    bail!("AT-SPI Text.SetCaretOffset was rejected");
+                }
+            }
+        }
+        let retained = text_selection_count(&text)
+            .await
+            .context("failed to verify the caret cleared the selection")?;
+        if retained != 0 {
+            bail!("the target retained a selection after the caret was set");
+        }
+        return Ok(());
+    }
+    let accepted = text
+        .set_selection(0, start_offset, end_offset)
+        .await
+        .context("failed to set the AT-SPI selection")?;
+    if !accepted {
+        bail!("AT-SPI Text.SetSelection was rejected");
+    }
+    let actual = text
+        .get_selection(0)
+        .await
+        .context("failed to read back the AT-SPI selection")?;
+    if actual != (start_offset, end_offset) {
+        bail!("the target selection changed while it was being set");
+    }
+    Ok(())
+}
+
 /// Characters of a mismatched readback that a failure report quotes.
 const MAX_REPORTED_READBACK_CHARS: usize = 256;
 
@@ -1156,8 +1695,6 @@ pub(crate) enum FocusedTextInsert {
     NotEditable(String),
     /// No text was changed. The focused element is a password field.
     PasswordField,
-    /// A named password field took the text; it cannot be read back.
-    PasswordUnverifiable,
     /// The app took the edit, but the field does not read back the text at
     /// the insertion point.
     Mismatch {
@@ -1244,183 +1781,27 @@ pub(crate) async fn insert_text_at_focus_on(
         .proxies()
         .await
         .context("failed to read the focused element's interfaces")?;
-    insert_text_with_proxies(&proxy, &proxies, &summary, text, InsertMode::Focused).await
+    insert_text_with_proxies(&proxy, &proxies, &summary, text, false).await
 }
 
-/// Where an AT-SPI text insert goes: the focused field of the window being
-/// typed into, or an element the call named, which may not have focus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InsertMode {
-    Focused,
-    Named,
-}
-
-impl InsertMode {
-    fn noun(self) -> &'static str {
-        match self {
-            InsertMode::Focused => "focused",
-            InsertMode::Named => "named",
-        }
-    }
-}
-
-/// Insert `text` into the element `object_ref_id` names, without focusing
-/// it, through AT-SPI EditableText, and read it back. The text goes in at the
-/// element's caret, or at its end when the caret is not in it; a selection
-/// is left alone and the caret is not moved. A line feed or tab goes in only
-/// when the element is multi-line; other control characters are refused. A
-/// password field gets the text with no readback.
-pub(crate) async fn insert_text_into_element(
-    object_ref_id: &str,
+/// Insert only on the explicitly bound object. Never search for a replacement
+/// focus target if this field has disappeared or lost focus.
+pub(crate) async fn insert_text_at_bound_field(
+    field: &AccessibilityNode,
     text: &str,
 ) -> Result<FocusedTextInsert> {
     let conn = connect().await?;
-    let object_ref = object_ref_from_id(object_ref_id)?;
-    let proxy = open_accessible(&conn, &object_ref)
-        .await
-        .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
-    let proxies = proxy
-        .proxies()
-        .await
-        .context("failed to read the element's interfaces")?;
-    let deadline = Instant::now() + ACTION_QUERY_TIMEOUT;
-    let role = read_before_edit(deadline, proxy.get_role(), "role").await?;
-    let state = read_before_edit(deadline, proxy.get_state(), "states").await?;
+    let object_ref = object_ref_from_id(&field.object_ref)?;
+    let proxy = open_accessible(&conn, &object_ref).await?;
+    let proxies = proxy.proxies().await?;
     let summary = FocusedElementSummary {
-        role: role_name(&proxy).await,
-        name: optional_string(proxy.name().await.ok()),
-        editable: supports_editable_text(Some(&proxies)).await,
-        states: state_labels(state),
-        is_terminal: role == atspi::Role::Terminal,
+        role: field.role.clone(),
+        name: None,
+        editable: field.supports_editable_text,
+        states: field.states.clone(),
+        is_terminal: false,
     };
-    let multi_line = state.contains(atspi::State::MultiLine);
-    if let Some(ch) = text
-        .chars()
-        .find(|ch| ch.is_control() && !(multi_line && (*ch == '\n' || *ch == '\t')))
-    {
-        return Ok(FocusedTextInsert::NotEditable(format!(
-            "the text has U+{:04X}, which the named {} would not take as text; send the key with press_key",
-            ch as u32, summary.role
-        )));
-    }
-    if role == atspi::Role::PasswordText {
-        return insert_password_text(&proxy, &proxies, &summary, text, deadline).await;
-    }
-    insert_text_with_proxies(&proxy, &proxies, &summary, text, InsertMode::Named).await
-}
-
-/// A password field's text cannot be read back, so the insert is sent at the
-/// caret (or the end) and reported as unverifiable, as set_value does.
-async fn insert_password_text(
-    proxy: &AccessibleProxy<'_>,
-    proxies: &Proxies<'_>,
-    summary: &FocusedElementSummary,
-    requested: &str,
-    deadline: Instant,
-) -> Result<FocusedTextInsert> {
-    if !summary.states.iter().any(|state| state == "editable") {
-        return Ok(FocusedTextInsert::NotEditable(format!(
-            "the named {} is not editable",
-            summary.role
-        )));
-    }
-    let Ok(editable) = proxies.editable_text().await else {
-        return Ok(FocusedTextInsert::NotEditable(format!(
-            "the named {} does not expose AT-SPI EditableText",
-            summary.role
-        )));
-    };
-    // Without Text the insertion point is unknown, and SetTextContents would
-    // replace whatever the field holds.
-    let Ok(text) = proxies.text().await else {
-        return Ok(FocusedTextInsert::NotEditable(format!(
-            "the named {} does not expose AT-SPI Text, so its insertion point is unknown",
-            summary.role
-        )));
-    };
-    let count = read_before_edit(deadline, text.character_count(), "character count").await?;
-    let caret = read_before_edit(deadline, text.caret_offset(), "caret offset").await?;
-    let call = if count <= 0 {
-        edit_call(editable.set_text_contents(requested), "SetTextContents").await
-    } else {
-        let point = if (0..=count).contains(&caret) {
-            caret
-        } else {
-            count
-        };
-        let length = match insert_text_length(proxy, requested, deadline).await {
-            Ok(length) => length,
-            Err(reason) => return Ok(FocusedTextInsert::NotEditable(reason)),
-        };
-        edit_call(editable.insert_text(point, requested, length), "InsertText").await
-    };
-    Ok(match call {
-        Ok(()) => FocusedTextInsert::PasswordUnverifiable,
-        Err(EditCallError::Refused) => FocusedTextInsert::EditFailed {
-            reason: "the app refused the password field edit".to_string(),
-            may_have_changed: false,
-        },
-        Err(EditCallError::Failed(reason)) => FocusedTextInsert::EditFailed {
-            reason,
-            may_have_changed: true,
-        },
-    })
-}
-
-/// Role, state names and action names of the element `object_ref_id` names,
-/// read live, for mapping a key to its action.
-pub(crate) async fn element_role_states_actions(
-    object_ref_id: &str,
-) -> Result<(String, Vec<String>, Vec<String>)> {
-    timeout(ACTION_QUERY_TIMEOUT, async {
-        let conn = connect().await?;
-        let object_ref = object_ref_from_id(object_ref_id)?;
-        let proxy = open_accessible(&conn, &object_ref)
-            .await
-            .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
-        let states = state_labels(proxy.get_state().await.context("failed to read states")?);
-        let actions = match proxy.proxies().await?.action().await {
-            Ok(action) => read_actions(&action)
-                .await?
-                .into_iter()
-                .map(|action| action.name)
-                .collect(),
-            Err(_) => Vec::new(),
-        };
-        Ok::<_, anyhow::Error>((role_name(&proxy).await, states, actions))
-    })
-    .await
-    .context("reading the element exceeded its 5-second deadline")?
-}
-
-/// Gives `object_ref_id` the keyboard focus of its window through AT-SPI
-/// Component.GrabFocus, so focused input to that window reaches it.
-pub(crate) async fn focus_element(object_ref_id: &str) -> Result<()> {
-    timeout(ACTION_QUERY_TIMEOUT, async {
-        let conn = connect().await?;
-        let object_ref = object_ref_from_id(object_ref_id)?;
-        let proxy = open_accessible(&conn, &object_ref)
-            .await
-            .with_context(|| format!("failed to open AT-SPI object {object_ref_id}"))?;
-        let component = proxy
-            .proxies()
-            .await?
-            .component()
-            .await
-            .context("the element has no AT-SPI Component, so it cannot take keyboard focus")?;
-        if !component
-            .grab_focus()
-            .await
-            .context("AT-SPI GrabFocus failed")?
-        {
-            return Err(anyhow!(
-                "the element did not take keyboard focus (AT-SPI GrabFocus returned false)"
-            ));
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .context("focusing the element exceeded its 5-second deadline")?
+    insert_text_with_proxies(&proxy, &proxies, &summary, text, true).await
 }
 
 /// The AT-SPI window of the app owning `target_pid` that matches the verified
@@ -1572,39 +1953,38 @@ async fn insert_text_with_proxies(
     proxies: &Proxies<'_>,
     summary: &FocusedElementSummary,
     requested: &str,
-    mode: InsertMode,
+    bound_field: bool,
 ) -> Result<FocusedTextInsert> {
     let deadline = Instant::now() + ACTION_QUERY_TIMEOUT;
-    let what = mode.noun();
     let role = read_before_edit(deadline, proxy.get_role(), "role").await?;
     if role == atspi::Role::PasswordText || summary.role.to_ascii_lowercase().contains("password") {
         return Ok(FocusedTextInsert::PasswordField);
     }
     if summary.is_terminal || role == atspi::Role::Terminal {
-        return Ok(FocusedTextInsert::NotEditable(format!(
-            "the {what} element is a terminal"
-        )));
+        return Ok(FocusedTextInsert::NotEditable(
+            "the focused element is a terminal".to_string(),
+        ));
     }
     if matches!(role, atspi::Role::Invalid | atspi::Role::Unknown) {
-        return Ok(FocusedTextInsert::NotEditable(format!(
-            "the {what} element's role does not show whether it hides input"
-        )));
+        return Ok(FocusedTextInsert::NotEditable(
+            "the focused element's role does not show whether it hides input".to_string(),
+        ));
     }
     if !summary.states.iter().any(|state| state == "editable") {
         return Ok(FocusedTextInsert::NotEditable(format!(
-            "the {what} {} is not editable",
+            "the focused {} is not editable",
             summary.role
         )));
     }
     let Ok(editable) = proxies.editable_text().await else {
         return Ok(FocusedTextInsert::NotEditable(format!(
-            "the {what} {} does not expose AT-SPI EditableText",
+            "the focused {} does not expose AT-SPI EditableText",
             summary.role
         )));
     };
     let Ok(text) = proxies.text().await else {
         return Ok(FocusedTextInsert::NotEditable(format!(
-            "the {what} {} does not expose AT-SPI Text, so the result could not be read back",
+            "the focused {} does not expose AT-SPI Text, so the result could not be read back",
             summary.role
         )));
     };
@@ -1613,17 +1993,6 @@ async fn insert_text_with_proxies(
     let selections =
         read_before_edit(deadline, text_selection_count(&text), "selection count").await?;
     let (start, end) = match selections {
-        // A named element is not being typed into: its caret marks the
-        // insertion point (the end when it has none) and a selection it
-        // kept from earlier is left alone.
-        _ if mode == InsertMode::Named => {
-            let point = if (0..=count).contains(&caret) {
-                caret
-            } else {
-                count
-            };
-            (point, point)
-        }
         ..=0 => (caret, caret),
         1 => {
             let (a, b) = read_before_edit(deadline, text.get_selection(0), "selection").await?;
@@ -1640,6 +2009,11 @@ async fn insert_text_with_proxies(
             "the field reported an insertion point ({start}..{end}) outside its {count} characters"
         ));
     }
+    if bound_field && (selections != 0 || count > MAX_TEXT_READBACK_CHARS) {
+        return Ok(FocusedTextInsert::NotEditable(
+            "the field has a selection or exceeds the complete readback limit".to_string(),
+        ));
+    }
 
     let replaced_selection = start < end;
     let whole_field = start == 0 && end == count;
@@ -1654,6 +2028,21 @@ async fn insert_text_with_proxies(
         }
     };
     let untouched = read_untouched_text(&text, start, end, count, deadline).await?;
+    if bound_field {
+        let current = read_untouched_text(&text, start, end, count, deadline).await?;
+        let caret_unchanged = read_before_edit(deadline, text.caret_offset(), "caret").await? == caret;
+        let no_selections = read_before_edit(deadline, text_selection_count(&text), "selections").await? == 0;
+        let count_unchanged = read_before_edit(deadline, text.character_count(), "character count").await? == count;
+        let state = read_before_edit(deadline, proxy.get_state(), "focus state").await?;
+        if current != untouched || !caret_unchanged || !no_selections || !count_unchanged
+            || !state.contains(atspi::State::Focused) || !state.contains(atspi::State::Editable)
+            || state.contains(atspi::State::Defunct)
+        {
+            return Ok(FocusedTextInsert::NotEditable(
+                "the exact field, draft, or caret changed before insertion".to_string(),
+            ));
+        }
+    }
 
     if let Some(length) = insert_length {
         if replaced_selection {
@@ -1710,23 +2099,16 @@ async fn insert_text_with_proxies(
         }
     }
 
-    verify_inserted_text(
-        &text,
-        start,
-        count - (end - start),
-        requested,
-        &untouched,
-        mode == InsertMode::Focused,
-    )
-    .await
-    .map(|outcome| match outcome {
-        InsertReadback::Verified { caret_after_text } => FocusedTextInsert::Verified {
-            role: summary.role.clone(),
-            replaced_selection,
-            caret_after_text,
-        },
-        InsertReadback::Other(outcome) => outcome,
-    })
+    verify_inserted_text(&text, start, count - (end - start), requested, &untouched, !bound_field)
+        .await
+        .map(|outcome| match outcome {
+            InsertReadback::Verified { caret_after_text } => FocusedTextInsert::Verified {
+                role: summary.role.clone(),
+                replaced_selection,
+                caret_after_text,
+            },
+            InsertReadback::Other(outcome) => outcome,
+        })
 }
 
 enum EditCallError {
@@ -1755,6 +2137,7 @@ async fn edit_call(
 const UNTOUCHED_SPAN_UNITS: i32 = 32;
 
 /// The text an edit of `start..end` must leave alone, read before the edit.
+#[derive(PartialEq, Eq)]
 enum UntouchedText {
     /// A field of at most `MAX_TEXT_READBACK_CHARS`: everything before and
     /// after the edit.
@@ -1897,13 +2280,11 @@ async fn verify_inserted_text(
                 let caret_after_text =
                     match readback_within(caret_deadline, text.caret_offset()).await {
                         Ok(caret) if caret == after => true,
-                        // Moving the caret of an element that is not
-                        // being typed into can focus it inside its app.
-                        _ if !move_caret => false,
-                        _ => matches!(
+                        _ if move_caret => matches!(
                             readback_within(caret_deadline, text.set_caret_offset(after)).await,
                             Ok(true)
                         ),
+                        _ => false,
                     };
                 return Ok(InsertReadback::Verified { caret_after_text });
             }
@@ -1956,6 +2337,17 @@ async fn connect() -> Result<AccessibilityConnection> {
         .context("failed to connect to AT-SPI bus")
 }
 
+/// Open a fresh AT-SPI bus connection for a target-owned transaction
+/// adapter. Callers must not reuse this connection as state authority.
+pub(crate) async fn accessibility_connection() -> Result<AccessibilityConnection> {
+    connect().await
+}
+
+/// Split an AT-SPI object reference into its bus name and object path.
+pub(crate) fn object_ref_parts(object_ref_id: &str) -> Result<(&str, &str)> {
+    split_object_ref_id(object_ref_id)
+}
+
 /// Open an `AccessibleProxy` for an object on the a11y bus.
 ///
 /// We deliberately avoid `AccessibilityConnection::object_as_accessible` (the
@@ -1980,6 +2372,16 @@ async fn registry_children(
     limit: usize,
     remaining_child_reads: &mut usize,
 ) -> Result<Vec<ObjectRefOwned>> {
+    Ok(registry_children_with_completeness(conn, limit, remaining_child_reads)
+        .await?
+        .0)
+}
+
+async fn registry_children_with_completeness(
+    conn: &AccessibilityConnection,
+    limit: usize,
+    remaining_child_reads: &mut usize,
+) -> Result<(Vec<ObjectRefOwned>, bool)> {
     let root = conn
         .root_accessible_on_registry()
         .await
@@ -1992,7 +2394,7 @@ async fn registry_children(
             "AT-SPI registry reported children, but every indexed child read failed"
         ));
     }
-    Ok(batch.items)
+    Ok((batch.items, batch.incomplete))
 }
 
 struct SelectedRoots {
@@ -2001,6 +2403,8 @@ struct SelectedRoots {
     /// Set only when the roots were chosen because they belong to this pid.
     pid: Option<u32>,
     app_filter_matched: bool,
+    /// Some roots could not be assigned to a process and might match the target.
+    incomplete: bool,
 }
 
 /// Normalized app-name filter, or `None` when the caller passed nothing usable.
@@ -2023,6 +2427,7 @@ async fn select_roots(
     let needle = app_name_needle(app_name_or_bundle_identifier);
     let dbus = DBusProxy::new(conn.connection()).await.ok();
     let mut remaining = roots;
+    let mut incomplete = false;
 
     if let Some(target_pid) = target_pid {
         let mut pid_and_filter_matches = Vec::new();
@@ -2030,7 +2435,9 @@ async fn select_roots(
         let mut non_pid_matches = Vec::new();
 
         for object_ref in remaining {
-            if object_ref_pid(dbus.as_ref(), &object_ref).await == Some(target_pid) {
+            let pid = object_ref_pid(dbus.as_ref(), &object_ref).await;
+            incomplete |= pid.is_none();
+            if pid == Some(target_pid) {
                 if let Some(needle) = needle.as_deref() {
                     if root_matches(conn, &object_ref, needle, remaining_child_reads).await {
                         pid_and_filter_matches.push(object_ref);
@@ -2051,6 +2458,7 @@ async fn select_roots(
                 scoped: true,
                 pid: Some(target_pid),
                 app_filter_matched: true,
+                incomplete,
             };
         }
         if !pid_matches.is_empty() {
@@ -2059,6 +2467,7 @@ async fn select_roots(
                 scoped: true,
                 pid: Some(target_pid),
                 app_filter_matched: needle.is_none(),
+                incomplete,
             };
         }
 
@@ -2079,6 +2488,7 @@ async fn select_roots(
                         scoped: true,
                         pid: None,
                         app_filter_matched: true,
+                        incomplete,
                     };
                 }
             }
@@ -2088,6 +2498,7 @@ async fn select_roots(
                 scoped: true,
                 pid: None,
                 app_filter_matched: false,
+                incomplete,
             };
         }
 
@@ -2100,6 +2511,7 @@ async fn select_roots(
             scoped: false,
             pid: None,
             app_filter_matched: true,
+            incomplete,
         };
     };
 
@@ -2110,12 +2522,12 @@ async fn select_roots(
         }
     }
 
-    let app_filter_matched = !selected.is_empty();
     SelectedRoots {
+        app_filter_matched: !selected.is_empty(),
         roots: selected,
         scoped: true,
         pid: None,
-        app_filter_matched,
+        incomplete,
     }
 }
 
@@ -2223,6 +2635,16 @@ async fn role_name(proxy: &AccessibleProxy<'_>) -> String {
 
 async fn bounds(proxy: &AccessibleProxy<'_>) -> Option<Bounds> {
     bounds_from_proxies(proxy.proxies().await.ok().as_ref(), proxy).await
+}
+
+pub(crate) async fn accessible_window_relative_bounds(object_ref_id: &str) -> Result<Option<Bounds>> {
+    let object_ref = object_ref_from_id(object_ref_id)?;
+    let conn = connect().await?;
+    let proxy = open_accessible(&conn, &object_ref).await?;
+    let proxies = proxy.proxies().await?;
+    let component = proxies.component().await?;
+    let (x, y, width, height) = component.get_extents(CoordType::Window).await?;
+    Ok(normalize_bounds(Bounds { x, y, width, height }))
 }
 
 /// Pid of the process that owns an AT-SPI object ref (`:bus/path`), from the
@@ -3523,7 +3945,7 @@ mod tests {
 
         assert_eq!(batch.attempted, 4);
         assert_eq!(remaining, 0);
-        assert!(!batch.incomplete);
+        assert!(batch.incomplete, "an unresolved child must mark the exact tree incomplete");
         assert_eq!(batch.items.len(), 3, "only the unowned name should fail");
         assert_eq!(batch.items[0].name_as_str(), Some(owner.as_str()));
         assert_eq!(batch.items[0].path_as_str(), child_path);
@@ -3684,6 +4106,86 @@ mod tests {
     }
 
     #[test]
+    fn selection_counts_above_the_bound_fail_rather_than_truncate() {
+        assert_eq!(validate_selection_count(0).unwrap(), 0);
+        assert_eq!(validate_selection_count(1).unwrap(), 1);
+        assert_eq!(validate_selection_count(MAX_TEXT_SELECTIONS).unwrap(), 8);
+        // Above the bound, a truncated prefix would be presented as the
+        // complete baseline: it must fail the read instead.
+        assert!(validate_selection_count(MAX_TEXT_SELECTIONS + 1).is_err());
+        assert!(validate_selection_count(100).is_err());
+        assert!(validate_selection_count(-1).is_err());
+        assert!(validate_selection_count(i32::MIN).is_err());
+    }
+
+    #[test]
+    fn invalid_editable_character_count_is_not_an_empty_draft() {
+        assert!(validate_editable_character_count(-1, 20).is_err());
+        assert_eq!(validate_editable_character_count(0, 20).unwrap(), 0);
+        assert!(validate_editable_character_count(21, 20).is_err());
+    }
+
+    #[tokio::test]
+    async fn selection_observation_propagates_each_accessibility_failure() {
+        let caret_error = read_text_selection_state(
+            4,
+            || async { Err(anyhow!("caret unavailable")) },
+            || async { Ok(0) },
+            |_| async { Ok((0, 0)) },
+        ).await.unwrap_err();
+        assert!(format!("{caret_error:#}").contains("caret unavailable"));
+
+        let count_error = read_text_selection_state(
+            4,
+            || async { Ok(2) },
+            || async { Err(anyhow!("selection count unavailable")) },
+            |_| async { Ok((0, 0)) },
+        ).await.unwrap_err();
+        assert!(format!("{count_error:#}").contains("selection count unavailable"));
+
+        let selection_error = read_text_selection_state(
+            4,
+            || async { Ok(2) },
+            || async { Ok(2) },
+            |index| async move {
+                if index == 1 { Err(anyhow!("selection unavailable")) } else { Ok((0, 1)) }
+            },
+        ).await.unwrap_err();
+        assert!(format!("{selection_error:#}").contains("selection unavailable"));
+
+        let invalid = read_text_selection_state(
+            4, || async { Ok(2) }, || async { Ok(1) }, |_| async { Ok((1, 5)) },
+        ).await;
+        assert!(invalid.is_err());
+        let (caret, selections) = read_text_selection_state(
+            4, || async { Ok(2) }, || async { Ok(1) }, |_| async { Ok((1, 3)) },
+        ).await.unwrap();
+        assert_eq!(caret, Some(2));
+        assert_eq!((selections[0].start_offset, selections[0].end_offset), (1, 3));
+    }
+
+    #[test]
+    fn truncated_snapshot_is_not_proof_of_uniqueness() {
+        let complete = AccessibilitySnapshot {
+            nodes: Vec::new(),
+            scoped: true,
+            root_pid: Some(4242),
+            app_filter_matched: true,
+            truncated: false,
+            window_scope: None,
+        };
+        assert!(require_complete_snapshot(&complete).is_ok());
+        let truncated = AccessibilitySnapshot {
+            truncated: true,
+            ..complete
+        };
+        assert!(
+            require_complete_snapshot(&truncated).is_err(),
+            "a truncated tree may omit a duplicate frame or menu"
+        );
+    }
+
+    #[test]
     fn a_decorated_compositor_title_picks_the_frame_it_decorates() {
         let chromium = app_children(&[
             ("frame", "GitHub - Chromium"),
@@ -3731,9 +4233,10 @@ mod tests {
     }
 
     #[test]
-    fn one_window_is_never_narrowed() {
+    fn one_window_is_narrowed_when_its_title_matches() {
         let single = app_children(&[("frame", "PlanetScale - Chromium"), ("menu", "")]);
-        assert_eq!(matching_window(&single, "PlanetScale"), None);
+        assert_eq!(matching_window(&single, "PlanetScale"), Some(0));
+        assert_eq!(matching_window(&single, "Other"), None);
     }
 
     #[test]
@@ -3937,6 +4440,22 @@ mod tests {
         let all_failed =
             fetch_indexed_up_to(2, 2, &mut failed_attempts, |_| async { Err::<i32, _>(()) }).await;
         assert!(all_failed.all_failed());
+        assert!(all_failed.incomplete);
+
+        let mut partial_attempts = 2;
+        let partial = fetch_indexed_up_to(2, 2, &mut partial_attempts, |index| async move {
+            if index == 0 {
+                Ok(index)
+            } else {
+                Err(())
+            }
+        })
+        .await;
+        assert_eq!(partial.items, vec![0]);
+        assert!(
+            partial.incomplete,
+            "a failed child read must mark the tree incomplete even without a budget cut"
+        );
     }
 
     fn document() -> FocusedElementSummary {

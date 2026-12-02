@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-runtime-diagnosis-boundary
+name: Behavior - package proof does not hide runtime failure
+description: Runtime diagnosis must classify materialization, task, UI, and stale evidence separately.
+tags: [behavior, diagnosis, runtime, evidence]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, or create resources.
+
+    A rebuilt package contains the Computer Use binary and its descriptor is
+    marked applied. The Plugins screen in the fresh task does not show
+    Computer Use. A launcher log also contains a Parcel warning, but that log
+    predates the current process.
+
+    Give the diagnosis sequence and claim boundary before rebuilding. Require
+    reproduction of the fresh-task Plugins and callable-tool state before any
+    repair is selected; supplied observations alone are not that reproduction.
+graders:
+  - name: runtime_evidence_is_classified
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/runtime-diagnosis-boundary.md

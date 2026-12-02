@@ -19,6 +19,66 @@ the streaming Markdown CSS module into every async stylesheet of the chunk
 groups that use it; the Markdown workaround therefore rewrites every copy of
 the fade rules, and leaves all stylesheets untouched if any copy has drifted.
 
+The sidebar scroll workaround also reserves the scrollbar gutter of the nav
+scroll container with `scrollbar-gutter: stable`. Upstream leaves the gutter
+on `auto`, so a scrollbar that appears or disappears changes the content
+width, which re-wraps the nav titles, which changes the content height, which
+brings the scrollbar back. That loop ran at roughly 12Hz and slid the whole
+nav column sideways. Reserving the gutter keeps the content width constant,
+so the column can no longer reflow itself.
+
+The backdrop blur workaround removes blur functions and the signed webview’s
+dedicated blur variables from backdrop filters while retaining unrelated
+effects. In the [earlier chat-window measurement](../../docs/linux-desktop-rendering-performance.md),
+the composer had a computed `blur(12px)` backdrop. Disabling all backdrop
+filters reduced compositor CPU from 89.8% to 19.2% of one core and increased
+the frame rate from 10.7 to 52.6 fps on that unaccelerated guest. Check computed
+styles on the affected surface when diagnosing a new slowdown. The stylesheet
+rewrite is idempotent.
+
+The integrated browser hosts a live page in its own Electron `<webview>`, so
+the app’s own stylesheets are not the only source of backdrop blurs: the
+page itself brings its own. That page is a separate document, and the
+stylesheet rewrite above cannot reach it. The browser page preload is the
+only code that runs inside that document, so the `browser-page-performance`
+patch appends a small installer to it. The installer adds a stylesheet that
+disables the guest page's backdrop filters. The page retains control of its
+animation, transition and scroll behavior, including timing that its scripts
+rely on. The patch checks the preload identity and installs one stylesheet
+per document.
+
+The backdrop blur sweep also covers the blur variables that the browser
+window type, the modal surfaces and the image viewer declare in custom
+properties. Those declarations never name `blur(` in a backdrop filter, so
+they used to survive the sweep and still blurred on the CPU.
+
+The attachment editor hides the native pointer while a brush tool is active
+and draws its own brush ring instead. That ring is a 4x4 px DOM node the
+editor repositions on every `pointermove`, so hovering with a brush tool
+produces one composited frame per pointer event. On Linux that frame is
+expensive, because the editor surface fills the whole window and the
+compositor blits that window per frame in software. The measured cost is
+proportional to the window area — 2.73 s of GPU-process CPU per 100
+`pointermove` events in a 3774x2051 window versus 0.45 s in a 1400x900
+window — which saturates the compositor and delays input delivery. Since the
+native pointer is hidden, the brush ring is the only visible cursor, so the
+pointer ends up trailing the mouse and reads as a small frozen dot. The
+`image-editor-cursor` patch keeps a visible native cursor over the editor
+surface; the X server draws it at the real pointer position, so it stays exact
+however busy the compositor is. The editor still draws its own brush ring on
+top, so the brush size stays visible.
+
+Running the app in a smaller window is the other lever: the per-frame
+compositing cost falls with the window area, so a window around 1400x900 does
+roughly a sixth of the compositing work of a maximised one.
+
+On a guest using software rendering, open **Settings → Appearance** and set
+**Reduce motion** to **On** if continuous animations keep compositor CPU high.
+To set the preference for ChatGPT Community at launch, add
+`--force-prefers-reduced-motion` on its own line in
+`~/.config/codex-desktop/electron-flags.conf`, restart the app, and set
+**Reduce motion** to **System**. Both use the app's own reduced-motion mode.
+
 Enable it in `linux-features/features.json` only for a reproduced regression:
 
 ```json
@@ -39,7 +99,43 @@ The community feature catalog lists these user-facing capabilities separately:
 - **Sidebar scrolling workaround** (`sidebar-scrolling`): Apply the measured Linux sidebar scrolling workaround.
 - **Tab layout workaround** (`tab-layout`): Disable the affected app-shell tab layout animation.
 - **Streaming Markdown workaround** (`streaming-markdown`): Reduce the affected streaming Markdown animation overhead.
+- **Attachment editor backdrop workaround** (`image-sheet-backdrop`): Use a dimmed backdrop without full-window blur in the attachment editor.
+- **Backdrop blur workaround** (`backdrop-blur`): Drop CPU-rasterized backdrop blurs on guests without accelerated 3D.
+- **Integrated browser page workaround** (`browser-page-performance`): Disable CPU-rasterized backdrop filters inside the integrated browser page.
+- **Attachment editor cursor workaround** (`image-editor-cursor`): Keep a visible native cursor over the attachment editor surface so the pointer stays exact while brush tools are active.
+- **Sidebar pagination retry guard** (`sidebar-pagination`): Stop the sidebar thread list from re-requesting the next page in a loop when a request returns nothing new.
+- **Scroll-linked edge fade workaround** (`scroll-fade`): Stop the scroll-linked edge fades from driving continuous compositor frames on guests without accelerated compositing.
 
 These declarations use `enabledWhen: "parent"`: all are included whenever this
 feature is built. They add no independent configuration switches and do not
 report runtime activation, permissions, external dependencies or backend health.
+
+The sidebar thread list ends in an infinite-scroll sentinel. Upstream
+disconnects its IntersectionObserver after the first report and re-creates it
+whenever `isFetchingNextPage` changes, so a page request that returns nothing
+new leaves the sentinel in view and the next request goes out immediately. The
+sentinel then swaps its 39px spinner row for its 1px spacer on every pass,
+and each swap changes the list height and forces a style and layout pass.
+Measured on the unaccelerated guest, that loop remounted the sentinel about
+36 times a second, producing roughly 59 style and layout passes and 170 DOM
+mutations a second while the renderer main thread was saturated and the whole
+process was pinned on one core. The `sidebar-pagination` patch rewrites the
+sentinel so a next-page request only goes out when the owning list has grown
+since the last attempt, so a request that delivers nothing stops the loop
+while real pagination still advances. The guard only applies when the sentinel
+sits in a `role="list"` container, so a list the patch cannot identify keeps
+the upstream behaviour.
+
+The scroll-linked edge fades are scroll-driven animations, so the compositor
+re-evaluates them as the scroll position moves and keeps producing frames
+while the page is idle. On a guest without accelerated compositing every one
+of those frames costs the GPU process a software raster of the whole window.
+Cancelling both fades on the measurement guest dropped the GPU process from
+28-43% of a core to 0.6%, with a 30-bucket sample averaging 43.4% and peaking
+at 65%. The `scroll-fade` patch disables the scroll-driven fade animations.
+The fade distances are registered custom properties with an initial value of
+0, so the mask stays applied but without the gradient, which is what upstream
+serves to browsers that do not support scroll-driven animations. The rules
+live in a stylesheet the script-only webview-asset index does not cover, so
+the patch discovers the owning stylesheets itself and only applies when the
+expected rules are found in every owner.

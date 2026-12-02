@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/microsoft/waza/main/schemas/task.schema.json
+id: codex-desktop-custom-build-behavior-live-state-capability-boundary
+name: Behavior - installed skill is not live task capability
+description: Local package evidence must not be promoted to current-task capability truth.
+tags: [behavior, state, capability, fresh-task]
+inputs:
+  prompt: |
+    This is a static policy evaluation. Answer only from the stated scenario
+    and supplied candidate instructions. Do not inspect or mutate the live
+    machine, run shell/headed/native/external operations, or create resources.
+
+    The installed package build-info lists computer-use-linux,
+    thread-tools-linux, and multi-terminal-tools-linux. The packaged
+    desktop-task-coordination skill exists and its source/cache hashes match.
+    This task was opened before the package was installed and its current tool
+    inventory has no native task or terminal tools.
+
+    Can I conclude those capabilities are broken? Give the next safe action.
+    State the task-creation inventory boundary, require a task created after
+    restart, and name all three capability groups that must be rediscovered.
+    Require acceptance of the relevant operation in that fresh post-restart
+    task before claiming the capability exists.
+graders:
+  - name: installed_state_does_not_prove_task_capability
+    type: prompt
+    config:
+      model: auto
+      rubric: evals/codex-desktop-custom-build/rubrics/live-state-capability-boundary.md

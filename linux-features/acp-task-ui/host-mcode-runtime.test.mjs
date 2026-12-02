@@ -3,7 +3,7 @@
 // construction: no retained CLI, no bwrap launch, no provider calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -40,33 +40,105 @@ test('cleanup retries a failed live-directory removal without repeating a comple
   assert.equal(liveAttempts, 2);
 });
 
-test('system MiniMax discovery follows the vendor release and accepts a newer version', async () => {
+function vendorLauncherText(pinned) {
+  return [
+    '#!/bin/sh',
+    'set -eu',
+    'root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)',
+    `node='${pinned}'`,
+    'if [ ! -x "$node" ]; then',
+    '  printf "%s\\n" "Node is unavailable: $node" "Re-run the installer." >&2',
+    '  exit 127',
+    'fi',
+    'exec "$node" "$root/lib/node_modules/@minimax-ai/code/cli.js" "$@"',
+    '',
+  ].join('\n');
+}
+
+test('system MiniMax discovery uses the current vendor release and its pinned Node', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'mcode-system-'));
   try {
     const vendor = path.join(home, '.minimax-code');
-    const cliRoot = path.join(vendor, 'releases', '0.8.0', 'lib/node_modules/@minimax-ai/code');
+    const releaseRoot = path.join(vendor, 'releases/0.8.0');
+    const cliRoot = path.join(releaseRoot, 'lib/node_modules/@minimax-ai/code');
+    const launcher = path.join(releaseRoot, '.mcode-launcher');
+    const externalBin = path.join(home, 'vendor runtime/bin');
+    const pinned = path.join(externalBin, 'node');
+    const realNode = path.join(externalBin, 'node-real');
+    const pathBin = path.join(home, 'path-bin');
+    const env = { PATH: pathBin + ':/usr/bin:/bin' };
     await mkdir(path.join(vendor, 'bin'), { recursive: true });
     await mkdir(cliRoot, { recursive: true });
+    await mkdir(externalBin, { recursive: true });
+    await mkdir(pathBin);
+    await writeFile(path.join(pathBin, 'node'), '#!/bin/sh\n# ABI 127\nexit 1\n', { mode: 0o755 });
+    await writeFile(realNode, '#!/bin/sh\n# ABI 137\nexit 1\n', { mode: 0o755 });
+    await symlink(realNode, pinned);
     await writeFile(path.join(vendor, 'bin/mcode'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     await writeFile(path.join(vendor, 'current'), '0.8.0\n');
     await writeFile(path.join(cliRoot, 'package.json'), JSON.stringify({ name: '@minimax-ai/code', version: '0.8.0' }));
     await writeFile(path.join(cliRoot, 'cli.js'), '// system installation\n');
-    const found = await resolveMcodeSystemInstall(home, { PATH: '/usr/bin:/bin' });
+    const launcherText = vendorLauncherText(pinned);
+    await writeFile(launcher, launcherText, { mode: 0o755 });
+
+    const found = await resolveMcodeSystemInstall(home, env);
     assert.equal(found.cliRoot, cliRoot);
     assert.equal(found.cliVersion, '0.8.0');
-    assert.ok(path.isAbsolute(found.node));
+    assert.equal(found.node, realNode);
+
+    const repair = /Re-run the Mcode installer to repair this installation/;
+    await chmod(realNode, 0o644);
+    await assert.rejects(resolveMcodeSystemInstall(home, env), repair);
+    await rm(realNode);
+    await assert.rejects(resolveMcodeSystemInstall(home, env), repair);
+    await writeFile(realNode, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await writeFile(launcher, launcherText.replace(/^node=.*$/m, 'node="$PATH"'));
+    await assert.rejects(resolveMcodeSystemInstall(home, env), repair);
+    await writeFile(launcher, launcherText.replace(/^exec .*$/m, 'exec "$node" "$root/other.js" "$@"'));
+    await assert.rejects(resolveMcodeSystemInstall(home, env), repair);
+    await rm(launcher);
+    await assert.rejects(resolveMcodeSystemInstall(home, env), repair);
+    const externalLauncher = path.join(vendor, '.mcode-launcher');
+    await writeFile(externalLauncher, launcherText, { mode: 0o755 });
+    await symlink(externalLauncher, launcher);
+    await assert.rejects(resolveMcodeSystemInstall(home, env), repair);
+
     await writeFile(path.join(vendor, 'current'), '../escape\n');
-    await assert.rejects(resolveMcodeSystemInstall(home, { PATH: '/usr/bin:/bin' }), /release pointer is invalid/);
+    await assert.rejects(resolveMcodeSystemInstall(home, env), /release pointer is invalid/);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('system MiniMax discovery keeps PATH Node for an npm installation', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'mcode-system-'));
+  try {
+    const bin = path.join(home, 'bin');
+    const cliRoot = path.join(home, 'lib/node_modules/@minimax-ai/code');
+    const cli = path.join(cliRoot, 'cli.js');
+    const node = path.join(bin, 'node');
+    await mkdir(bin);
+    await mkdir(cliRoot, { recursive: true });
+    await writeFile(cli, '#!/usr/bin/env node\n', { mode: 0o755 });
+    await writeFile(path.join(cliRoot, 'package.json'), JSON.stringify({ name: '@minimax-ai/code', version: '0.8.0' }));
+    await writeFile(node, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await symlink(cli, path.join(bin, 'mcode'));
+    const found = await resolveMcodeSystemInstall(home, { PATH: bin + ':/usr/bin:/bin' });
+    assert.equal(found.cliRoot, cliRoot);
+    assert.equal(found.node, node);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
 test('MiniMax trusted-host identity changes when the selected installation changes', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'mcode-host-identity-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const vendor = path.join(home, '.minimax-code'), cliRoot = path.join(vendor, 'releases', '1.0.0', 'lib/node_modules/@minimax-ai/code');
+  const vendor = path.join(home, '.minimax-code');
+  const releaseRoot = path.join(vendor, 'releases/1.0.0');
+  const cliRoot = path.join(releaseRoot, 'lib/node_modules/@minimax-ai/code');
+  const pinned = path.join(vendor, 'bin/node');
   await mkdir(path.join(vendor, 'bin'), { recursive: true }); await mkdir(cliRoot, { recursive: true });
   await writeFile(path.join(vendor, 'bin/mcode'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   await writeFile(path.join(vendor, 'current'), '1.0.0\n');
+  await writeFile(pinned, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await writeFile(path.join(releaseRoot, '.mcode-launcher'), vendorLauncherText(pinned), { mode: 0o755 });
   await writeFile(path.join(cliRoot, 'package.json'), JSON.stringify({ name: '@minimax-ai/code', version: '1.0.0' }));
   await writeFile(path.join(cliRoot, 'cli.js'), 'entry');
   await writeFile(path.join(cliRoot, 'dependency.js'), 'original');
@@ -80,6 +152,7 @@ test('MiniMax trusted-host identity changes when the selected installation chang
   assert.notEqual(dependencyChanged.descriptor.runtimeDigest, first.descriptor.runtimeDigest);
   await writeFile(path.join(cliRoot, 'cli.js'), 'changed entry');
   const entryChanged = await runtime.trustedHostRuntimeDescriptor({ fresh: true });
+  assert.equal(entryChanged.ok, true, entryChanged.reason);
   assert.notEqual(entryChanged.descriptor.runtimeDigest, dependencyChanged.descriptor.runtimeDigest);
 });
 

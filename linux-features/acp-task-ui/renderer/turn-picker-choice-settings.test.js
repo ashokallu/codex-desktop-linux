@@ -571,6 +571,9 @@ test("complete choices place the preview before the controls in one header row",
   const style = find(f.mount, node => node.tagName === "STYLE");
   assert.match(style.textContent, /\[data-acp-model-choice-header\] > \[data-acp-model-choice-summary\]:first-child\{flex:1 1 15rem\}/,
     "a leading preview shares its row and wraps only when the controls no longer fit");
+  assert.match(style.textContent, /@container \(min-width:621px\)\{[^}]*\[data-acp-model-choice-header\]:has\(> \[data-acp-model-choice-summary\]:first-child\)\{display:grid;grid-template-columns:50% minmax\(0,1fr\)/,
+    "at desktop widths the preview takes half of the card's content width");
+  assert.doesNotMatch(style.textContent, /\[data-acp-choice-access-workspace\]\{[^}]*max-width:\d/, "no fixed cap narrows the preview");
 });
 
 test("Help starts with first-time setup and links every topic", async () => {
@@ -612,6 +615,32 @@ test("Help starts with first-time setup and links every topic", async () => {
   assert.match(copied[0], /under its app root/);
   assert.match(copied[0], /Keep installed components, project settings, and version pins unchanged/);
   assert.match(copied[1], /^Use the packaged install guide to identify supported ACP adapters and CLIs already installed/);
+});
+
+test("Antigravity Auth help links each topic and keeps its disclosures and commands", async () => {
+  const copied = [];
+  const agy = { ...codexAgent(), kind: "agy", label: "Antigravity CLI" };
+  const f = fixture({ agents: [agy], clipboard: { writeText: async text => { copied.push(text); } } });
+  await f.settle();
+  const help = () => find(f.mount, hasAttr("data-acp-agy-auth-help"));
+  const topics = () => findAll(help(), hasAttr("data-acp-help-topic"));
+  const jumps = () => findAll(help(), hasAttr("data-acp-help-jump"));
+  const titles = ["Sandbox profile terminal sign-in", "Trusted full host CLI terminal sign-in",
+    "Normal CLI sign-in for model listing", "Standalone ACP server on Trusted full host", "How it works", "Contributors"];
+  assert.deepEqual(topics().map(topic => topic.children[0].textContent), titles);
+  assert.deepEqual(jumps().map(jump => jump.textContent), titles);
+  assert.deepEqual(topics().map(topic => topic.tagName), ["SECTION", "SECTION", "SECTION", "SECTION", "DETAILS", "DETAILS"]);
+  for (const [index, title] of titles.entries()) {
+    jumps()[index].click();
+    await f.settle();
+    assert.deepEqual(jumps().filter(jump => jump.getAttribute("aria-current") === "true").map(jump => jump.textContent), [title]);
+  }
+  assert.ok(topics().slice(4).every(topic => topic.open !== true), "a jump leaves disclosures closed");
+  for (const button of findAll(help(), node => node.getAttribute?.("data-acp-focus")?.startsWith("agy:copy-"))) button.click();
+  await f.settle();
+  const connect = "/opt/codex-desktop/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp agy-connect";
+  assert.deepEqual(copied, [connect + " --terminal-login", connect + " --terminal-login --trusted-host", "agy acp --login",
+    connect + " --trusted-host", "node scripts/acp/agy-owner-connect.mjs --terminal-login"]);
 });
 
 test("the expanded card hides the collapsed summary through CSS", async () => {

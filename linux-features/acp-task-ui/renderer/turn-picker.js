@@ -2171,6 +2171,53 @@ function acpTurnPickerFactory() {
       }
     };
   }
+  // Topic buttons shared by council Help and Antigravity Auth help.
+  function createHelpTopicNav(labelText, ariaLabel, focusPrefix, onOpen) {
+    var nav = el("nav");
+    nav.setAttribute("data-acp-help-jump-rail", "");
+    nav.setAttribute("aria-label", ariaLabel);
+    var navLabel = el("span", labelText);
+    navLabel.setAttribute("data-acp-help-jump-label", "");
+    var navList = el("div");
+    navList.setAttribute("data-acp-help-jump-list", "");
+    nav.append(navLabel, navList);
+    var topics = [];
+    function select(id) {
+      topics.forEach(function (topic) {
+        var selected = topic.id === id ? "true" : "false";
+        topic.jump.setAttribute("aria-current", selected);
+        topic.section.setAttribute("data-acp-help-selected", selected);
+      });
+    }
+    function open(topic) {
+      onOpen(topic.id);
+      select(topic.id);
+      scrollToJumpTarget(helpScroller(topic.section), topic.section);
+      // The jump buttons scroll away with Help, so Tab continues from the topic.
+      topic.heading.focus({ preventScroll: true });
+    }
+    function add(id, title, section, heading) {
+      section.setAttribute("data-acp-help-topic", id);
+      var jump = el("button", title);
+      jump.type = "button";
+      jump.setAttribute("data-acp-help-jump", id);
+      jump.setAttribute("data-acp-focus", focusPrefix + "-jump-" + id);
+      var topic = { id: id, title: title, jump: jump, section: section, heading: heading };
+      jump.addEventListener("click", function () { open(topic); });
+      navList.appendChild(jump);
+      topics.push(topic);
+    }
+    function addSection(id, title) {
+      var section = el("section");
+      var heading = el("h4", title);
+      heading.setAttribute("tabindex", "-1");
+      heading.setAttribute("data-acp-focus", focusPrefix + "-topic-" + id);
+      section.appendChild(heading);
+      add(id, title, section, heading);
+      return section;
+    }
+    return { nav: nav, topics: topics, select: select, open: open, add: add, addSection: addSection };
+  }
   function createAgyAuthHelp(state) {
     var help = el("details");
     help.setAttribute("data-acp-agy-auth-help", "");
@@ -2183,21 +2230,33 @@ function acpTurnPickerFactory() {
     content.setAttribute("data-acp-agy-auth-content", "");
     content.appendChild(el("p", "Run the command for your access mode in a terminal and follow the sign-in prompts. Then check eligibility or refresh models."));
 
+    var topicNav = createHelpTopicNav("Auth help topics", "Antigravity Auth help topics navigation", "agy:auth-help",
+      function (id) { state.activeAgyAuthTopic = id; });
+    content.appendChild(topicNav.nav);
+
+    function appendCommandTopic(id, label, command, focusId) {
+      var section = topicNav.addSection(id, label);
+      appendCommandRow(section, label, command, focusId);
+      content.appendChild(section);
+    }
     function appendCommand(parent, label, command, focusId) {
       var line = el("div");
       line.appendChild(el("div", label));
+      appendCommandRow(line, label, command, focusId);
+      parent.appendChild(line);
+    }
+    function appendCommandRow(parent, label, command, focusId) {
       var commandRow = el("div");
       commandRow.setAttribute("data-acp-council-setup-command", "");
       commandRow.appendChild(el("code", command));
       commandRow.appendChild(createHelpCopyButton(command, "⧉", focusId, "Copy command for " + label));
-      line.appendChild(commandRow);
-      parent.appendChild(line);
+      parent.appendChild(commandRow);
     }
     var connectCommand = "/opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp agy-connect";
-    appendCommand(content, "Sandbox profile terminal sign-in", connectCommand + " --terminal-login", "agy:copy-sandbox-login");
-    appendCommand(content, "Trusted full host CLI terminal sign-in", connectCommand + " --terminal-login --trusted-host", "agy:copy-trusted-cli-login");
-    appendCommand(content, "Normal CLI sign-in for model listing", "agy acp --login", "agy:copy-cli-login");
-    appendCommand(content, "Standalone ACP server on Trusted full host", connectCommand + " --trusted-host", "agy:copy-trusted-login");
+    appendCommandTopic("sandbox", "Sandbox profile terminal sign-in", connectCommand + " --terminal-login", "agy:copy-sandbox-login");
+    appendCommandTopic("trusted-cli", "Trusted full host CLI terminal sign-in", connectCommand + " --terminal-login --trusted-host", "agy:copy-trusted-cli-login");
+    appendCommandTopic("cli", "Normal CLI sign-in for model listing", "agy acp --login", "agy:copy-cli-login");
+    appendCommandTopic("trusted-server", "Standalone ACP server on Trusted full host", connectCommand + " --trusted-host", "agy:copy-trusted-login");
 
     var how = el("details");
     how.open = state.agyAuthExplanationOpen === true;
@@ -2218,6 +2277,8 @@ function acpTurnPickerFactory() {
     explanation.appendChild(terms);
     how.appendChild(explanation);
     content.appendChild(how);
+    // A jump focuses the disclosure's own summary and leaves it open or closed.
+    topicNav.add("how", "How it works", how, howSummary);
     var contributors = el("details");
     contributors.setAttribute("data-acp-agy-contributors", "");
     contributors.open = state.agyAuthContributorsOpen === true;
@@ -2230,6 +2291,8 @@ function acpTurnPickerFactory() {
       "node scripts/acp/agy-owner-connect.mjs --terminal-login", "agy:copy-source-login");
     contributors.append(contributorsSummary, contributorCommands);
     content.appendChild(contributors);
+    topicNav.add("contributors", "Contributors", contributors, contributorsSummary);
+    topicNav.select(state.activeAgyAuthTopic || "sandbox");
     help.appendChild(content);
     return help;
   }
@@ -2274,7 +2337,7 @@ function acpTurnPickerFactory() {
         link.setAttribute("data-acp-focus", "council-help-step-" + index + "-" + linkIndex);
         link.setAttribute("aria-label", "Go to " + title);
         link.addEventListener("click", function () {
-          openTopic(topics.find(function (topic) { return topic.title === title; }));
+          topicNav.open(topicNav.topics.find(function (topic) { return topic.title === title; }));
         });
         links.appendChild(link);
       });
@@ -2283,45 +2346,11 @@ function acpTurnPickerFactory() {
     });
     firstTime.appendChild(steps);
     content.appendChild(firstTime);
-    var nav = el("nav");
-    nav.setAttribute("data-acp-help-jump-rail", "");
-    nav.setAttribute("aria-label", "Help topics navigation");
-    var navLabel = el("span", "Help topics");
-    navLabel.setAttribute("data-acp-help-jump-label", "");
-    var navList = el("div");
-    navList.setAttribute("data-acp-help-jump-list", "");
-    nav.append(navLabel, navList);
-    content.appendChild(nav);
-    var topics = [];
-    function selectTopic(id) {
-      topics.forEach(function (topic) {
-        var selected = topic.id === id ? "true" : "false";
-        topic.jump.setAttribute("aria-current", selected);
-        topic.section.setAttribute("data-acp-help-selected", selected);
-      });
-    }
-    function openTopic(topic) {
-      state.activeHelpTopic = topic.id;
-      selectTopic(topic.id);
-      scrollToJumpTarget(helpScroller(topic.section), topic.section);
-      // The jump buttons scroll away with Help, so Tab continues from the topic.
-      topic.heading.focus({ preventScroll: true });
-    }
+    var topicNav = createHelpTopicNav("Help topics", "Help topics navigation", "council-help",
+      function (id) { state.activeHelpTopic = id; });
+    content.appendChild(topicNav.nav);
     function addTopic(id, title) {
-      var section = el("section");
-      section.setAttribute("data-acp-help-topic", id);
-      var heading = el("h4", title);
-      heading.setAttribute("tabindex", "-1");
-      heading.setAttribute("data-acp-focus", "council-help-topic-" + id);
-      section.appendChild(heading);
-      var jump = el("button", title);
-      jump.type = "button";
-      jump.setAttribute("data-acp-help-jump", id);
-      jump.setAttribute("data-acp-focus", "council-help-jump-" + id);
-      var topic = { id: id, title: title, jump: jump, section: section, heading: heading };
-      jump.addEventListener("click", function () { openTopic(topic); });
-      navList.appendChild(jump);
-      topics.push(topic);
+      var section = topicNav.addSection(id, title);
       content.appendChild(section);
       return section;
     }
@@ -2352,7 +2381,7 @@ function acpTurnPickerFactory() {
       addCopyRow(section, "code", entry[1], "Copy command", "council-help-copy-" + index,
         "Copy command for " + entry[0].toLowerCase());
     });
-    selectTopic(state.activeHelpTopic || "setup");
+    topicNav.select(state.activeHelpTopic || "setup");
     return content;
   }
   // Classic scrolls its details element, New its section list, and the
@@ -7358,12 +7387,20 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]){box-sizing:border-box;width:50%;min-width:min(100%,15rem);padding:8px 12px;border:1px solid var(--acp-border);border-radius:8px}" +
       "@container (max-width:620px){[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]){width:100%}}" +
       "[data-codex-acp-turn-picker] [data-acp-model-choice-header] > [data-acp-model-choice-summary]:first-child{flex:1 1 15rem}" +
-      "[data-codex-acp-turn-picker] [data-acp-model-choice-summary] > [data-acp-choice-access-workspace]{width:100%;max-width:26rem}" +
-      "@container (max-width:620px){[data-codex-acp-turn-picker] [data-acp-model-choice-summary] > [data-acp-choice-access-workspace]{max-width:none}}" +
+      "[data-codex-acp-turn-picker] [data-acp-model-choice-summary] > [data-acp-choice-access-workspace]{width:100%}" +
+      // The preview takes half of the card's content width. The summary box is
+      // dissolved so its settings row can still use the full width below.
+      "@container (min-width:621px){" +
+        "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child){display:grid;grid-template-columns:50% minmax(0,1fr);row-gap:0;align-items:start}" +
+        "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) > [data-acp-model-choice-summary]{display:contents}" +
+        "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) > [data-acp-model-choice-actions]{grid-area:1/2;justify-self:end}" +
+        "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) [data-acp-choice-access-workspace]{grid-area:1/1}" +
+        "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) [data-acp-choice-settings-summary]{grid-area:2/1/auto/-1}" +
+      "}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-summary] > [data-acp-choice-settings-summary]{box-sizing:border-box;width:fit-content;max-width:100%;padding:9px 12px;border:1px solid var(--acp-border);border-radius:8px}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-settings-label]{color:var(--acp-muted);margin-inline-end:3px}" +
       "[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]) > span{display:block;padding:3px 0}" +
-      "[data-codex-acp-turn-picker] [data-acp-choice-access-workspace] > [data-acp-choice-heading]{display:block;padding:3px 0}" +
+      "[data-codex-acp-turn-picker] [data-acp-choice-access-workspace] > [data-acp-choice-heading]{display:block;padding:3px 0;font-size:.94rem}" +
       "[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]) > :is(span,[data-acp-choice-heading]) + span{border-top:1px dotted var(--acp-border)}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-summary-path]{overflow-wrap:anywhere}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-summary-path] > span{display:block}" +
@@ -7485,8 +7522,12 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] [data-acp-classic-next-summary]>[data-acp-expanded-council-source]{margin:0;color:light-dark(#075985,#7dd3fc);font-weight:600}" +
       "[data-codex-acp-turn-picker] [data-acp-classic-next-summary]>[data-acp-turn-status]{flex:1 1 16rem;min-width:0}" +
       "[data-codex-acp-turn-picker] [data-acp-council-setup-command]{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}" +
-      "[data-codex-acp-turn-picker] [data-acp-agy-auth-help]{margin-block:8px;padding:8px 10px;border:1px solid var(--acp-border);border-radius:8px}" +
-      "[data-codex-acp-turn-picker] [data-acp-agy-auth-help] summary{position:static;cursor:pointer;color:var(--acp-accent);font-weight:650}" +
+      "[data-codex-acp-turn-picker] details[data-acp-agy-auth-help]{margin-block:8px;padding:8px 10px;max-block-size:none;overflow:visible;scrollbar-gutter:auto;border:1px solid var(--acp-accent);border-radius:8px}" +
+      "[data-codex-acp-turn-picker] [data-acp-agy-auth-help] details[data-acp-help-topic]{box-sizing:border-box;min-width:0;padding:12px 14px;max-block-size:none;overflow:visible;scrollbar-gutter:auto;border:1px solid var(--acp-overview-subborder);border-radius:10px;background:var(--acp-overview-subbg)}" +
+      "[data-codex-acp-turn-picker] [data-acp-agy-auth-help] details[data-acp-help-topic][data-acp-help-selected=true]{border-color:light-dark(#6e4c0e,#e8cf86)}" +
+      "[data-codex-acp-turn-picker] [data-acp-agy-auth-help] summary:focus-visible{outline:2px solid light-dark(#1d4ed8,#7dd3fc);outline-offset:2px}" +
+      // The open-disclosure summary bleeds over its box edge; keep these borders whole.
+      "[data-codex-acp-turn-picker] details[data-acp-agy-auth-help] summary{position:static;margin:0;padding:0;background:none;cursor:pointer;color:var(--acp-accent);font-weight:650}" +
       "[data-codex-acp-turn-picker] [data-acp-agy-auth-content]{display:grid;gap:8px;padding-block-start:8px;min-width:0}" +
       "[data-codex-acp-turn-picker] [data-acp-agy-auth-content] p{margin:0}" +
       "[data-codex-acp-turn-picker] [data-acp-agy-auth-content] [data-acp-council-setup-command]{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;margin-block-start:6px}" +
@@ -7497,22 +7538,22 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] [data-acp-help-copy-feedback]{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px}" +
       "[data-codex-acp-turn-picker] [data-acp-help-copy-feedback] output{font-size:.85em}" +
     "[data-codex-acp-turn-picker] [data-acp-council-command-help]{display:grid;gap:12px;min-width:0}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help] h4,[data-codex-acp-turn-picker] [data-acp-council-command-help] p{margin:0}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help]>section{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:12px 14px;border:1px solid var(--acp-overview-subborder);border-radius:10px;background:var(--acp-overview-subbg)}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help]>section[data-acp-help-selected=true]{border-color:light-dark(#6e4c0e,#e8cf86)}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help]>section>h4{font-size:.9rem;font-weight:700;line-height:1.35;color:var(--acp-accent);overflow-wrap:anywhere}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help] code{direction:ltr;text-align:left}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help] p{unicode-bidi:plaintext}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-jump-rail]{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:9px 11px;border:1px solid light-dark(#abc5e2,#496788);border-radius:12px;background:light-dark(#eaf2fa,#1d2836)}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) h4,[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) p{margin:0}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content])>section{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:12px 14px;border:1px solid var(--acp-overview-subborder);border-radius:10px;background:var(--acp-overview-subbg)}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content])>section[data-acp-help-selected=true]{border-color:light-dark(#6e4c0e,#e8cf86)}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content])>section>h4{font-size:.9rem;font-weight:700;line-height:1.35;color:var(--acp-accent);overflow-wrap:anywhere}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) code{direction:ltr;text-align:left}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) p{unicode-bidi:plaintext}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) [data-acp-help-jump-rail]{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:9px 11px;border:1px solid light-dark(#abc5e2,#496788);border-radius:12px;background:light-dark(#eaf2fa,#1d2836)}" +
     "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-steps]{display:grid;gap:12px;min-width:0;margin:0;padding-inline-start:1.5rem;list-style:decimal}" +
     "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-steps]>li>*{margin-block-end:6px}" +
     "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-steps]>li>[data-acp-help-jump-list]{margin-block-end:0}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-jump-label]{padding-bottom:6px;border-bottom:1px solid light-dark(#dbe2ec,rgba(238,242,246,.14));font-size:13.5px;font-weight:700;line-height:1.3;color:light-dark(#111827,#eef2f6)}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-jump-list]{display:flex;flex-wrap:wrap;align-items:center;gap:5px;min-width:0}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) [data-acp-help-jump-label]{padding-bottom:6px;border-bottom:1px solid light-dark(#dbe2ec,rgba(238,242,246,.14));font-size:13.5px;font-weight:700;line-height:1.3;color:light-dark(#111827,#eef2f6)}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) [data-acp-help-jump-list]{display:flex;flex-wrap:wrap;align-items:center;gap:5px;min-width:0}" +
     // Outranks the New view's generic section-button rule.
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help] :is([data-acp-help-jump-rail],[data-acp-help-steps]) [data-acp-help-jump-list] :is([data-acp-help-jump],[data-acp-help-step-jump]){display:inline-flex;align-items:center;max-width:100%;min-height:28px;padding:3px 11px;border:1.2px solid var(--acp-overview-subborder);border-radius:999px;background:var(--acp-overview-subbg);color:var(--acp-muted);font-size:11.5px;font-weight:600;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help] [data-acp-help-jump-rail] [data-acp-help-jump-list] [data-acp-help-jump][aria-current=true]{border-color:light-dark(#a47b27,#9b7c32);background:light-dark(#fcf5e2,rgba(214,173,99,.14));color:light-dark(#6e4c0e,#e8cf86);font-weight:700}" +
-    "[data-codex-acp-turn-picker] [data-acp-council-command-help] :is([data-acp-help-jump],[data-acp-help-step-jump],h4):focus-visible{outline:2px solid light-dark(#1d4ed8,#7dd3fc);outline-offset:2px}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) :is([data-acp-help-jump-rail],[data-acp-help-steps]) [data-acp-help-jump-list] :is([data-acp-help-jump],[data-acp-help-step-jump]){display:inline-flex;align-items:center;max-width:100%;min-height:28px;padding:3px 11px;border:1.2px solid var(--acp-overview-subborder);border-radius:999px;background:var(--acp-overview-subbg);color:var(--acp-muted);font-size:11.5px;font-weight:600;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) [data-acp-help-jump-rail] [data-acp-help-jump-list] [data-acp-help-jump][aria-current=true]{border-color:light-dark(#a47b27,#9b7c32);background:light-dark(#fcf5e2,rgba(214,173,99,.14));color:light-dark(#6e4c0e,#e8cf86);font-weight:700}" +
+    "[data-codex-acp-turn-picker] :is([data-acp-council-command-help],[data-acp-agy-auth-content]) :is([data-acp-help-jump],[data-acp-help-step-jump],h4):focus-visible{outline:2px solid light-dark(#1d4ed8,#7dd3fc);outline-offset:2px}" +
       "[data-codex-acp-turn-picker] [data-acp-council-setup-command]>code{overflow-wrap:anywhere;user-select:text;flex:1 1 24rem;min-width:0;padding:6px 8px;background:light-dark(#f0eadc,#2b2417);border-radius:6px;color:CanvasText}" +
       "[data-codex-acp-turn-picker] [data-acp-agy-auth-content] [data-acp-council-setup-command]>code{color:var(--acp-accent)}" +
       "[data-codex-acp-turn-picker] [data-acp-help-topic] [data-acp-council-setup-command]>p{overflow-wrap:anywhere;user-select:text;flex:1 1 24rem;min-width:0;padding:6px 8px;background:var(--acp-control);border-radius:6px}" +

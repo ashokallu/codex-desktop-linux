@@ -89,6 +89,45 @@ export function mcodeInstallPaths(home = os.homedir(), node = null, cliRoot = nu
     credential: path.join(home, '.minimax/auth/prod/en/mcode-public/auth.json') };
 }
 
+async function resolveMcodeVendorNode(releaseRoot) {
+  const repair = 'Re-run the Mcode installer to repair this installation.';
+  let pinned;
+  try {
+    const launcher = await open(path.join(releaseRoot, '.mcode-launcher'),
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    try {
+      const info = await launcher.stat();
+      const bytes = Buffer.alloc(8192);
+      if (!info.isFile() || !(info.mode & 0o111) || info.size >= bytes.length)
+        throw Error('Invalid vendor launcher file');
+      const { bytesRead } = await launcher.read(bytes);
+      if (bytesRead !== info.size) throw Error('Vendor launcher changed while reading');
+      const lines = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+        .decode(bytes.subarray(0, bytesRead)).trimEnd().split('\n');
+      // Recognize the installed launcher as data. Its root and exec must bind
+      // the literal Node path to this release's CLI without evaluating shell.
+      const [shebang, settings, root, assignment, guard, diagnostic, exit, end, exec] = lines;
+      pinned = /^node='(\/[^'\x00-\x1f\x7f]*)'$/u.exec(assignment)?.[1];
+      if (!pinned || path.basename(pinned) !== 'node' || lines.length !== 9 ||
+          shebang !== '#!/bin/sh' || settings !== 'set -eu' ||
+          root !== 'root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)' ||
+          guard !== 'if [ ! -x "$node" ]; then' ||
+          !/^  printf "%s\\n"(?: "(?:[^"\\`$]|\$node)*")+ >&2$/u.test(diagnostic) ||
+          exit !== '  exit 127' || end !== 'fi' ||
+          exec !== 'exec "$node" "$root/lib/node_modules/@minimax-ai/code/cli.js" "$@"')
+        throw Error('Unsupported vendor launcher format');
+    } finally { await launcher.close(); }
+  } catch {
+    throw Error(`Mcode vendor runtime launcher is missing or invalid. ${repair}`);
+  }
+  try {
+    const node = await realpath(pinned);
+    const info = await lstat(node);
+    if (info.isFile() && (info.mode & 0o111)) return node;
+  } catch { /* Report the same repair for an inaccessible runtime. */ }
+  throw Error(`Mcode vendor-pinned Node runtime is missing or not executable. ${repair}`);
+}
+
 // Resolve the installed executable to its package, without retaining a copy.
 // The vendor launcher selects a release through its current pointer; npm
 // launchers resolve directly into the package tree.
@@ -96,13 +135,15 @@ export async function resolveMcodeSystemInstall(home = os.homedir(), env = proce
   const command = await resolveSystemExecutable('mcode', { home, env });
   const vendorRoot = path.join(home, '.minimax-code');
   let cliRoot = null;
+  let vendorReleaseRoot = null;
   if (command === path.join(vendorRoot, 'bin/mcode')) {
     const release = (await readFile(path.join(vendorRoot, 'current'), 'utf8')).trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(release) || release === '..')
       throw Error('Mcode system release pointer is invalid');
     const releases = await realpath(path.join(vendorRoot, 'releases'));
-    cliRoot = await realpath(path.join(releases, release, 'lib/node_modules/@minimax-ai/code'));
-    if (!cliRoot.startsWith(releases + path.sep)) throw Error('Mcode system release escapes its install directory');
+    vendorReleaseRoot = path.join(releases, release);
+    cliRoot = await realpath(path.join(vendorReleaseRoot, 'lib/node_modules/@minimax-ai/code'));
+    if (!cliRoot.startsWith(vendorReleaseRoot + path.sep)) throw Error('Mcode system release escapes its install directory');
   } else {
     let current = path.dirname(command);
     for (let depth = 0; depth < 10 && current !== path.dirname(current); depth++, current = path.dirname(current)) {
@@ -117,7 +158,8 @@ export async function resolveMcodeSystemInstall(home = os.homedir(), env = proce
   await assertSandboxRootExcludesHome(cliRoot, home, 'Mcode CLI');
   const pkg = JSON.parse(await readFile(packageFile, 'utf8'));
   if (pkg?.name !== '@minimax-ai/code') throw Error('Mcode system package is invalid');
-  const node = await resolveSystemExecutable('node', { home, env });
+  const node = vendorReleaseRoot ? await resolveMcodeVendorNode(vendorReleaseRoot) :
+    await resolveSystemExecutable('node', { home, env });
   const bwrap = await resolveSystemExecutable('bwrap', { home, env });
   let socat;
   try { socat = await resolveSystemExecutable('socat', { home, env }); }

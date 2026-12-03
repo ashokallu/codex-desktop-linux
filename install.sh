@@ -147,11 +147,6 @@ verify_clean_asar_preserved() {
     for archive in app.asar webview.asar; do
         upstream_asar="$upstream_resources/$archive"
         output_asar="$output_resources/$archive"
-        if [ "$archive" = webview.asar ] &&
-            [ ! -e "$upstream_asar" ] && [ ! -L "$upstream_asar" ] &&
-            [ ! -e "$output_asar" ] && [ ! -L "$output_asar" ]; then
-            continue
-        fi
         [ -f "$upstream_asar" ] && [ ! -L "$upstream_asar" ] &&
             [ -f "$output_asar" ] && [ ! -L "$output_asar" ] ||
             error "Default build must retain a regular resources/$archive; refusing candidate"

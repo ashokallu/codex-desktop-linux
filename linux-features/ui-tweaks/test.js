@@ -1229,7 +1229,7 @@ test("feature settings override the tracked defaults through features.json", () 
     const fontSizeFixture = createUiFontSizeExtractedApp();
     try {
       const result = uiFontSizeDescriptor.apply(fontSizeFixture.extractedDir, {});
-      assert.equal(result.changed, 8);
+      assert.equal(result.changed, EXPECTED_FONT_SIZE_BUNDLE_COUNT);
       for (const target of fontSizeFixture.targets) {
         assert.match(fs.readFileSync(target, "utf8"), /(?:max:|=)32\/\*/);
       }

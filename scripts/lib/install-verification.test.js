@@ -143,6 +143,7 @@ test("local input retains architecture, control, and payload checks", (t) => {
   for (const [options, message] of [
     [{ packageName: "other" }, /package name must be 'chatgpt'/],
     [{ architecture: "armv7l" }, /Unsupported architecture/],
+    [{ missingPayload: "resources/webview.asar" }, /must contain a regular resources\/webview\.asar/],
     [{ missingPayload: "resources/codex" }, /missing bundled codex/],
   ]) {
     const f = fixture(t, options);
@@ -206,7 +207,7 @@ test("real transactional install and rebuild verify local inputs without prompti
       CODEX_INSTALL_TRANSACTION_ACTIVE: "0",
     } }, [f.file]);
     assert.notEqual(result.status, 0, "the fixture forces a later ASAR-tool failure");
-    assert.match(result.output, /Extracting a temporary app\.asar copy/);
+    assert.match(result.output, /Extracting temporary application archives/);
     assert.doesNotMatch(result.output, /\[y\/N\]/);
     assert.equal(fs.readFileSync(path.join(app, "previous-app"), "utf8"), "preserve me");
     assert.equal(fs.existsSync(path.join(app, "ChatGPT")), false);

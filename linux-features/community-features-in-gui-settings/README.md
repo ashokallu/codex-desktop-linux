@@ -51,8 +51,9 @@ removes the section. It creates no user data and needs no cleanup.
 
 ### Gentoo
 
-Rosterloom does not support Gentoo. The inherited ebuild embeds the catalog in
-the ASAR. The feature has no Portage runtime dependency or update-builder hook.
+The catalog is embedded in `resources/webview.asar`, the official renderer
+archive. Rosterloom does not support Gentoo. The inherited ebuild adds no
+Portage runtime dependency or update-builder hook.
 
 ## UI and data
 

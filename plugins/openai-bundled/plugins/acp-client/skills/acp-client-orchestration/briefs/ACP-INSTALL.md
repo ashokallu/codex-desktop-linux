@@ -95,12 +95,12 @@ full host. For the standalone ACP server on Trusted full host, add
 ### Claude Code: `claude-code`
 
 - Needs both `claude` and the `claude-agent-acp` adapter.
-- Tested: CLI `2.1.334`, adapter `0.114.0`.
+- Tested: CLI `2.1.335`, adapter `0.114.0`.
 - Vendors: [Claude Code](https://code.claude.com/docs/en/setup),
   [adapter](https://github.com/agentclientprotocol/claude-agent-acp).
 
 ```bash
-curl -fsSL https://claude.ai/install.sh | bash -s 2.1.334
+curl -fsSL https://claude.ai/install.sh | bash -s 2.1.335
 npm install --global @agentclientprotocol/claude-agent-acp@0.114.0
 ```
 
@@ -128,11 +128,11 @@ npm install --global @deepseek-ai/dsh@0.2.2-rc.5
 ### Grok Build: `grok-build`
 
 - Needs `grok`. No separate adapter.
-- Tested: CLI `1.0.98`.
+- Tested: CLI `1.0.100`.
 - Vendor: [Grok Build](https://github.com/xai-org/grok-build).
 
 ```bash
-npm install --global @xai-official/grok@1.0.98
+npm install --global @xai-official/grok@1.0.100
 ```
 
 ### MiniMax Code: `mcode`
@@ -182,11 +182,11 @@ npm install --global @muse-code/sdk@1.4.25
 
 - Needs `opencode`. No separate adapter. Model discovery runs the installed
   `opencode models` command as your desktop user.
-- Tested: CLI `2.4.3`.
+- Tested: CLI `2.4.4`.
 - Vendor: [OpenCode](https://opencode.ai/docs/).
 
 ```bash
-npm install --global @opencode/cli@2.4.3
+npm install --global @opencode/cli@2.4.4
 ```
 
 ### Pi: `pi`
@@ -204,21 +204,21 @@ npm install --global pi-acp@0.0.35
 ### Qwen Code: `qwen-code`
 
 - Needs `qwen`. ACP support is part of the CLI.
-- Tested: CLI `0.29.1`.
+- Tested: CLI `0.29.3`.
 - Vendor: [Qwen Code](https://github.com/QwenLM/qwen-code).
 
 ```bash
-npm install --global @qwen-code/qwen-code@0.29.1
+npm install --global @qwen-code/qwen-code@0.29.3
 ```
 
 ### Mistral Vibe: `vibe`
 
 - Needs `vibe-acp`. The Vibe package supplies both `vibe` and `vibe-acp`.
-- Tested: CLI `3.1.5`.
+- Tested: CLI `3.2.0`.
 - Vendor: [Mistral Vibe](https://github.com/mistralai/mistral-vibe).
 
 ```bash
-uv tool install 'mistral-vibe==3.1.5'
+uv tool install 'mistral-vibe==3.2.0'
 ```
 
 ## Retry eligibility

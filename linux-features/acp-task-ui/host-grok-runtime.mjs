@@ -17,10 +17,10 @@ import { pathToFileURL } from "node:url";
 
 const execFileAsync = promisify(execFile);
 // Tested baseline, used only for the version-drift indicator.
-export const CLI_VERSION = "1.0.98";
+export const CLI_VERSION = "1.0.100";
 // The fallback identity is the tested Linux x86-64 executable. Live routes
 // bind the digest observed from the installed executable on this machine.
-export const CLI_SHA256 = "60e9ae9afbe0f06ed154877593a31a26460b6bc61374ebab1ec1009261c5b0aa";
+export const CLI_SHA256 = "0d124621fd4e6fa9267fb9983779c037d9df0a4b47b0acc23724c9cae5924cba";
 const WORKSPACE = "/workspace";
 const PROXY_PORT = 38121;
 

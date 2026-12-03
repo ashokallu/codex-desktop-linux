@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,8 @@ import vm from 'node:vm';
 import { createChildTaskStore } from './child-task-store-v2.mjs';
 import { createChildTransferLedger } from './host-child-transfer-ledger.mjs';
 import { createAcpChildTaskHost } from './host-child-task-service.mjs';
+import { loadProjectCouncilDefaults } from './host-council-defaults.mjs';
+import { dispatchNative } from './host-native-dispatch.mjs';
 import { catalogSelectionRefused, beforeTransportRefusal } from './host-catalog-lease.mjs';
 import { createTrustedHostRoutes, trustedWorkspaceIdentity } from './host-trusted-host-access.mjs';
 import { createTrustedHostScopeManager } from './host-trusted-host-scopes.mjs';
@@ -17,6 +19,7 @@ import { createTrustedHostScopeManager } from './host-trusted-host-scopes.mjs';
 const require = createRequire(import.meta.url);
 const { rendererBridgeSource } = require('./host-renderer-bridge.js');
 const { ROUTES } = require('./host-main-bridge.js');
+const { coreIngress, mcpIngress, observeMcpSource } = require('./host-native-origin.js');
 
 const HASH = 'a'.repeat(64);
 const models = ['first', 'second', 'ordinary', 'opus[1m]'].map(id => ({ id, label: id,
@@ -28,13 +31,14 @@ const hostChoice = modelId => ({ agentKind: 'test-agent', modelId, effortId: 'hi
   accessMode: 'trusted-full-host', routeId: 'test-host' });
 
 async function fixture(t, targetModes = ['read-only', 'isolated-worktree', 'current-branch'],
-  hostOptionsFactory = null, roles = {}, directBranch = false) {
+  hostOptionsFactory = null, adapterOptions = {}, directBranch = false) {
+  const { kind = 'test-agent', ...roles } = adapterOptions;
   const root = await mkdtemp(path.join(os.tmpdir(), 'multi-host-selection-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q', root]);
   const stateRoot = path.join(root, 'state');
   const routes = createTrustedHostRoutes();
-  routes.register('test-agent', { routeId: 'test-host', accessModes: ['trusted-full-host'],
+  routes.register(kind, { routeId: 'test-host', accessModes: ['trusted-full-host'],
     runtimeDigest: HASH, launchReady: true, runtimeDescriptor: { runtimeDigest: HASH } });
   const hostOptions = hostOptionsFactory === null ? {} : await hostOptionsFactory(stateRoot);
   const service = createAcpChildTaskHost({ rootDir: stateRoot, trustedHostRoutes: routes,
@@ -43,10 +47,10 @@ async function fixture(t, targetModes = ['read-only', 'isolated-worktree', 'curr
   const sessions = [];
   const controls = { preflightError: null, startupError: null, onCreate: null, sendResult: null,
     sendGate: null, checkoutPathOverride: null, prompts: [], checkTrustedResolver: false, resolveTrusted: null };
-  service.registerCheckoutWriterProver('test-agent', async () => ({ verified: true,
+  service.registerCheckoutWriterProver(kind, async () => ({ verified: true,
     writerId: 'writer-1', checkoutPath: controls.checkoutPathOverride ?? base.projectRoot,
     headCommit: execFileSync('git', ['-C', base.projectRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() }));
-  service.registerAgentAdapter({ kind: 'test-agent', label: 'Test agent', trustedHost: true,
+  service.registerAgentAdapter({ kind, label: 'Test agent', trustedHost: true,
     trustedHostTargetModes: targetModes,
     role: { roleId: 'test-readonly' }, readOnlyRole: { roleId: 'test-readonly' },
     worktreeRole: { roleId: 'test-worktree' }, nativeCurrentBranchRole: { roleId: 'test-checkout' },
@@ -63,7 +67,7 @@ async function fixture(t, targetModes = ['read-only', 'isolated-worktree', 'curr
       if (controls.startupError) throw controls.startupError;
       sessions.push({ model: selection.modelId, host: trustedHost != null });
       return { sessionId: 'session-' + childId, connectionId: 'connection-' + childId,
-        jobId: 'job-1', provider: 'test-agent', model: selection.modelId };
+        jobId: 'job-1', provider: kind, model: selection.modelId };
     },
     resumeSession: async ({ childId, sessionId, selection, trustedHost }) => {
       sessions.push({ model: selection.modelId, host: trustedHost != null, resumed: true });
@@ -72,7 +76,7 @@ async function fixture(t, targetModes = ['read-only', 'isolated-worktree', 'curr
         assert.equal(controls.resolveTrusted(), trustedHost.selection);
       }
       return { sessionId, connectionId: 'connection-' + childId,
-        jobId: 'job-1', provider: 'test-agent', model: selection.modelId };
+        jobId: 'job-1', provider: kind, model: selection.modelId };
     },
     sendMessage: async ({ childId, text }) => {
       controls.prompts.push(text);
@@ -83,7 +87,7 @@ async function fixture(t, targetModes = ['read-only', 'isolated-worktree', 'curr
     },
     cancel: async ({ jobId }) => ({ cancelled: true, reconciled: true, jobId, descendants: [] }),
     shutdown: async () => ({ confirmedEmpty: true }) });
-  const base = { conversationId: 'task', projectRoot: root, agentKinds: ['test-agent'], diagnostics: [] };
+  const base = { conversationId: 'task', projectRoot: root, agentKinds: [kind], diagnostics: [] };
   return { service, sessions, base, controls, routes, root, stateRoot };
 }
 
@@ -412,7 +416,7 @@ test('owner-panel bridge preserves the project for a trusted-host read-only send
 async function waitForCondition(predicate, label, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (predicate()) return;
+    if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error("timed out waiting for " + label);
@@ -726,6 +730,123 @@ test('a trusted isolated-worktree dispatch and follow-up preserve the retained t
   // A follow-up reuses the live session (no duplicate launch).
   assert.equal(sessions.length, 1);
   assert.ok(sessions.every(row => row.host === true), 'the retained tuple ran on the trusted route');
+});
+
+test('independent native settled trusted-host starts bind while a same-child send stays queued', async t => {
+  const kind = 'codex-acp', targetMode = 'isolated-worktree';
+  const { service, sessions, base, controls, root, stateRoot } = await fixture(t, [targetMode], null, { kind });
+  const threadId = randomUUID(), turnId = randomUUID();
+  const role = 'code-reviewer';
+  const modelIds = ['first', 'second'];
+  const seats = modelIds.map(model => ({ agent: kind, model, 'reasoning-effort': 'high' }));
+  const roles = Object.fromEntries(['investigator', 'planner', 'architect', 'workhorse', 'critic', role]
+    .map(name => [name, { quorum: 1, width: name === role ? 2 : 1, seats: name === role ? seats : seats.slice(0, 1) }]));
+  const council = path.join(root, '.codex-council');
+  await mkdir(council);
+  await writeFile(path.join(council, 'config.jsonc'), JSON.stringify({ version: 2, roles }));
+  await writeFile(path.join(council, role + '.md'), `---\nrole: ${role}\n---\nBounded fixture review.\n`);
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+  git('add', '.codex-council');
+  git('commit', '-qm', 'fixture checkout');
+  const sourceRevision = git('rev-parse', 'HEAD');
+  const { turnPolicy } = await loadProjectCouncilDefaults({ projectRoot: root });
+  const draft = { ...base, conversationId: threadId, agentConfigs: modelIds.map(id => ({ ...config(id, targetMode), kind })),
+    trustedHosts: modelIds.map(id => ({ ...hostChoice(id), agentKind: kind })),
+    councilPreferences: { version: 1, revision: turnPolicy.revision, rankWorkhorses: false,
+      parallelAgents: Object.fromEntries(Object.keys(roles).map(name => [name, name === role ? 2 : 0])) } };
+  const prepared = await service.prepareGrant(draft);
+  assert.equal(prepared.ok, true, prepared.error);
+  const committed = await service.grantCommit({ ...draft, threadId, turnId, intentId: prepared.json.intentId });
+  assert.equal(committed.ok, true, committed.error);
+
+  const turn = { id: turnId, status: 'inProgress', items: [] };
+  const connection = { hostId: 'local', connection: {}, disposed: false, isLocalAppServerConnection: () => true,
+    captureRequestLifetime: () => () => {}, registerInternalNotificationHandler: () => () => {},
+    readThread: async () => ({ id: threadId, cwd: root, turns: [turn] }) };
+  observeMcpSource(connection, { method: 'turn/started', params: { threadId, turn } });
+  const calls = [];
+  function send(modelId, message, overrides = {}) {
+    const callId = randomUUID();
+    const args = { agent_kind: kind, model_id: modelId, effort_id: 'high', target_mode: targetMode,
+      message, completion: 'settled', council_role: role, phase_id: 'concurrency-fixture',
+      source_revision: sourceRevision, purpose_label: '[code-reviewer] Fixture review',
+      intent_id: 'parallel_' + (calls.length + 1), write_scope: { prefixes: ['reviews/' + modelId] }, ...overrides };
+    const item = { type: 'mcpToolCall', id: callId, server: 'codex_app',
+      tool: 'acp_send_child_task', status: 'inProgress', arguments: structuredClone(args) };
+    turn.items.push(item);
+    observeMcpSource(connection, { method: 'item/started', params: { threadId, turnId, item } });
+    const response = mcpIngress(() => connection, { callerSource: 'codex', hostId: 'local',
+      params: { namespace: item.server, tool: item.tool, threadId, turnId, callId, arguments: args } },
+    new AbortController().signal, (origin, input, witnesses) => dispatchNative(service, origin, input, witnesses), coreIngress)
+      .then(frame => JSON.parse(frame.contentItems[0].text));
+    calls.push(response);
+    return response;
+  }
+
+  const store = createChildTaskStore({ rootDir: stateRoot });
+  const ledger = createChildTransferLedger({ rootDir: stateRoot });
+  const hasPrompt = message => controls.prompts.some(text => text.includes(message));
+  const { resolve: release, promise: gate } = Promise.withResolvers();
+  controls.sendGate = gate;
+  try {
+    let firstResult;
+    const first = send('first', 'first prompt').then(result => { firstResult = result; return result; });
+    await waitForCondition(() => firstResult !== undefined || hasPrompt('first prompt'), 'the first prompt reaches the held adapter');
+    assert.equal(firstResult === undefined, true, firstResult?.code);
+    // The first invocation already captured the gate. Future prompts can finish.
+    controls.sendGate = null;
+    const { children: [firstRow] } = await store.list({ parentTaskId: threadId });
+    const firstChild = (await store.read({ childId: firstRow.childId })).child;
+    assert.ok(firstChild.binding);
+    assert.equal(firstChild.accessMode, 'trusted-full-host');
+
+    let secondResult;
+    send('second', 'second prompt').then(result => { secondResult = result; });
+    await waitForCondition(() => secondResult !== undefined, 'the independent send settles before release');
+    assert.equal(secondResult.ok, true, secondResult.code);
+    assert.equal(hasPrompt('second prompt'), true);
+    assert.equal(firstResult === undefined, true);
+    const secondChild = (await store.read({ childId: secondResult.childId })).child;
+    assert.equal(secondChild.accessMode, 'trusted-full-host');
+    assert.equal(secondChild.targetMode, targetMode);
+    assert.ok(firstChild.worktree?.path && secondChild.worktree?.path);
+    assert.notEqual(secondChild.worktree.path, firstChild.worktree.path);
+    assert.ok(secondChild.binding?.sessionId);
+    assert.equal(secondChild.binding.sessionId === firstChild.binding.sessionId, false);
+
+    let followUpResult;
+    const followUp = send('first', 'same-child follow-up', { child_id: firstChild.childId })
+      .then(result => { followUpResult = result; return result; });
+    await waitForCondition(async () => {
+      const state = await service.read({ conversationId: threadId, childId: firstChild.childId });
+      return followUpResult !== undefined || state.json?.followUps?.queueLength === 1;
+    }, 'the same-child send is queued during the held prompt');
+    assert.equal(followUpResult === undefined, true, followUpResult?.code);
+    assert.equal(controls.prompts.length, 2);
+    assert.equal(hasPrompt('same-child follow-up'), false);
+    const wrongModel = await send('ordinary', 'ungranted model');
+    assert.equal(wrongModel.ok, false);
+    const wrongTarget = await send('first', 'ungranted branch', { target_mode: 'current-branch' });
+    assert.equal(wrongTarget.ok, false);
+    assert.deepEqual(sessions, [{ model: 'first', host: true }, { model: 'second', host: true }]);
+
+    release();
+    assert.equal((await first).ok, true);
+    await waitForCondition(() => hasPrompt('same-child follow-up'), 'the queued prompt runs after release');
+    const continued = await followUp;
+    assert.equal(continued.ok, true, continued.code);
+    assert.equal(continued.childId === firstChild.childId, true);
+    for (const [intent, child] of [['parallel_1', firstChild], ['parallel_2', secondChild]]) {
+      const row = await ledger.readSendIntent(threadId, intent);
+      assert.equal(row?.state, 'settled');
+      assert.equal(row?.childId === child.childId, true);
+    }
+    assert.equal(git('rev-parse', 'HEAD'), sourceRevision);
+  } finally {
+    release();
+    await Promise.allSettled(calls);
+    await service.shutdown();
+  }
 });
 
 test('a trusted send refuses a tuple whose config drops the worktree ceiling', async t => {

@@ -60,7 +60,7 @@ Each heading gives the `agents.json` kind.
 
 - Uses the installed `agy` CLI when it supports ACP over stdio. Otherwise it
   uses `agy_acp_server.par` with `localharness_external` in the same directory.
-- Tested: server `1.5.2`, CLI `1.5.21`.
+- Tested: server `1.5.2`, CLI `1.5.22`.
 - Download server `1.5.2` for [Linux x86-64](https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-x86_64.zip)
   or [Linux arm64](https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-arm64.zip).
   Verify the published SHA-256 for your archive, extract both files into one
@@ -89,24 +89,24 @@ full host. For the standalone ACP server on Trusted full host, add
 ### Claude Code: `claude-code`
 
 - Needs both `claude` and the `claude-agent-acp` adapter.
-- Tested: CLI `2.1.333`, adapter `0.113.0`.
+- Tested: CLI `2.1.335`, adapter `0.114.0`.
 - Vendors: [Claude Code](https://code.claude.com/docs/en/setup),
   [adapter](https://github.com/agentclientprotocol/claude-agent-acp).
 
 ```bash
-curl -fsSL https://claude.ai/install.sh | bash -s 2.1.333
-npm install --global @agentclientprotocol/claude-agent-acp@0.113.0
+curl -fsSL https://claude.ai/install.sh | bash -s 2.1.335
+npm install --global @agentclientprotocol/claude-agent-acp@0.114.0
 ```
 
 ### Codex CLI: `codex-acp`
 
 - Needs both `codex` and the `codex-acp` adapter.
-- Tested: CLI `0.172.0`, adapter `2.12.1`.
+- Tested: CLI `0.173.0`, adapter `2.13.0`.
 - Vendors: [Codex CLI](https://developers.openai.com/codex/cli),
   [adapter](https://github.com/agentclientprotocol/codex-acp).
 
 ```bash
-npm install --global @openai/codex@0.172.0 @agentclientprotocol/codex-acp@2.12.1
+npm install --global @openai/codex@0.173.0 @agentclientprotocol/codex-acp@2.13.0
 ```
 
 ### DeepSeek Harness: `deepseek`
@@ -122,11 +122,11 @@ npm install --global @deepseek-ai/dsh@0.2.2-rc.5
 ### Grok Build: `grok-build`
 
 - Needs `grok`. No separate adapter.
-- Tested: CLI `1.0.98`.
+- Tested: CLI `1.0.100`.
 - Vendor: [Grok Build](https://github.com/xai-org/grok-build).
 
 ```bash
-npm install --global @xai-official/grok@1.0.98
+npm install --global @xai-official/grok@1.0.100
 ```
 
 ### MiniMax Code: `mcode`
@@ -176,11 +176,11 @@ npm install --global @muse-code/sdk@1.4.25
 
 - Needs `opencode`. No separate adapter. Model discovery runs the installed
   `opencode models` command as your desktop user.
-- Tested: CLI `2.4.3`.
+- Tested: CLI `2.4.4`.
 - Vendor: [OpenCode](https://opencode.ai/docs/).
 
 ```bash
-npm install --global @opencode/cli@2.4.3
+npm install --global @opencode/cli@2.4.4
 ```
 
 ### Pi: `pi`
@@ -198,21 +198,21 @@ npm install --global pi-acp@0.0.35
 ### Qwen Code: `qwen-code`
 
 - Needs `qwen`. ACP support is part of the CLI.
-- Tested: CLI `0.29.1`.
+- Tested: CLI `0.29.3`.
 - Vendor: [Qwen Code](https://github.com/QwenLM/qwen-code).
 
 ```bash
-npm install --global @qwen-code/qwen-code@0.29.1
+npm install --global @qwen-code/qwen-code@0.29.3
 ```
 
 ### Mistral Vibe: `vibe`
 
 - Needs `vibe-acp`. The Vibe package supplies both `vibe` and `vibe-acp`.
-- Tested: CLI `3.1.5`.
+- Tested: CLI `3.2.0`.
 - Vendor: [Mistral Vibe](https://github.com/mistralai/mistral-vibe).
 
 ```bash
-uv tool install 'mistral-vibe==3.1.5'
+uv tool install 'mistral-vibe==3.2.0'
 ```
 
 ## Retry eligibility

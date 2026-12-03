@@ -78,11 +78,8 @@ release profile also uses GitHub, the Rust download servers and crates.io.
 Use a Git checkout of a reviewed release revision. Later steps record its
 commit, so a source archive without `.git` is not enough.
 
-**Public `main` is not that revision yet.** When this guide was written, public
-`main` was at `dc248da1ece65e66e86c88ebc69728c603a52aa4` and the fork had no
-release tag. That commit predates this source and lacks the release profile and
-helper recorder used below. Wait for the maintainer to announce a reviewed tag
-or full commit.
+Use the reviewed tag or full commit announced by the maintainer. The tag or
+commit selects the exact source used for release verification.
 
 **Option A: clone a published revision.** Replace the placeholder with the
 announced tag or full commit:
@@ -90,8 +87,8 @@ announced tag or full commit:
 ```bash
 sudo apt update
 sudo apt install git
-git clone https://github.com/ashokallu/codex-desktop-linux.git
-cd codex-desktop-linux
+git clone https://github.com/ashokallu/rosterloom.git
+cd rosterloom
 git switch --detach "<reviewed tag or full commit>"
 ```
 
@@ -495,7 +492,7 @@ can prune it, so do not treat it as a long-term archive.
 
 When you report a problem, include the commit, configuration, upstream version
 and failing command. Remove tokens, account details and private paths from
-logs first. [Report an issue](https://github.com/ashokallu/codex-desktop-linux/issues)
+logs first. [Report an issue](https://github.com/ashokallu/rosterloom/issues)
 
 ## Next steps
 

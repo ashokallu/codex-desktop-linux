@@ -1,6 +1,6 @@
 # ACP project council files
 
-ChatGPT Community can steer ACP agents with a project council: a
+Rosterloom can steer ACP agents with a project council: a
 `.codex-council/` folder in your project root that records which agents and
 models serve each council role, the capacity of each role, and the
 instructions each seat follows. The folder is optional. Without it you can

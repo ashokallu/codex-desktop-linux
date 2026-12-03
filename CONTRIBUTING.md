@@ -68,8 +68,8 @@ Primary source routing:
 ## Setup
 
 ```bash
-git clone https://github.com/ashokallu/codex-desktop-linux.git
-cd codex-desktop-linux
+git clone https://github.com/ashokallu/rosterloom.git
+cd rosterloom
 ```
 
 Follow the [Ubuntu 24.04 build guide](docs/build-ubuntu-24.04.md) for the

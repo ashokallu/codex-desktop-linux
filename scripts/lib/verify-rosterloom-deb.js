@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { enabledLinuxFeaturesConfig, linuxFeaturesConfigDigest } = require("./linux-features.js");
-const { verifyToolchain } = require("./verify-managed-asar.js");
+const { fileSha256, verifyToolchain, verifyUnpackedFiles } = require("./verify-managed-asar.js");
 
 // Check the staged or extracted filesystem. Both callers already know which
 // package variant they requested. Never infer that from a missing binary.
@@ -17,13 +17,22 @@ function verifyDebLayout(root, withUpdater, featureOptions = {}) {
     "etc/apparmor.d/rosterloom",
   ]);
   const updaterFiles = ["usr/bin/rosterloom-update-manager", service, policy];
+  const stat = (file) => fs.lstatSync(path.join(root, file), { throwIfNoEntry: false });
+  const requireFile = (file) => {
+    const entry = stat(file);
+    if (!entry?.isFile()) throw Error("Expected packaged file: " + file);
+    return entry;
+  };
   const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
-  if (!fs.lstatSync(path.join(root, app)).isDirectory()) throw Error("Expected packaged app directory");
+  for (const dir of ["opt", app, app + "/.codex-linux", app + "/resources"]) {
+    if (!stat(dir)?.isDirectory()) throw Error("Expected packaged directory: " + dir);
+  }
+  requireFile(app + "/.codex-linux/build-info.json");
   const info = JSON.parse(read(app + "/.codex-linux/build-info.json"));
   if (info.appIdentity?.id !== "rosterloom" || !Array.isArray(info.linuxFeatures?.enabled)) {
     throw Error("Expected Rosterloom build metadata");
   }
-  const featureConfig = enabledLinuxFeaturesConfig(featureOptions);
+  const featureConfig = enabledLinuxFeaturesConfig({ ...featureOptions, strictConfig: true });
   if (info.linuxFeatures.configSha256 !== linuxFeaturesConfigDigest(featureConfig) ||
       JSON.stringify(info.linuxFeatures.enabled) !== JSON.stringify(featureConfig.enabled)) {
     throw Error(
@@ -35,7 +44,25 @@ function verifyDebLayout(root, withUpdater, featureOptions = {}) {
     for (const file of updaterFiles) expected.add(file);
   }
   for (const file of expected) {
-    if (!fs.lstatSync(path.join(root, file)).isFile()) throw Error("Expected packaged file: " + file);
+    requireFile(file);
+  }
+  for (const file of ["usr/bin/rosterloom", app + "/start.sh", app + "/ChatGPT", app + "/resources/codex"]) {
+    if (!(requireFile(file).mode & 0o111)) throw Error("Expected executable packaged file: " + file);
+  }
+  const receiptFile = app + "/.codex-linux/patch-report.json";
+  requireFile(receiptFile);
+  const receipt = JSON.parse(read(receiptFile));
+  if (!Array.isArray(receipt?.patches)) throw Error("Expected Rosterloom patch report");
+  for (const [name, key] of [["app.asar", "AppAsar"], ["webview.asar", "WebviewAsar"]]) {
+    const file = app + "/resources/" + name;
+    requireFile(file);
+    const archive = path.join(root, file);
+    const upstreamSha = receipt["upstream" + key]?.sha256;
+    if (typeof upstreamSha !== "string" || !/^[a-f0-9]{64}$/.test(upstreamSha) ||
+        receipt["output" + key]?.sha256 !== fileSha256(archive)) {
+      throw Error("Packaged " + name + " differs from the patch report");
+    }
+    verifyUnpackedFiles(archive);
   }
   const builder = fs.lstatSync(path.join(root, app, "update-builder"), { throwIfNoEntry: false });
   if (withUpdater ? !builder?.isDirectory() : Boolean(builder)) {

@@ -387,9 +387,12 @@ dpkg-deb -x "$deb" "$check_dir"
 node scripts/lib/verify-rosterloom-deb.js "$check_dir" "$variant" && echo "Package layout OK"
 ```
 
-Expect `Package: rosterloom` and `Package layout OK`. Run the check in the
-terminal you built in, because it compares the package with the currently
-selected feature configuration. Remove the extracted copy afterwards:
+Expect `Package: rosterloom` and `Package layout OK`. The verifier checks the
+launcher and runtime executables, both ASARs against the packaged patch report,
+and the unpacked files declared by the archives. Run it in the terminal you
+built in, because it also compares the package with the currently selected
+feature configuration. An explicitly selected profile must exist and be valid
+JSON. Remove the extracted copy afterwards:
 
 ```bash
 rm -r -- "$check_dir"

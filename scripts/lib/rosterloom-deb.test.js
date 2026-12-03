@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -13,20 +14,44 @@ const repo = path.resolve(__dirname, "../..");
 const emptyConfig = { featuresConfigPath: path.join(repo, "linux-features/features.example.json") };
 const templates = path.join(repo, "packaging/linux");
 
+function writeSignedLayoutFixture(app) {
+  const receipt = { patches: [] };
+  const resources = path.join(app, "resources");
+  for (const [name, key] of [["app.asar", "AppAsar"], ["webview.asar", "WebviewAsar"]]) {
+    const asset = Buffer.from("fixture " + name);
+    const header = Buffer.from(JSON.stringify({ files: { "native.node": { unpacked: true, size: asset.length } } }));
+    const archive = Buffer.alloc(16 + Math.ceil(header.length / 4) * 4);
+    archive.writeUInt32LE(4, 0);
+    archive.writeUInt32LE(archive.length - 8, 4);
+    archive.writeUInt32LE(archive.length - 12, 8);
+    archive.writeUInt32LE(header.length, 12);
+    header.copy(archive, 16);
+    fs.writeFileSync(path.join(resources, name), archive);
+    const sidecar = path.join(resources, name + ".unpacked");
+    fs.mkdirSync(sidecar);
+    fs.writeFileSync(path.join(sidecar, "native.node"), asset);
+    const sha256 = createHash("sha256").update(archive).digest("hex");
+    receipt["upstream" + key] = { sha256, preservedByteForByte: true };
+    receipt["output" + key] = { sha256 };
+  }
+  fs.writeFileSync(path.join(app, ".codex-linux/patch-report.json"), JSON.stringify(receipt));
+}
+
 for (const withUpdater of [true, false]) {
   test(`Rosterloom Debian ownership with updater ${withUpdater ? "enabled" : "omitted"}`, (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rosterloom-layout-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const app = path.join(dir, "app");
     const root = path.join(dir, "root");
-    for (const file of ["start.sh", "ChatGPT", "resources/codex", "resources/app.asar"]) {
+    for (const file of ["start.sh", "ChatGPT", "resources/codex"]) {
       const dest = path.join(app, file);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, "fixture", { mode: 0o755 });
     }
     fs.mkdirSync(path.join(app, ".codex-linux/lib"), { recursive: true });
     fs.writeFileSync(path.join(app, ".codex-linux/lib/libcodex-sigchld-guard.so"), "fixture");
-    execFileSync(process.execPath, [
+    writeSignedLayoutFixture(app);
+  execFileSync(process.execPath, [
       path.join(repo, "scripts/lib/build-info.js"), dir, app, path.join(app, "ChatGPT"),
       path.join(dir, "metadata.json"), "rosterloom", "Rosterloom",
     ], { env: { ...process.env, CODEX_LINUX_FEATURES_CONFIG: emptyConfig.featuresConfigPath } });
@@ -83,6 +108,59 @@ for (const withUpdater of [true, false]) {
     fs.writeFileSync(launcher, executableFixture);
   }
   verifyDebLayout(root, withUpdater, emptyConfig);
+  const check = () => verifyDebLayout(root, withUpdater, emptyConfig);
+  for (const relative of ["usr/bin/rosterloom", "opt/rosterloom/start.sh",
+    "opt/rosterloom/ChatGPT", "opt/rosterloom/resources/codex"]) {
+    const file = path.join(root, relative);
+    const saved = file + ".saved";
+    const mode = fs.statSync(file).mode & 0o777;
+    fs.renameSync(file, saved);
+    assert.throws(check, /Expected packaged file/);
+    fs.symlinkSync(path.basename(saved), file);
+    assert.throws(check, /Expected packaged file/);
+    fs.unlinkSync(file);
+    fs.renameSync(saved, file);
+    fs.chmodSync(file, 0o644);
+    assert.throws(check, /Expected executable packaged file/);
+    fs.chmodSync(file, mode);
+  }
+  const resources = path.join(root, "opt/rosterloom/resources");
+  for (const name of ["app.asar", "webview.asar"]) {
+    const archive = path.join(resources, name);
+    const original = fs.readFileSync(archive);
+    fs.unlinkSync(archive);
+    assert.throws(check, /Expected packaged file/);
+    fs.writeFileSync(archive, Buffer.concat([original, Buffer.from("drift")]));
+    assert.throws(check, /differs from the patch report/);
+    fs.writeFileSync(archive, original);
+    const unpacked = path.join(resources, name + ".unpacked", "native.node");
+    const asset = fs.readFileSync(unpacked);
+    fs.unlinkSync(unpacked);
+    assert.throws(check, /Missing or incorrect unpacked ASAR file/);
+    fs.writeFileSync(unpacked, asset);
+  }
+
+  const receiptPath = path.join(root, "opt/rosterloom/.codex-linux/patch-report.json");
+  const receipt = fs.readFileSync(receiptPath);
+  fs.unlinkSync(receiptPath);
+  assert.throws(check, /Expected packaged file/);
+  fs.writeFileSync(receiptPath, JSON.stringify({ ...JSON.parse(receipt), upstreamWebviewAsar: {} }));
+  assert.throws(check, /Packaged webview\.asar differs from the patch report/);
+  fs.writeFileSync(receiptPath, receipt);
+
+  const explicitConfig = path.join(dir, "explicit-features.json");
+  const checkCli = () => spawnSync(process.execPath, [
+    path.join(repo, "scripts/lib/verify-rosterloom-deb.js"), root, withUpdater ? "managed" : "manual",
+  ], { encoding: "utf8", env: { ...process.env, CODEX_LINUX_FEATURES_CONFIG: explicitConfig } });
+  const missing = checkCli();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Could not read Linux features config.*file does not exist/);
+  fs.writeFileSync(explicitConfig, "{");
+  const malformed = checkCli();
+  assert.equal(malformed.status, 1);
+  assert.match(malformed.stderr, /Could not read Linux features config/);
+  fs.writeFileSync(explicitConfig, '{"enabled":[]}\n');
+  assert.equal(checkCli().status, 0);
     const releaseConfig = { featuresConfigPath: path.join(repo, "linux-features/features.release.json") };
     assert.throws(() => verifyDebLayout(root, withUpdater, releaseConfig), /expected feature configuration/);
     const release = enabledLinuxFeaturesConfig(releaseConfig);
@@ -110,7 +188,10 @@ for (const withUpdater of [true, false]) {
     const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
     assert.match(read("opt/rosterloom/start.sh"), /^CODEX_LINUX_APP_ID="rosterloom"$/m);
     assert.equal(read("opt/rosterloom/ChatGPT"), "fixture");
-    assert.equal(read("opt/rosterloom/resources/app.asar"), "fixture");
+  for (const name of ["app.asar", "webview.asar"]) {
+    assert.deepEqual(fs.readFileSync(path.join(root, "opt/rosterloom/resources", name)),
+      fs.readFileSync(path.join(app, "resources", name)));
+  }
     assert.match(read("DEBIAN/postinst"), /\/opt\/rosterloom\//);
     assert.doesNotMatch(read("DEBIAN/postinst"), /\/opt\/codex-desktop\//);
     if (withUpdater) {

@@ -150,7 +150,8 @@ function verifyUnpackedFiles(archive) {
   visit(readAsarHeader(archive).files, "");
 }
 
-module.exports = { asarVersion, requireSupportedNode, recordToolchain, verifyToolchain, probeToolchain, verifyUnpackedFiles };
+module.exports = { asarVersion, requireSupportedNode, recordToolchain, verifyToolchain, probeToolchain,
+  fileSha256, verifyUnpackedFiles };
 
 if (require.main === module) {
   try {

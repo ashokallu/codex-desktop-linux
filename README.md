@@ -7,7 +7,7 @@ while another reviews the tests. You choose which agents to involve and which
 checkout each can access.
 
 <p align="center">
-  <img src="assets/rosterloom.png" width="96" height="96" alt="Rosterloom app icon">
+  <img src="assets/rosterloom.svg" width="96" height="96" alt="Rosterloom app icon">
 </p>
 
 <p align="center">
@@ -98,9 +98,11 @@ metadata checks apply. [Build and packaging](docs/build-and-packaging.md)
 
 <a id="before-you-install"></a>
 
-**Before launch**, close the official ChatGPT app and any running
-`codex-desktop` instance. Rosterloom has its own package and launcher, but
-the apps use the same Codex profile by default. Run one at a time.
+**Run only one app at a time. Fully quit the official ChatGPT desktop app
+and any `codex-desktop` instance (including ChatGPT Community) before
+launching Rosterloom. Fully quit Rosterloom before opening either app.**
+
+The packages can coexist on disk. The apps share the same Codex profile by default.
 Your desktop’s default URI handler determines which app opens a shared link.
 
 ### Install a desktop entry

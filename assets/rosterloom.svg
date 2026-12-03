@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">Rosterloom app icon</title>
+  <defs>
+    <linearGradient id="frame" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#192438"/>
+      <stop offset="100%" stop-color="#0b111f"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#444e61"/>
+      <stop offset="100%" stop-color="#161d2a"/>
+    </linearGradient>
+    <linearGradient id="terminal" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#d7e1ed"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="3.25" y="3.25" width="249.5" height="249.5" rx="56"
+        fill="url(#frame)" stroke="url(#rim)" stroke-width="2.5"/>
+  <rect x="21" y="29.5" width="129" height="197" rx="25" fill="url(#terminal)"/>
+  <g fill="#fff">
+    <rect x="169" y="29.5" width="66" height="55" rx="18"/>
+    <rect x="169" y="100.5" width="66" height="55" rx="18"/>
+    <rect x="169" y="171.5" width="66" height="55" rx="18"/>
+  </g>
+  <path d="m51.5 95 35 33-35 33" fill="none" stroke="#111a2b"
+        stroke-width="19.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M98 161h24" stroke="#000" stroke-width="19.5" stroke-linecap="round"/>
+</svg>

@@ -119,12 +119,18 @@ documentation when a command, option, invariant, or ownership boundary changes.
 
 Use the smallest relevant set, followed by broader coverage for shared changes:
 
+[Public GitHub CI](.github/workflows/ci.yml) runs a fixed selection of source
+and fixture checks. The commands below are local validation options. The
+guarded Node runner discovers tracked `*.test.js` files and nested `test.js`
+files. Select `*.test.mjs` suites separately. The container targets in
+`ci-local.sh` can build packages.
+
 ```bash
 bash -n install.sh scripts/lib/*.sh launcher/start.sh.template
 bash tests/scripts_smoke.sh
 node --test scripts/lib/upstream-linux-package.test.js
 node --test scripts/patch-linux-window-ui.test.js scripts/lib/linux-features.test.js linux-features/*/test.js
-bash scripts/ci/run-node-checks.sh all  # every Node test in a fresh TMPDIR, as CI runs them
+bash scripts/ci/run-node-checks.sh all
 cargo test -p codex-update-manager
 cargo clippy -p codex-update-manager --all-targets -- -D warnings
 ./scripts/ci-local.sh pr

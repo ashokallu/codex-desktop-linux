@@ -125,5 +125,7 @@ suites take several minutes; several tests are long-running by design.
 The generic runner `scripts/ci/run-node-checks.sh` takes the same kind of
 knobs for the same reason: `NODE_TEST_CONCURRENCY` (default 4, `0` for Node's
 own default), `NODE_TEST_TIMEOUT_SECONDS` and `NODE_TEST_KILL_AFTER_SECONDS`.
-Its default worker count is fixed rather than per-CPU so that a developer's
-machine and a CI runner execute the same files the same way.
+Its fixed worker count makes local runs comparable across machines. The runner
+selects tracked `*.test.js` files and nested `test.js` files. The
+[public workflow](../../.github/workflows/ci.yml) lists its own source and
+fixture checks explicitly.

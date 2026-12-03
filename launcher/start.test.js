@@ -179,7 +179,7 @@ test("unavailable attached CLI fails before Desktop work", (t) => {
     assert.equal(result.stdout, "", availability);
     assert.equal(
       result.stderr,
-      "codex-desktop: --cli requires the shared-app-server-socket feature\n",
+      "rosterloom: --cli requires the shared-app-server-socket feature\n",
       availability,
     );
     assert.equal(fs.existsSync(path.join(root, "prelaunch")), false, availability);

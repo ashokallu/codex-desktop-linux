@@ -38,6 +38,140 @@ function acpTurnPickerFactory() {
   var ACCESS_PREFERENCES_PREFIX = "codex-linux-acp-access-preferences-v1:";
   var DRAFT_CACHE_MS = 24 * 60 * 60 * 1000;
   var PRESET_CACHE_KEY = "codex-linux-acp-council-presets-v1";
+  var PRIOR_GRANT_PREFIX = "codex-linux-acp-prior-grant-v1:";
+  // Draft records reach localStorage without filesystem paths. The complete
+  // record stays in this renderer's memory, so switching chats keeps every
+  // choice; only a renderer restart has to rely on the path-free copy.
+  var FOLDER_NOT_KEPT = "folder not retained";
+  var retainedDraftRecords = new Map();
+  function isFilesystemPath(value) { return typeof value === "string" && /^(?:\/|~\/|file:)/i.test(value); }
+  // An equality marker for "the same project as before", so a restored draft can
+  // be matched against the root the host supplies. It is a fingerprint, not a
+  // secret, and grants nothing.
+  function projectScopeOf(root) {
+    return "scope1:" + [0x811c9dc5, 0x01000193].map(function (seed) {
+      var hash = seed;
+      for (var index = 0; index < root.length; index++) hash = Math.imul(hash ^ root.charCodeAt(index), 0x01000193);
+      return (hash >>> 0).toString(16).padStart(8, "0");
+    }).join("");
+  }
+  function savedProjectScopeIn(record) {
+    return record && !record.projectRoot && typeof record.projectScope === "string" &&
+      /^scope1:[0-9a-f]{16}$/.test(record.projectScope) ? record.projectScope : null;
+  }
+  // A council draft signature carries the project root as its first member.
+  function replaceSignatureRoot(signature, matches, replacement) {
+    try {
+      var parts = JSON.parse(signature);
+      if (!Array.isArray(parts) || !matches(parts[0])) return signature;
+      parts[0] = replacement(parts[0]);
+      return JSON.stringify(parts);
+    } catch (_) { return signature; }
+  }
+  function withoutPaths(value, priorGrant) {
+    if (typeof value === "string") {
+      if (isFilesystemPath(value)) return undefined;
+      if (!/^\s*[\[{]/.test(value)) return value;
+      try {
+        var nested = JSON.parse(value), cleaned = JSON.stringify(withoutPaths(nested, priorGrant));
+        return cleaned === JSON.stringify(nested) ? value : cleaned;
+      } catch (_) { return value; }
+    }
+    if (Array.isArray(value)) return value.map(function (item) {
+      var kept = withoutPaths(item, priorGrant);
+      return kept === undefined ? null : kept;
+    });
+    if (!value || typeof value !== "object") return value;
+    var clean = {}, scope = null, withheld = [];
+    Object.keys(value).forEach(function (name) {
+      var item = value[name];
+      if (isFilesystemPath(name)) return;
+      if (name === "projectRoot" && isFilesystemPath(item)) { scope = projectScopeOf(item); return; }
+      if (name === "projectCouncilSignature") item = replaceSignatureRoot(item, isFilesystemPath, projectScopeOf);
+      if ((name === "assignedFolders" || name === "outputFolders") && Array.isArray(item)) {
+        item.forEach(function (pair) { if (Array.isArray(pair) && typeof pair[0] === "string") withheld.push(pair[0]); });
+        clean[name] = [];
+        return;
+      }
+      // A previous-grant record keeps the fact that a folder was bound, so the
+      // access comparison never silently reads it as the default workspace.
+      if (name === "workspace" && item && isFilesystemPath(item.path)) {
+        if (priorGrant) clean[name] = { path: FOLDER_NOT_KEPT, access: withoutPaths(item.access, priorGrant) };
+        return;
+      }
+      if (priorGrant && name === "outputFolder" && (isFilesystemPath(item) || isFilesystemPath(item && item.path))) {
+        clean[name] = FOLDER_NOT_KEPT;
+        return;
+      }
+      var kept = withoutPaths(item, priorGrant);
+      if (kept !== undefined) clean[name] = kept;
+    });
+    if (scope) { clean.projectRoot = null; clean.projectScope = scope; }
+    // Never shortened: a dropped entry would release a held choice.
+    if (withheld.length) clean.withheldFolders = Array.from(new Set(
+      (Array.isArray(clean.withheldFolders) ? clean.withheldFolders : []).concat(withheld)));
+    return clean;
+  }
+  // The persistable form of one record, or null when it cannot be proven clean.
+  function pathFreeRecord(key, raw) {
+    if (raw === "") return raw;
+    try {
+      var parsed = JSON.parse(raw), clean = JSON.stringify(withoutPaths(parsed, key.startsWith(PRIOR_GRANT_PREFIX)));
+      if (typeof clean !== "string") return null;
+      return clean === JSON.stringify(parsed) ? raw : clean;
+    } catch (_) { return null; }
+  }
+  // The only route between ACP draft records and renderer storage. Reading a
+  // record written by an earlier build rewrites it, or removes it when the
+  // rewrite cannot be stored.
+  function draftStorage() {
+    var storage = globalThis.localStorage;
+    if (!storage) return null;
+    return {
+      getItem: function (key) {
+        var raw = storage.getItem(key), held = retainedDraftRecords.get(key);
+        if (held && held.stored === raw) return held.full;
+        if (typeof raw !== "string") return raw;
+        var stored = pathFreeRecord(key, raw);
+        if (stored === raw) return raw;
+        try {
+          if (stored === null) throw new Error("unreadable draft record");
+          storage.setItem(key, stored);
+        } catch (_) {
+          stored = null;
+          try { storage.removeItem(key); } catch (_) { return raw; }
+        }
+        retainedDraftRecords.set(key, { stored: stored, full: raw });
+        return raw;
+      },
+      setItem: function (key, value) {
+        var stored = pathFreeRecord(key, value);
+        if (stored === null) throw new Error("draft record cannot be stored");
+        storage.setItem(key, stored);
+        retainedDraftRecords.set(key, { stored: stored, full: value });
+      },
+      removeItem: function (key) {
+        retainedDraftRecords.delete(key);
+        if (typeof storage.removeItem === "function") storage.removeItem(key);
+      }
+    };
+  }
+  // Scrub records left by earlier builds without waiting for their chat to open.
+  // Only this picker's own keys are read or changed.
+  function scrubStoredDraftPaths() {
+    try {
+      var storage = globalThis.localStorage, records = draftStorage();
+      if (!records) return;
+      var keys = new Set([DRAFT_CACHE_KEY, PRESET_CACHE_KEY]);
+      for (var index = 0; index < (storage.length || 0); index++) {
+        var key = storage.key(index);
+        if (typeof key === "string" && [ROLE_DRAFT_PREFIX, ACCESS_PREFERENCES_PREFIX, PRIOR_GRANT_PREFIX]
+          .some(function (prefix) { return key.startsWith(prefix); })) keys.add(key);
+      }
+      keys.forEach(function (key) { try { records.getItem(key); } catch (_) {} });
+    } catch (_) { /* Each later read scrubs the record it touches. */ }
+  }
+  scrubStoredDraftPaths();
   var PANEL_VIEW_KEY = "codex-linux-acp-panel-view-v1";
   var COUNCIL_LAYOUT_KEY = "codex-linux-acp-council-layout-v1";
   var COUNCIL_LAYOUT_EVENT = "codex-acp-layout-change";
@@ -676,7 +810,25 @@ function acpTurnPickerFactory() {
       });
       box.appendChild(clear);
     }
-    box.appendChild(hint);
+    if (folderChoiceRequired(state, tupleKey)) {
+      var required = el("small", "This choice’s folder was not kept after a restart. Validate the folder again, " +
+        "or choose the default workspace, before Send.");
+      required.setAttribute("data-acp-severity", "warning");
+      required.setAttribute("role", "alert");
+      var useDefault = el("button", "Use the default workspace for this choice");
+      useDefault.type = "button";
+      useDefault.disabled = state.submitting === true;
+      useDefault.setAttribute("data-acp-withheld-folder-default", tupleKey);
+      useDefault.addEventListener("click", function () {
+        if (useDefault.disabled) return;
+        state.withheldFolders = state.withheldFolders.filter(function (held) { return held !== tupleKey; });
+        state.note = ""; state.noteTone = "neutral";
+        render(key); signal();
+      });
+      box.append(required, useDefault);
+    } else {
+      box.appendChild(hint);
+    }
     return box;
   }
   function renderFolderValidation(state, key, box, input, tupleKey, kind, apply, render, signal) {
@@ -922,30 +1074,76 @@ function acpTurnPickerFactory() {
   function savedAccessPreferences(key) {
     if (typeof key !== "string" || !key || key.length > 256) return null;
     try {
-      var raw = globalThis.localStorage && globalThis.localStorage.getItem(ACCESS_PREFERENCES_PREFIX + key);
+      var storage = draftStorage(), raw = storage && storage.getItem(ACCESS_PREFERENCES_PREFIX + key);
       if (typeof raw !== "string" || raw.length > 65536) return null;
       var saved = JSON.parse(raw);
       if (!saved || saved.version !== 1 || (saved.projectRoot !== null &&
           (typeof saved.projectRoot !== "string" || !saved.projectRoot.startsWith("/") ||
            saved.projectRoot.length > 4096 || /[\0\r\n]/.test(saved.projectRoot)))) return null;
-      return { projectRoot: saved.projectRoot, writerTargets: savedWriterTargets(saved.writerTargets),
+      return { projectRoot: saved.projectRoot, projectScope: savedProjectScopeIn(saved),
+        withheldFolders: savedTupleKeys(saved.withheldFolders), writerTargets: savedWriterTargets(saved.writerTargets),
         trustedHostChoices: savedTrustedHostChoices(saved.trustedHostChoices),
         assignedFolders: savedAssignedFolders(saved.assignedFolders), outputFolders: savedOutputFolders(saved.outputFolders) };
     } catch (_) { return null; }
   }
+  function savedTupleKeys(value) {
+    return Array.isArray(value) ? value.filter(function (key) {
+      return savedAccessEntries([[key, true]], function () { return true; }).length === 1;
+    }) : [];
+  }
+  // A choice whose folder was not kept cannot dispatch until the owner validates
+  // a folder for it again or chooses the default workspace.
+  function folderChoiceRequired(state, tupleKey) {
+    return !!state.withheldFolders && state.withheldFolders.includes(tupleKey) &&
+      assignedFolderFor(state, tupleKey) === null && !(state.outputFolders && state.outputFolders.get(tupleKey));
+  }
+  // A folder choice that did not survive a restart takes that choice's write and
+  // host consent with it, so nothing moves to the default workspace unasked.
+  function dropWithheldFolderConsent(state, tupleKeys) {
+    if (!tupleKeys.length) return;
+    state.withheldFolders = tupleKeys;
+    state.writePreferences = state.writePreferences || new Map();
+    state.projectWriteOverrides = state.projectWriteOverrides || new Set();
+    tupleKeys.forEach(function (tupleKey) {
+      if (state.writerTargets) state.writerTargets.delete(tupleKey);
+      state.trustedHostChoices.delete(tupleKey);
+      state.writePreferences.set(tupleKey, false);
+      state.projectWriteOverrides.add(tupleKey);
+    });
+    state.note = "Assigned and output folders are not kept after a restart. Send is held for those models until " +
+      "you validate a folder again or choose the default workspace; their write and trusted-host choices were cleared.";
+    state.noteTone = "warning";
+  }
+  // Reattach a restored draft to the project root the host just supplied.
+  function bindSavedProject(state, root) {
+    var scope = state.savedProjectScope, held = state.startupRestore;
+    [state, held && held.saved].forEach(function (target) {
+      if (target && target.projectCouncilSignature) target.projectCouncilSignature = replaceSignatureRoot(
+        target.projectCouncilSignature, function (value) { return value === scope; }, function () { return root; });
+    });
+    if (held) held.projectRoot = root;
+    state.projectRoot = root;
+    if (state.projectRoleSeats || (held && held.saved)) state.projectRoleRoot = root;
+    state.savedProjectScope = null;
+  }
   // These are visible draft preferences, never a grant. Each Send still
   // prepares a fresh grant and checks the exact current target and route.
   function persistAccessPreferences(key, state) {
-    if (typeof key !== "string" || !key || key.length > 256 || !globalThis.localStorage) return;
+    var storage = draftStorage();
+    if (typeof key !== "string" || !key || key.length > 256 || !storage) return;
     try {
       var saved = { version: 1, projectRoot: state.projectRoot,
+        projectScope: state.projectRoot ? undefined : state.savedProjectScope || undefined,
+        withheldFolders: state.withheldFolders = (state.withheldFolders || []).filter(function (tupleKey) {
+          return folderChoiceRequired(state, tupleKey);
+        }),
         writerTargets: savedWriterTargets(Array.from(state.writerTargets || [])),
         trustedHostChoices: savedTrustedHostChoices(Array.from(state.trustedHostChoices || [])),
         assignedFolders: savedAssignedFolders(Array.from(state.assignedFolders || [])),
         outputFolders: savedOutputFolders(Array.from(state.outputFolders || [])) };
       var value = JSON.stringify(saved);
       if (state.accessPreferencesPersisted === value) return;
-      globalThis.localStorage.setItem(ACCESS_PREFERENCES_PREFIX + key, value);
+      storage.setItem(ACCESS_PREFERENCES_PREFIX + key, value);
       state.accessPreferencesPersisted = value;
     } catch (_) { /* The current draft still retains its in-memory choices. */ }
   }
@@ -1357,8 +1555,9 @@ function acpTurnPickerFactory() {
       return Array.isArray(pair) && selected.includes(pair[0]) && validSavedConfig(pair[1]);
     });
     var settings = value.turnSettings;
-    if (settings && (typeof settings.projectRoot !== "string" || settings.projectRoot.length > 4096 ||
-        !settings.projectRoot.startsWith("/") || /[\0\r\n]/.test(settings.projectRoot) || !settings.preferences ||
+    if (settings && ((!savedProjectScopeIn(settings) && (typeof settings.projectRoot !== "string" ||
+        settings.projectRoot.length > 4096 || !settings.projectRoot.startsWith("/") ||
+        /[\0\r\n]/.test(settings.projectRoot))) || !settings.preferences ||
         !validSavedTurnPreferences(settings.preferences))) return null;
     var savedSettings = settings ? JSON.parse(JSON.stringify(settings)) : null;
     // A favourite or previous Send may restore choices, not this approval.
@@ -1369,7 +1568,7 @@ function acpTurnPickerFactory() {
   function readPreset(kind) {
     if (kind !== "favourite" && kind !== "previous") return null;
     try {
-      var raw = globalThis.localStorage && globalThis.localStorage.getItem(PRESET_CACHE_KEY);
+      var storage = draftStorage(), raw = storage && storage.getItem(PRESET_CACHE_KEY);
       if (typeof raw === "string" && raw.length <= 65536) {
         var parsed = JSON.parse(raw);
         var preset = normalizedPreset(parsed && parsed[kind], false);
@@ -1383,12 +1582,13 @@ function acpTurnPickerFactory() {
     if (!value) return false;
     memoryPresets[kind] = value;
     try {
-      if (globalThis.localStorage) {
-        var raw = globalThis.localStorage.getItem(PRESET_CACHE_KEY);
+      var storage = draftStorage();
+      if (storage) {
+        var raw = storage.getItem(PRESET_CACHE_KEY);
         var previous = typeof raw === "string" && raw.length <= 65536 ? JSON.parse(raw) : {};
         var stored = { favourite: normalizedPreset(previous?.favourite, false),
           previous: normalizedPreset(previous?.previous, false), [kind]: value };
-        globalThis.localStorage.setItem(PRESET_CACHE_KEY, JSON.stringify(stored));
+        storage.setItem(PRESET_CACHE_KEY, JSON.stringify(stored));
       }
     } catch (_) { /* The current task still has its in-memory preset. */ }
     return true;
@@ -1436,6 +1636,9 @@ function acpTurnPickerFactory() {
     render(key);
     signal();
     if (preset.turnSettings && state.projectRoot &&
+        savedProjectScopeIn(preset.turnSettings) === projectScopeOf(state.projectRoot))
+      preset.turnSettings.projectRoot = state.projectRoot;
+    if (preset.turnSettings && state.projectRoot &&
         !(state.councilPresenceRoot === state.projectRoot && state.councilPresence === false)) {
       var expectedDraft = councilDraftSignature(state), expectedRoot = state.projectRoot, timeout;
       var host = bridge();
@@ -1478,7 +1681,7 @@ function acpTurnPickerFactory() {
   function persistTaskReset(key) {
     if (typeof key !== "string") return true;
     try {
-      var storage = globalThis.localStorage;
+      var storage = draftStorage();
       if (!storage) return true;
       var raw = storage.getItem(DRAFT_CACHE_KEY), entries = Object.create(null);
       if (raw != null) {
@@ -1502,7 +1705,7 @@ function acpTurnPickerFactory() {
       catch (error) { storage.setItem(roleKey, previousRole || ""); throw error; }
       // The tombstone is already durable; remove the empty per-chat key when
       // storage supports deletion so repeated resets do not accumulate keys.
-      try { if (typeof storage.removeItem === "function") storage.removeItem(roleKey); } catch (_) {}
+      try { storage.removeItem(roleKey); } catch (_) {}
       return true;
     } catch (_) { return false; }
   }
@@ -1550,7 +1753,7 @@ function acpTurnPickerFactory() {
   }
   function readDraftCache() {
     try {
-      var raw = globalThis.localStorage && globalThis.localStorage.getItem(DRAFT_CACHE_KEY);
+      var storage = draftStorage(), raw = storage && storage.getItem(DRAFT_CACHE_KEY);
       if (typeof raw !== "string" || raw.length > 1048576) return {};
       var parsed = JSON.parse(raw);
       return parsed && typeof parsed === "object" && !Array.isArray(parsed) ?
@@ -1884,7 +2087,7 @@ function acpTurnPickerFactory() {
     if (typeof key !== "string" || key.length > 256) return null;
     try {
       var entry = readDraftCache()[key];
-      var roleRaw = globalThis.localStorage && globalThis.localStorage.getItem(ROLE_DRAFT_PREFIX + key), roleEntry = null;
+      var storage = draftStorage(), roleRaw = storage && storage.getItem(ROLE_DRAFT_PREFIX + key), roleEntry = null;
       try { if (typeof roleRaw === "string" && roleRaw.length <= 1048576 && roleRaw) roleEntry = JSON.parse(roleRaw); } catch (_) {}
       if (roleEntry && Number.isFinite(roleEntry.savedAt) && roleEntry.savedAt <= Date.now() &&
           (!entry || !Number.isFinite(entry.savedAt) || Date.now() - entry.savedAt > DRAFT_CACHE_MS ||
@@ -1904,6 +2107,7 @@ function acpTurnPickerFactory() {
         roleParallelCounts: entry.roleParallelCounts,
         councilSelectionScope: entry.councilSelectionScope, taskCouncilPreferences: entry.taskCouncilPreferences,
         projectRoot: typeof entry.projectRoot === "string" && entry.projectRoot.startsWith("/") && entry.projectRoot.length <= 4096 && !/[\0\r\n]/.test(entry.projectRoot) ? entry.projectRoot : null,
+        projectScope: savedProjectScopeIn(entry),
         projectRoleSeats: Array.isArray(entry.projectRoleSeats) ? entry.projectRoleSeats.slice(0, 384) : [],
         projectCouncilSignature: typeof entry.projectCouncilSignature === "string" &&
           entry.projectCouncilSignature.length <= 65536 ? entry.projectCouncilSignature : null };
@@ -1911,7 +2115,8 @@ function acpTurnPickerFactory() {
   }
   function persistTaskDrafts() {
     try {
-      if (!globalThis.localStorage) return;
+      var storage = draftStorage();
+      if (!storage) return;
       var entries = readDraftCache();
       for (var savedKey of Object.keys(entries)) {
         var saved = entries[savedKey];
@@ -1943,12 +2148,13 @@ function acpTurnPickerFactory() {
             configs: Array.from(state.configs.entries()).slice(0, MAX_SAVED_AGENT_KINDS),
             turnPolicy: state.turnPolicy, councilPreferences: state.councilPreferences, roleParallelCounts: state.roleParallelCounts,
             councilSelectionScope: state.councilSelectionScope, taskCouncilPreferences: state.taskCouncilPreferences,
-            projectRoot: state.projectRoot, projectRoleSeats: state.projectRoleSeats, deepSeekTeamworkChoices: Array.from(state.deepSeekTeamworkChoices),
+            projectRoot: state.projectRoot, projectScope: state.projectRoot ? undefined : state.savedProjectScope || undefined,
+            projectRoleSeats: state.projectRoleSeats, deepSeekTeamworkChoices: Array.from(state.deepSeekTeamworkChoices),
             projectCouncilSignature: state.projectCouncilSignature, writePreferences: [] });
           var roleSaveFailed = false;
           try {
             if (roleValue.length > MAX_SAVED_ROLE_CHARS) throw new Error("role choices are too large");
-            var roleKey = ROLE_DRAFT_PREFIX + key, storage = globalThis.localStorage;
+            var roleKey = ROLE_DRAFT_PREFIX + key;
             storage.setItem(roleKey, roleValue);
           } catch (_) { roleSaveFailed = true; }
           if (liveState.rolePersistenceError !== roleSaveFailed) {
@@ -1965,14 +2171,15 @@ function acpTurnPickerFactory() {
           turnPolicy: state.turnPolicy, councilPreferences: state.councilPreferences,
           roleParallelCounts: state.roleParallelCounts,
           councilSelectionScope: state.councilSelectionScope, taskCouncilPreferences: state.taskCouncilPreferences,
-          projectRoot: state.projectRoot, projectRoleSeats: state.projectRoleSeats, deepSeekTeamworkChoices: Array.from(state.deepSeekTeamworkChoices),
+          projectRoot: state.projectRoot, projectScope: state.projectRoot ? undefined : state.savedProjectScope || undefined,
+          projectRoleSeats: state.projectRoleSeats, deepSeekTeamworkChoices: Array.from(state.deepSeekTeamworkChoices),
           writePreferences: savedWritePreferences(Array.from(state.writePreferences || [])),
           projectCouncilSignature: state.projectCouncilSignature };
       }
       var recent = Object.keys(entries).sort(function (a, b) { return entries[b].savedAt - entries[a].savedAt; });
       for (var oldKey of recent.slice(MAX_INACTIVE_TASK_DRAFTS)) delete entries[oldKey];
       var value = JSON.stringify(entries);
-      if (value.length <= 1048576) globalThis.localStorage.setItem(DRAFT_CACHE_KEY, value);
+      if (value.length <= 1048576) storage.setItem(DRAFT_CACHE_KEY, value);
     } catch (_) { /* Draft persistence must never block a prompt. */ }
   }
   function fastModeRow(input) {
@@ -2503,16 +2710,19 @@ function acpTurnPickerFactory() {
         nodes: new Set(), composerNodes: new Set(), openByNode: new WeakMap(), workspaceDetails: new Map(), note: "", noteTone: "neutral", grant: null, grantedAccessSignature: null, autoApproval: { enabled: false, epoch: 0, pending: false, loadPromise: null }, autopilot: { enabled: false, allowAll: false, includeUnstarted: false, choices: [], revision: null, pending: false, loaded: false, error: null }, refreshing: false, loadingCouncil: false, projectRoot: null, projectCouncilSignature: null, loadingModels: new Set(), autoModelRefreshAttempted: new Set(), openCodeProviderChecks: new Map(), loadingAuth: new Set(), loadingAuthSettings: new Set(), expandedAgents: new Set(), roleRosterOpen: false, autopilotChoicesOpen: false, currentAccessDetailsOpen: false, agentRosterOpen: true, activeLedgerSection: null, inFlight: 0, pendingDetach: 0, armedAt: 0, lastObservedPriorGrant: null };
       if (typeof key === "string" && !state.lastObservedPriorGrant) {
         try {
-          if (typeof localStorage !== "undefined" && typeof localStorage.getItem === "function") {
-            var savedPrior = localStorage.getItem("codex-linux-acp-prior-grant-v1:" + key);
+          var priorStorage = draftStorage();
+          if (priorStorage) {
+            var savedPrior = priorStorage.getItem(PRIOR_GRANT_PREFIX + key);
             if (savedPrior) state.lastObservedPriorGrant = JSON.parse(savedPrior);
           }
         } catch (_) {}
       }
       var cached = cachedTaskDraft(key);
       var accessPreferences = savedAccessPreferences(key);
-      if (accessPreferences && (!cached || cached.projectRoot === accessPreferences.projectRoot)) {
+      if (accessPreferences && (!cached || (cached.projectRoot === accessPreferences.projectRoot &&
+          cached.projectScope === accessPreferences.projectScope))) {
         state.projectRoot = accessPreferences.projectRoot;
+        state.savedProjectScope = accessPreferences.projectScope;
         state.writerTargets = new Map(accessPreferences.writerTargets);
         state.trustedHostChoices = new Map(accessPreferences.trustedHostChoices);
         state.assignedFolders = new Map(accessPreferences.assignedFolders || []);
@@ -2522,6 +2732,7 @@ function acpTurnPickerFactory() {
         state.deepSeekTeamworkChoices = new Set(cached.deepSeekTeamworkChoices);
         state.blockHomeAdoption = cached.blockHomeAdoption;
         state.projectRoot = cached.projectRoot;
+        state.savedProjectScope = cached.projectScope;
         state.writePreferences = new Map(cached.writePreferences);
         state.projectWriteOverrides = new Set(cached.writePreferences.map(function (pair) { return pair[0]; }));
         if (cached.turnPolicy && cached.councilPreferences) {
@@ -2563,7 +2774,7 @@ function acpTurnPickerFactory() {
           else {
             state.turnPolicy = null; state.councilPreferences = null;
     state.councilSelectionScope = "task"; state.taskCouncilPreferences = null;
-            if (state.projectRoot && !savedPreferencesAreUnassigned(savedPreferences) &&
+            if ((state.projectRoot || state.savedProjectScope) && !savedPreferencesAreUnassigned(savedPreferences) &&
                 (state.selected.size || !savedPreferencesHaveNoMainRoles(savedPreferences))) {
               state.presetSettingsError = "Saved role settings are invalid; load project council again or Reset";
               state.note = state.presetSettingsError; state.noteTone = "error";
@@ -2571,7 +2782,9 @@ function acpTurnPickerFactory() {
           }
         }
         state.projectCouncilSignature = cached.projectCouncilSignature;
+        if (accessPreferences) dropWithheldFolderConsent(state, accessPreferences.withheldFolders);
         if (startupRestoreWindow) holdStartupSelection(state, null); }
+      else if (accessPreferences) dropWithheldFolderConsent(state, accessPreferences.withheldFolders);
     }
     if (store === taskDrafts && store.has(key)) store.delete(key);
     store.set(key, state);
@@ -4790,8 +5003,8 @@ function acpTurnPickerFactory() {
           if (value.state === "active" && value.turnId === hostPrior.turnId && value.autoApproval)
             observed.autoApproval = value.autoApproval.selectedForTurn === true;
           state.lastObservedPriorGrant = observed;
-          try { if (typeof localStorage !== "undefined" && typeof localStorage.setItem === "function")
-            localStorage.setItem("codex-linux-acp-prior-grant-v1:" + key, JSON.stringify(observed)); } catch (_) {}
+          try { var priorStorage = draftStorage();
+            if (priorStorage) priorStorage.setItem(PRIOR_GRANT_PREFIX + key, JSON.stringify(observed)); } catch (_) {}
         }
       }
       if (value.state === "active") state.grant = { threadId: key, turnId: value.turnId, revoked: false };
@@ -5146,8 +5359,9 @@ function acpTurnPickerFactory() {
     var prior = state.lastObservedPriorGrant;
     if (!prior && typeof key === "string") {
       try {
-        if (typeof localStorage !== "undefined" && typeof localStorage.getItem === "function") {
-          var saved = localStorage.getItem("codex-linux-acp-prior-grant-v1:" + key);
+        var priorStorage = draftStorage();
+        if (priorStorage) {
+          var saved = priorStorage.getItem(PRIOR_GRANT_PREFIX + key);
           if (saved) prior = state.lastObservedPriorGrant = JSON.parse(saved);
         }
       } catch (_) {}
@@ -7930,6 +8144,11 @@ function acpTurnPickerFactory() {
         if (!choice.modelId || !choice.effortId)
           addConcern(agent.label + " choice " + (index + 2) + " is incomplete. Select a model and reasoning effort, or remove this choice.", "warning");
       });
+      if (current && [current].concat(current.alternatives || []).some(function (choice) {
+        return folderChoiceRequired(state, JSON.stringify([agent.kind, choice.modelId, choice.effortId]));
+      })) {
+        addConcern(agent.label + ": Confirm the workspace for a restored choice before Send.", "warning");
+      }
       if (state.projectRoleRoot === state.projectRoot && Array.isArray(state.projectRoleSeats) && current)
         [current].concat(current.alternatives || []).forEach(function (choice) {
           if (!choice.modelId || !choice.effortId) return;
@@ -11397,6 +11616,15 @@ function acpTurnPickerFactory() {
           ...(primaryFastMode ? { fastMode: true } : {}),
           catalogRevision: agent.catalogRevision, runtimeRevision: agent.runtimeRevision }]);
       }
+      var heldConfig = agentConfigs.find(function (config) {
+        return folderChoiceRequired(state, JSON.stringify([config.kind, config.modelId, config.effortId]));
+      });
+      if (heldConfig) {
+        state.note = heldConfig.kind + " / " + heldConfig.modelId + " / " + heldConfig.effortId +
+          " lost its folder at restart. Validate the folder again, choose the default workspace for it, or remove the choice before Send.";
+        state.noteTone = "error";
+        render(key); throw new Error(state.note);
+      }
       restoreWritePreferences(state, list.rows);
       restoreProjectWrites(state, list.rows);
       if (state.trustedHostEpoch !== submittedTrustedHostEpoch) {
@@ -11981,8 +12209,9 @@ function acpTurnPickerFactory() {
           grantState.lastObservedPriorGrant = priorSnapshot;
           state.lastObservedPriorGrant = priorSnapshot;
           try {
-            if (typeof localStorage !== "undefined" && typeof localStorage.setItem === "function") {
-              localStorage.setItem("codex-linux-acp-prior-grant-v1:" + result.threadId, JSON.stringify(priorSnapshot));
+            var priorStorage = draftStorage();
+            if (priorStorage) {
+              priorStorage.setItem(PRIOR_GRANT_PREFIX + result.threadId, JSON.stringify(priorSnapshot));
             }
           } catch (_) {}
         }
@@ -12131,7 +12360,18 @@ function acpTurnPickerFactory() {
       // A missing CWD during hydration does not clear a known project. An
       // explicit projectless scope clears even a previously cached project root.
       var removedHomeProject = taskId === null && projectRoot === null && state.projectRoot !== null;
-      var projectChanged = state.projectRoot !== projectRoot && (projectRoot !== null || taskId === null || confirmedProjectless);
+      var foreignSavedProject = false;
+      if (state.projectRoot === null && state.savedProjectScope && (projectRoot !== null || confirmedProjectless)) {
+        if (projectRoot !== null && projectScopeOf(projectRoot) === state.savedProjectScope) bindSavedProject(state, projectRoot);
+        else {
+          foreignSavedProject = true;
+          state.savedProjectScope = null;
+          // A held startup restore belongs to the other project as well.
+          if (state.startupRestore) state.startupRestore.projectRoot = "";
+        }
+      }
+      var projectChanged = foreignSavedProject ||
+        state.projectRoot !== projectRoot && (projectRoot !== null || taskId === null || confirmedProjectless);
       if (projectChanged) {
         if (!taskId && state.workbenchDraftId) {
           clearDraftWorkbenchId(state);
@@ -12171,7 +12411,7 @@ function acpTurnPickerFactory() {
         bridge().setAgentProjectRoot(projectRoot);
       var drawn = renderedKeys.get(node);
       state.projectContextPending = !confirmedProjectless && projectRoot === null &&
-        (state.projectRoot !== null || props.projectScope === "project" || props.projectScope === "pending");
+        (state.projectRoot !== null || !!state.savedProjectScope || props.projectScope === "project" || props.projectScope === "pending");
       var adopted = !state.projectContextPending && acpIsEnabled(key) && adoptNewChatDraft(key, state, confirmedProjectless);
       var initialized = state.pendingDetach > 0 && drawn === key;
       mounted = node;
@@ -12356,6 +12596,16 @@ function acpTurnPickerFactory() {
     state.workbenchDraftId = null;
     try { globalThis.sessionStorage?.removeItem(DRAFT_WORKBENCH_STORAGE_KEY); } catch (err) {}
   }
+  function workbenchRecord(id, root) { return { id: id, projectScope: root ? projectScopeOf(root) : null }; }
+  function scrubDraftWorkbenchRecord() {
+    try {
+      var saved = JSON.parse(globalThis.sessionStorage?.getItem(DRAFT_WORKBENCH_STORAGE_KEY) || "null");
+      if (!saved || !("projectRoot" in saved)) return;
+      globalThis.sessionStorage.setItem(DRAFT_WORKBENCH_STORAGE_KEY, JSON.stringify(
+        workbenchRecord(saved.id, isFilesystemPath(saved.projectRoot) ? saved.projectRoot : null)));
+    } catch (_) { try { globalThis.sessionStorage?.removeItem(DRAFT_WORKBENCH_STORAGE_KEY); } catch (_) {} }
+  }
+  scrubDraftWorkbenchRecord();
   function getDraftWorkbenchId() {
     if (!Array.from(homeNodes).some(function (node) { return node.isConnected; })) return null;
     var state = drafts.get(NEW_CHAT_DRAFT_KEY);
@@ -12363,7 +12613,8 @@ function acpTurnPickerFactory() {
     if (!state.workbenchDraftId) {
       try {
         var saved = JSON.parse(globalThis.sessionStorage?.getItem(DRAFT_WORKBENCH_STORAGE_KEY) || "null");
-        if (saved?.projectRoot === state.projectRoot &&
+        var savedScope = isFilesystemPath(saved?.projectRoot) ? projectScopeOf(saved.projectRoot) : saved?.projectScope ?? null;
+        if (saved && savedScope === (state.projectRoot ? projectScopeOf(state.projectRoot) : null) &&
             typeof saved.id === "string" && /^[a-z0-9-]{1,80}$/i.test(saved.id)) state.workbenchDraftId = saved.id;
       } catch (err) {}
       if (!state.workbenchDraftId) {
@@ -12371,7 +12622,7 @@ function acpTurnPickerFactory() {
           Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
         try {
           globalThis.sessionStorage?.setItem(DRAFT_WORKBENCH_STORAGE_KEY,
-            JSON.stringify({ id: state.workbenchDraftId, projectRoot: state.projectRoot }));
+            JSON.stringify(workbenchRecord(state.workbenchDraftId, state.projectRoot)));
         } catch (err) {}
       }
     }
@@ -12418,6 +12669,7 @@ function acpTurnPickerFactory() {
     var choices = [];
     [config].concat(config.alternatives || []).forEach(function (entry) {
       if (!entry || typeof entry.modelId !== "string" || typeof entry.effortId !== "string") return;
+      if (folderChoiceRequired(state, JSON.stringify([kind, entry.modelId, entry.effortId]))) return;
       var key = JSON.stringify([entry.modelId, entry.effortId]);
       if (seen.has(key)) return;
       var model = agent.modelOptions.find(function (option) { return option.id === entry.modelId; });
@@ -12451,6 +12703,7 @@ function acpTurnPickerFactory() {
     if (!state.selected.has(kind) || !listing.allowed.has(kind)) return null;
     var agent = listing.rows.find(function (row) { return row.kind === kind; });
     var choice = agent && currentConfig(state, agent);
+    if (choice && folderChoiceRequired(state, JSON.stringify([kind, choice.modelId, choice.effortId]))) return null;
     var model = agent && choice && agent.modelOptions.find(function (entry) { return entry.id === choice.modelId; });
     if (!model || !model.effortOptions.some(function (entry) { return entry.id === choice.effortId; }) ||
         choice.catalogRevision !== agent.catalogRevision || choice.runtimeRevision !== agent.runtimeRevision) return null;

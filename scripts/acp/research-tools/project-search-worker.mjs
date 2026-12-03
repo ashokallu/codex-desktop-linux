@@ -5,14 +5,51 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const require = createRequire('/opt/acp-tool-deps/package.json');
-function safeResults(rows) {
+// html-entities is installed with duck-duck-scrape in the mounted tool tree.
+const decodeHtmlEntities = text => require('html-entities').decode(text);
+
+// Removes provider highlight markup so the text stays readable. This is not the
+// safety boundary: plainText() decides which characters may leave the worker.
+function withoutTags(html) {
+  let text = '', kept = 0;
+  for (let open = html.indexOf('<'); open !== -1; open = html.indexOf('<', open + 1)) {
+    if (!/[A-Za-z/!?]/.test(html[open + 1] ?? '')) continue;
+    let end = open + 1, quote = '';
+    for (; end < html.length; end++) {
+      if (quote) { if (html[end] === quote) quote = ''; }
+      else if (html[end] === '"' || html[end] === "'") quote = html[end];
+      else if (html[end] === '>') break;
+    }
+    if (end === html.length) break;
+    text += html.slice(kept, open);
+    kept = end + 1;
+    open = end;
+  }
+  return text + html.slice(kept);
+}
+// Every external title and snippet is single-line plain text with no ASCII angle
+// brackets, including those an entity decodes to, so no consumer can read it as
+// markup. Literal comparisons and generics remain legible as single guillemets.
+function plainText(value, limit, decodeEntities) {
+  return decodeEntities(withoutTags(String(value ?? '').slice(0, 16 * 1024)))
+    .replaceAll('<', '\u2039').replaceAll('>', '\u203a')
+    .replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim()
+    .slice(0, limit).replace(/[\ud800-\udbff]$/, '');
+}
+function publicUrl(value) {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+    // A shortened address can name a different page, so an oversized one is dropped.
+    return url.href.length > 2048 ? null : url.href;
+  } catch { return null; }
+}
+function safeResults(rows, decodeEntities) {
   return rows.slice(0, 8).flatMap(row => {
-    try {
-      const url = new URL(row.url);
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return [];
-      return [{ title: String(row.title).slice(0, 512), url: url.href.slice(0, 2048),
-        snippet: String(row.description ?? row.snippet ?? '').slice(0, 2048) }];
-    } catch { return []; }
+    const url = publicUrl(row?.url);
+    if (url === null) return [];
+    return [{ title: plainText(row.title, 512, decodeEntities), url,
+      snippet: plainText(row.rawDescription ?? row.description ?? row.snippet, 2048, decodeEntities) }];
   });
 }
 async function defaultPrimary(query) {
@@ -21,7 +58,7 @@ async function defaultPrimary(query) {
     open_timeout: 2000, response_timeout: 3000, read_timeout: 3000, follow_max: 0,
   });
   if (!Array.isArray(result?.results)) throw Error('SEARCH_INVALID');
-  return safeResults(result.results);
+  return result.results;
 }
 async function wikipedia(query, fetchImpl) {
   const url = new URL('https://en.wikipedia.org/w/api.php');
@@ -37,13 +74,15 @@ async function wikipedia(query, fetchImpl) {
   }
   const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!Array.isArray(result?.query?.search)) throw Error('SEARCH_INVALID');
-  return safeResults(result.query.search.map(row => ({ title: row.title,
+  return result.query.search.map(row => ({ title: row.title,
     url: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(String(row.title).replaceAll(' ', '_')),
-    snippet: String(row.snippet ?? '').replace(/<[^>]*>/g, '') })));
+    snippet: row.snippet }));
 }
-export async function searchPublic(query, { primary = defaultPrimary, fetchImpl = fetch, primaryTimeoutMs = 4000 } = {}) {
+export async function searchPublic(query, { primary = defaultPrimary, fetchImpl = fetch, primaryTimeoutMs = 4000,
+  decodeEntities = decodeHtmlEntities } = {}) {
   if (typeof query !== 'string' || !query.trim() || query.length > 512 || /[\x00-\x1f]/.test(query) ||
-      typeof primary !== 'function' || typeof fetchImpl !== 'function' || !Number.isSafeInteger(primaryTimeoutMs) ||
+      typeof primary !== 'function' || typeof fetchImpl !== 'function' || typeof decodeEntities !== 'function' ||
+      !Number.isSafeInteger(primaryTimeoutMs) ||
       primaryTimeoutMs < 1 || primaryTimeoutMs > 4000) throw Error('SEARCH_ARGUMENT_INVALID');
   let timer;
   try {
@@ -51,9 +90,9 @@ export async function searchPublic(query, { primary = defaultPrimary, fetchImpl 
       timer = setTimeout(() => reject(Error('SEARCH_TIMED_OUT')), primaryTimeoutMs);
     })]);
     if (!Array.isArray(results)) throw Error('SEARCH_INVALID');
-    return { engine: 'DuckDuckGo', results };
+    return { engine: 'DuckDuckGo', results: safeResults(results, decodeEntities) };
   } catch {
-    try { return { engine: 'Wikipedia (fallback)', results: await wikipedia(query, fetchImpl) }; }
+    try { return { engine: 'Wikipedia (fallback)', results: safeResults(await wikipedia(query, fetchImpl), decodeEntities) }; }
     catch { throw Error('SEARCH_UNAVAILABLE'); }
   } finally { clearTimeout(timer); }
 }

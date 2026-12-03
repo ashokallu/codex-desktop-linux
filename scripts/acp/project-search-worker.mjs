@@ -54,27 +54,71 @@ export async function fetchPublicPage(input, { resolve = lookup, request = https
   return { url: url.href, status: response.statusCode, contentType, content, truncated };
 }
 
-async function search(query) {
-  const require = createRequire('/opt/acp-tool-deps/package.json');
-  const { search: duckSearch, SafeSearchType } = require('duck-duck-scrape');
-  const result = await duckSearch(query, { safeSearch: SafeSearchType.MODERATE }, {
+const require = createRequire('/opt/acp-tool-deps/package.json');
+// The research worker carries the same result boundary. Each worker is mounted
+// into its sandbox as a single file, so neither can import it from the other.
+// html-entities is installed with duck-duck-scrape in the mounted tool tree.
+const decodeHtmlEntities = text => require('html-entities').decode(text);
+
+// Removes provider highlight markup so the text stays readable. This is not the
+// safety boundary: plainText() decides which characters may leave the worker.
+function withoutTags(html) {
+  let text = '', kept = 0;
+  for (let open = html.indexOf('<'); open !== -1; open = html.indexOf('<', open + 1)) {
+    if (!/[A-Za-z/!?]/.test(html[open + 1] ?? '')) continue;
+    let end = open + 1, quote = '';
+    for (; end < html.length; end++) {
+      if (quote) { if (html[end] === quote) quote = ''; }
+      else if (html[end] === '"' || html[end] === "'") quote = html[end];
+      else if (html[end] === '>') break;
+    }
+    if (end === html.length) break;
+    text += html.slice(kept, open);
+    kept = end + 1;
+    open = end;
+  }
+  return text + html.slice(kept);
+}
+// Every external title and snippet is single-line plain text with no ASCII angle
+// brackets, including those an entity decodes to, so no consumer can read it as
+// markup. Literal comparisons and generics remain legible as single guillemets.
+function plainText(value, limit, decodeEntities) {
+  return decodeEntities(withoutTags(String(value ?? '').slice(0, 16 * 1024)))
+    .replaceAll('<', '\u2039').replaceAll('>', '\u203a')
+    .replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim()
+    .slice(0, limit).replace(/[\ud800-\udbff]$/, '');
+}
+function publicUrl(value) {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+    // A shortened address can name a different page, so an oversized one is dropped.
+    return url.href.length > 2048 ? null : url.href;
+  } catch { return null; }
+}
+function safeResults(rows, decodeEntities) {
+  return rows.slice(0, 8).flatMap(row => {
+    const url = publicUrl(row?.url);
+    if (url === null) return [];
+    return [{ title: plainText(row.title, 512, decodeEntities), url,
+      snippet: plainText(row.rawDescription ?? row.description ?? row.snippet, 2048, decodeEntities) }];
+  });
+}
+async function duckDuckGo(query) {
+  const { search, SafeSearchType } = require('duck-duck-scrape');
+  const result = await search(query, { safeSearch: SafeSearchType.MODERATE }, {
     open_timeout: 5000, response_timeout: 10000, read_timeout: 10000, follow_max: 0,
   });
-  const results = result.results.slice(0, 8).flatMap(row => {
-    try {
-      const url = new URL(row.url);
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return [];
-      return [{ title: String(row.title).slice(0, 512), url: url.href.slice(0, 2048),
-        snippet: String(row.description).slice(0, 2048) }];
-    } catch { return []; }
-  });
-  return { engine: 'DuckDuckGo', results };
+  return result.results;
+}
+export async function searchPublic(query, { primary = duckDuckGo, decodeEntities = decodeHtmlEntities } = {}) {
+  return { engine: 'DuckDuckGo', results: safeResults(await primary(query), decodeEntities) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const query = process.argv[2];
   try {
-    const result = /^https:\/\//i.test(query) ? await fetchPublicPage(query) : await search(query);
+    const result = /^https:\/\//i.test(query) ? await fetchPublicPage(query) : await searchPublic(query);
     process.stdout.write(JSON.stringify(result) + '\n');
   } catch {
     process.stdout.write(JSON.stringify({ error: 'Public web search or page retrieval failed; no automatic retry.' }) + '\n');

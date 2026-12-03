@@ -150,7 +150,8 @@ function otherAgent() {
   };
 }
 
-function fixture({ agents = [codexAgent()], models = [], decisions = [], host = {}, clipboard } = {}) {
+function fixture({ agents = [codexAgent()], models = [], decisions = [], host = {}, clipboard,
+  globals = {}, projectRoot = "/proj" } = {}) {
   const ui = createDom();
   const slowModels = models.map(item => ({ ...item }));
   const autoDecisions = decisions.map(item => ({ ...item }));
@@ -193,14 +194,17 @@ function fixture({ agents = [codexAgent()], models = [], decisions = [], host = 
     Event: class { constructor(type) { this.type = type; } },
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options?.detail; } },
     crypto: webcrypto,
+    ...globals,
   };
   context.globalThis = context;
   const picker = vm.runInNewContext("(" + acpTurnPickerFactory.toString() + ")()", context);
   const mount = new ui.Element("div");
-  picker.Entry({ jsx: (_, props) => props, taskId: TASK_ID, projectRoot: "/proj", submitKey() {} }).ref(mount);
+  const entry = picker.Entry({ jsx: (_, props) => props, taskId: TASK_ID, projectRoot, submitKey() {} });
+  entry.ref(mount);
   return {
     picker,
     bridge,
+    entry,
     mount,
     Element: ui.Element,
     async settle() {
@@ -1035,4 +1039,180 @@ test("model choice edits immediately update inline and Workbench Council rosters
   f.byFocus(kind + ":choice:1:remove").fire("click");
   check(astra, "xhigh", false);
   check(sol, "xhigh", true);
+});
+
+// Synthetic private locations. None of them may reach renderer storage.
+const PRIVATE = "/srv/private-fixture";
+const ROOT = PRIVATE + "/project";
+const FOLDER = PRIVATE + "/assigned";
+const OUTPUT = PRIVATE + "/output";
+const TUPLE = JSON.stringify(["codex-acp", "gpt-fast", "medium"]);
+const KEYS = {
+  access: "codex-linux-acp-access-preferences-v1:" + TASK_ID,
+  role: "codex-linux-acp-role-preferences-v1:" + TASK_ID,
+  drafts: "codex-linux-acp-turn-picker-drafts-v1",
+  presets: "codex-linux-acp-council-presets-v1",
+  grant: "codex-linux-acp-prior-grant-v1:" + TASK_ID,
+  corrupt: "codex-linux-acp-role-preferences-v1:corrupt",
+  workbench: "codex-linux-acp-draft-workbench-v1",
+};
+
+function memoryStorage(initial = {}) {
+  const rows = new Map(Object.entries(initial));
+  return {
+    rows,
+    get length() { return rows.size; },
+    key: index => [...rows.keys()][index] ?? null,
+    getItem: key => rows.has(key) ? rows.get(key) : null,
+    setItem: (key, value) => { rows.set(key, String(value)); },
+    removeItem: key => { rows.delete(key); },
+  };
+}
+
+function legacyStorage({ assigned = true, output = true, writes = true } = {}) {
+  const config = { modelId: "gpt-fast", effortId: "medium", catalogRevision: REVISION, runtimeRevision: REVISION };
+  const draft = { savedAt: Date.now() - 1000, selected: ["codex-acp"], configs: [["codex-acp", config]],
+    projectRoot: ROOT, writePreferences: writes ? [[TUPLE, true]] : [],
+    projectRoleSeats: [{ role: "workhorse", kind: "codex-acp", seat: { workspace: { path: FOLDER } } }],
+    projectCouncilSignature: JSON.stringify([ROOT, ["codex-acp"], []]) };
+  return memoryStorage({
+    [KEYS.access]: JSON.stringify({ version: 1, projectRoot: ROOT, writerTargets: writes ? [[TUPLE, "current-branch"]] : [],
+      trustedHostChoices: [], assignedFolders: assigned ? [[TUPLE, { path: FOLDER, access: "read-only" }]] : [],
+      outputFolders: output ? [[TUPLE, OUTPUT]] : [] }),
+    [KEYS.role]: JSON.stringify(draft),
+    [KEYS.drafts]: JSON.stringify({ [TASK_ID]: draft }),
+    [KEYS.presets]: JSON.stringify({ previous: { savedAt: Date.now() - 1000, selected: draft.selected,
+      configs: draft.configs, turnSettings: { projectRoot: ROOT, preferences: {} } } }),
+    [KEYS.grant]: JSON.stringify({ threadId: TASK_ID, tuples: [
+      { workspace: { path: FOLDER, access: "read-write" }, outputFolder: OUTPUT }] }),
+    [KEYS.corrupt]: "{" + ROOT,
+    "unrelated-app-key": JSON.stringify({ projectRoot: ROOT }),
+    "codex-linux-acp-panel-view-v1": "advanced",
+  });
+}
+
+function assertNoStoredPaths(localStorage, sessionStorage) {
+  for (const storage of [localStorage, sessionStorage]) {
+    for (const [key, value] of storage.rows) {
+      if (key === "unrelated-app-key") continue;
+      assert.equal(value.includes("private-fixture"), false, "a draft record kept a filesystem path");
+    }
+  }
+}
+
+async function sendGrant(view) {
+  let prepared = null;
+  view.bridge.prepareGrant = async params => { prepared = params; throw new Error("stop after capture"); };
+  await view.picker.wrap(async () => {}, TASK_ID)().catch(() => {});
+  assert.notEqual(prepared, null, "Send did not prepare a grant");
+  return JSON.stringify(prepared);
+}
+
+test("legacy draft records are scrubbed on load without touching other storage", () => {
+  const localStorage = legacyStorage();
+  const sessionStorage = memoryStorage({ [KEYS.workbench]: JSON.stringify({ id: "draft-one", projectRoot: ROOT }) });
+  const unrelated = localStorage.getItem("unrelated-app-key");
+  fixture({ globals: { localStorage, sessionStorage }, projectRoot: ROOT });
+  assertNoStoredPaths(localStorage, sessionStorage);
+  assert.equal(localStorage.getItem("unrelated-app-key"), unrelated);
+  assert.equal(localStorage.getItem("codex-linux-acp-panel-view-v1"), "advanced");
+  assert.equal(localStorage.getItem(KEYS.corrupt), null);
+  assert.equal(JSON.parse(sessionStorage.getItem(KEYS.workbench)).id, "draft-one");
+  const [prior] = JSON.parse(localStorage.getItem(KEYS.grant)).tuples;
+  assert.equal(prior.workspace.access, "read-write");
+  assert.equal(prior.workspace.path, "folder not retained");
+  assert.equal(prior.outputFolder, "folder not retained");
+  assert.deepEqual(JSON.parse(localStorage.getItem(KEYS.access)).withheldFolders, [TUPLE]);
+});
+
+for (const [name, choice, kept] of [
+  ["assigned folder", { output: false }, FOLDER],
+  ["output folder", { assigned: false, writes: false }, OUTPUT],
+]) test("switching chats keeps the " + name + " in memory while storage stays path-free", async () => {
+  const localStorage = legacyStorage(choice), sessionStorage = memoryStorage();
+  const view = fixture({ globals: { localStorage, sessionStorage }, projectRoot: ROOT });
+  await view.settle();
+  view.entry.ref(null);
+  await view.settle();
+  // Visit enough other chats to evict the first chat's in-memory draft state.
+  for (let index = 0; index < 24; index += 1) {
+    const other = view.picker.Entry({ jsx: (_, props) => props, taskId: "other-" + index, projectRoot: ROOT, submitKey() {} });
+    const node = new view.Element("div");
+    other.ref(node);
+    other.ref(null);
+    await view.settle();
+  }
+  assert.equal(view.picker.getProjectRoot(TASK_ID), null, "the first chat was not evicted");
+  view.entry.ref(view.mount);
+  await view.settle();
+  assert.equal(view.picker.getProjectRoot(TASK_ID), ROOT);
+  const grant = await sendGrant(view);
+  assert.equal(grant.includes(kept), true);
+  assertNoStoredPaths(localStorage, sessionStorage);
+});
+
+// Storage as a new renderer sees it: path-free records and none of the memory.
+function restartedStorage() {
+  const first = legacyStorage();
+  fixture({ globals: { localStorage: first, sessionStorage: memoryStorage() }, projectRoot: ROOT });
+  return memoryStorage(Object.fromEntries(first.rows));
+}
+
+async function refusedSend(view) {
+  let prepared = 0, submitted = 0;
+  view.bridge.prepareGrant = async () => { prepared += 1; throw new Error("unexpected"); };
+  await assert.rejects(view.picker.wrap(async () => { submitted += 1; }, TASK_ID)(), /lost its folder at restart/);
+  assert.deepEqual([prepared, submitted], [0, 0], "a held choice was dispatched");
+}
+
+test("a restart holds a folder-bound choice until the default workspace is chosen", async () => {
+  const restarted = restartedStorage(), sessionStorage = memoryStorage();
+  const view = fixture({ globals: { localStorage: restarted, sessionStorage }, projectRoot: ROOT });
+  await view.settle();
+  assert.equal(view.picker.getProjectRoot(TASK_ID), ROOT);
+  assert.deepEqual([...view.picker.getSelectedAgentKinds(TASK_ID)], ["codex-acp"]);
+  assert.equal(view.picker.getModelChoices(TASK_ID, "codex-acp").length, 0);
+  assert.equal(view.picker.getSelection(TASK_ID, "codex-acp"), null);
+  await refusedSend(view);
+  // Neither another restart nor a repeated Send releases the hold.
+  const again = fixture({ globals: { localStorage: memoryStorage(Object.fromEntries(restarted.rows)), sessionStorage },
+    projectRoot: ROOT });
+  await again.settle();
+  await refusedSend(again);
+  assert.ok(find(again.mount, node => node.textContent.includes("Confirm the workspace for a restored choice before Send.")));
+  const confirm = find(again.mount, node => node.getAttribute?.("data-acp-withheld-folder-default") === TUPLE);
+  assert.ok(confirm, "the default workspace choice is not offered");
+  confirm.click();
+  await again.settle();
+  assert.equal(again.picker.getModelChoices(TASK_ID, "codex-acp").length, 1);
+  const grant = await sendGrant(again);
+  assert.equal(grant.includes("gpt-fast"), true);
+  assert.equal(grant.includes(FOLDER) || grant.includes(OUTPUT), false);
+  assert.equal(grant.includes("current-branch"), false);
+  assertNoStoredPaths(restarted, sessionStorage);
+});
+
+test("a held choice leaves an unrelated model choice usable", async () => {
+  const restarted = restartedStorage();
+  for (const key of [KEYS.role, KEYS.drafts]) {
+    const record = JSON.parse(restarted.getItem(key));
+    for (const draft of key === KEYS.role ? [record] : Object.values(record))
+      draft.configs[0][1] = { ...draft.configs[0][1], modelId: "gpt-standard" };
+    restarted.setItem(key, JSON.stringify(record));
+  }
+  const view = fixture({ globals: { localStorage: restarted, sessionStorage: memoryStorage() }, projectRoot: ROOT });
+  await view.settle();
+  assert.equal(view.picker.getModelChoices(TASK_ID, "codex-acp").length, 1);
+  assert.equal((await sendGrant(view)).includes("gpt-standard"), true);
+});
+
+test("a restart under a different project does not adopt the saved project scope", async () => {
+  const localStorage = legacyStorage(), sessionStorage = memoryStorage();
+  fixture({ globals: { localStorage, sessionStorage }, projectRoot: ROOT });
+  const restarted = memoryStorage(Object.fromEntries(localStorage.rows));
+  const view = fixture({ globals: { localStorage: restarted, sessionStorage }, projectRoot: "/proj" });
+  await view.settle();
+  assert.equal(view.picker.getProjectRoot(TASK_ID), "/proj");
+  await refusedSend(view);
+  assertNoStoredPaths(restarted, sessionStorage);
 });

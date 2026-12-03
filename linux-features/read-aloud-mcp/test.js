@@ -93,6 +93,27 @@ test("read-aloud-mcp plugin gate rejects a descriptor array missing current sema
   );
 });
 
+test("read-aloud-mcp plugin gate finds the registry around nested browser migration arrays", () => {
+  const latex = "{...registry.plugins.latex,isAvailable:()=>!0}";
+  const source = "let descriptors=[" +
+    "{...registry.plugins.codexAppTools,isAvailable:()=>!0}," +
+    '{...registry.plugins.browser,migrate:()=>new Set(["browser"])},' +
+    "{...registry.plugins.computerUse,autoInstallOptOutKey:key(registry.plugins.computerUse.name),isAvailable:({features:f})=>f.computerUse}," +
+    latex + ",{...registry.plugins.visualize,syncToRemoteSshHosts:!0,isAvailable:()=>!0}];";
+  const linuxDescriptor = '{installWhenMissing:!0,name:`read-aloud`,isAvailable:({platform:e})=>e===`linux`}';
+  const patched = applyLinuxReadAloudPluginGatePatch(source);
+  assert.equal(patched, source.replace(latex, linuxDescriptor + "," + latex));
+  assert.equal(applyLinuxReadAloudPluginGatePatch(patched), patched);
+  assert.throws(() => applyLinuxReadAloudPluginGatePatch(source + source), /ambiguous bundled plugin descriptor arrays/);
+  assert.throws(() => applyLinuxReadAloudPluginGatePatch(source.replace(latex, latex + "," + latex)),
+    /expected one bundled plugin descriptor insertion point/);
+  const ungated = '{name:`read-aloud`,isAvailable:()=>!0}';
+  assert.throws(() => applyLinuxReadAloudPluginGatePatch(source.replace(latex, ungated + "," + latex)),
+    /unexpected existing Read Aloud descriptor/);
+  assert.throws(() => applyLinuxReadAloudPluginGatePatch(patched.replace(latex, ungated + "," + latex)),
+    /unexpected existing Read Aloud descriptor/);
+});
+
 test("read-aloud-mcp stage hook records marketplace entry", (t) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "read-aloud-mcp-stage-"));
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));

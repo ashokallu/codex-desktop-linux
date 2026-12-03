@@ -1,16 +1,14 @@
 # Fork Sidebar Fallback
 
-An opt-in workaround for **Failed to fork chat** with
-`AppServerForkNotReadyError: execution-config-loading` when the background
-settings owner has no ready Statsig client. The trigger is the unavailable
-sidebar rollout; an authentication method or model provider alone does not
-establish that condition.
+An opt-in check for **Failed to fork chat** with
+`AppServerForkNotReadyError: execution-config-loading` caused by an unavailable
+sidebar rollout client.
 
-The fork placement reader requires two sidebar settings before sending
-`thread/fork`. The local-section setting is a boolean, but the background
-app-server-section setting returns `undefined` without a ready rollout client.
-The renderer already treats an unavailable sidebar rollout as disabled.
-This feature gives the background reader the same `false` fallback.
+Earlier official packages read a background sidebar rollout gate before sending
+`thread/fork`, and the missing client left fork placement undecided. The current
+official package reads placement from saved sidebar state only, so it is ready
+without a rollout client. This feature no longer edits the app. It verifies that
+upstream behavior and reports the patch as `already-applied`.
 
 ## Enable
 
@@ -27,17 +25,13 @@ preserving your other selections, then rebuild:
 ./install.sh
 ```
 
-The feature is disabled by default. It changes only the optional sidebar
-rollout fallback. Ready `true` and `false` values, local custom-section
-eligibility, saved placement, owner validation, execution configuration,
-permissions, and authentication retain their upstream behavior. The reader
-continues checking the live client, so later rollout assignments take effect.
-Other reasons for `execution-config-loading` are outside this workaround.
+The feature is disabled by default. Other reasons for
+`execution-config-loading` are outside this check.
 
-The patch requires one sidebar rollout gate reference across all main-process
-chunks, then validates the reader using both semantic setting names,
-independently of chunk filenames and minified bindings. Missing,
-ambiguous, or changed contracts preserve the source and reject an enabled
+The check requires exactly one fork placement reader across the scripts in the
+main-process build and validates its storage reads, saved-section helper and
+result, independently of filenames and minified bindings. A missing, ambiguous
+or changed reader, or a returning sidebar rollout gate, rejects an enabled
 feature build through the existing patch-report enforcement.
 
 ## Validation
@@ -48,12 +42,8 @@ CODEX_SIGNED_EXTRACTED_APP=/path/to/extracted-official-asar \
   node --test linux-features/fork-sidebar-fallback/test.js
 ```
 
-The signed-bundle regression executes the actual background settings reader
-and fork placement function together. Without a ready rollout client, the
-unmodified code must report `execution-config-loading` before reading saved
-placement. With the fallback, the same function must return a ready placement.
-It also checks that the complete patched owner chunk still parses.
+The signed-bundle regression executes the shipped placement reader without a
+rollout client and requires a ready placement.
 
-Retire this workaround when the current signed stable official package returns
-a boolean for the background sidebar rollout without a ready client. Disabling
-the feature and rebuilding restores the upstream behavior.
+The feature can be retired: the official package no longer needs the original
+workaround. Disabling it leaves the app unchanged.

@@ -24,6 +24,7 @@ const {
 } = require("./patch.js");
 const { findWebviewAssetsContaining } = require("../../scripts/patches/lib/assets.js");
 const { spawnSync } = require("node:child_process");
+const { createPatchReport, enabledFeatureFailuresFromReport } = require("../../scripts/lib/patch-report.js");
 
 function applyPatchTwice(patchFn, source) {
   const patched = patchFn(source);
@@ -155,6 +156,28 @@ test("Copilot persistence validation warns on every drifted copy and never edits
     assert.equal(readAsset(extractedDir, "2.b.js"), asChunk(drifted));
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /current model-and-reasoning persistence owner/);
+  });
+});
+
+test("enabled persistence validation proves its unchanged owner and still rejects drift", () => {
+  withTempDir((dir) => {
+    const featuresConfigPath = path.join(dir, "features.json");
+    fs.writeFileSync(featuresConfigPath, JSON.stringify({ enabled: ["copilot-reasoning-effort"] }));
+    const enabled = normalizePatchDescriptors(loadLinuxFeaturePatchDescriptors({
+      featuresRoot: path.resolve(__dirname, ".."), featuresConfigPath,
+    })).filter(({ id }) => id.endsWith(":persistence-contract"));
+    assert.equal(enabled.length, 1);
+    const good = currentModelAndReasoningPersistenceFixture();
+    const drifted = good.replace('()=>eK(e,t,"default")', '()=>other(e,t,"default")');
+    for (const [source, status, failures] of [[good, "already-applied", 0], [drifted, "skipped-optional", 1]]) {
+      writeAsset(dir, "1.a.js", source);
+      const report = createPatchReport();
+      report.enabledFeatures = ["copilot-reasoning-effort"];
+      withCapturedWarns(() => applyWebviewAssetPatchDescriptors(dir, enabled, {}, report));
+      assert.equal(report.patches[0].status, status);
+      assert.equal(enabledFeatureFailuresFromReport(report).length, failures);
+      assert.equal(readAsset(dir, "1.a.js"), asChunk(source));
+    }
   });
 });
 

@@ -1,7 +1,7 @@
 {
   "id": "fork-sidebar-fallback",
   "title": "Fork Sidebar Fallback",
-  "description": "Allow chat forks when the optional app-server sidebar rollout client is unavailable.",
+  "description": "Verify that chat forks do not depend on the optional app-server sidebar rollout client.",
   "defaultEnabled": false,
   "entrypoints": {
     "patchDescriptors": "./patch.js"

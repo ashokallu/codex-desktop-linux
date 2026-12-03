@@ -6,13 +6,9 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function hasReadAloudPluginGate(source) {
-  const pluginGateArray = findBundledPluginGateArray(source);
-  const target = pluginGateArray?.text ?? source;
+function readAloudGateMatches(source, pluginGateArray) {
   const nameExpression = pluginNameExpressionRegex(source, READ_ALOUD_PLUGIN_NAME);
-  return new RegExp(
-    String.raw`\{(?:[^{}]*,)?name:${nameExpression},(?:isEnabled|isAvailable):`,
-  ).test(target);
+  return [...pluginGateArray.text.matchAll(new RegExp(String.raw`\bname:${nameExpression}(?=[,}])`, "g"))];
 }
 
 function pluginNameExpressionRegex(source, pluginName) {
@@ -67,62 +63,68 @@ function findMatchingBracket(source, openIndex) {
 }
 
 function findBundledPluginGateArray(source) {
-  const markerPattern = /\.\.\.([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.computerUse\b/g;
+  const patchedHead = escapeRegExp(buildReadAloudDescriptor());
+  const markerPattern = new RegExp(
+    String.raw`\[(?:${patchedHead},)?\{\.\.\.([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.[A-Za-z_$][\w$]*,`,
+    "g",
+  );
+  const candidates = [];
   for (const marker of source.matchAll(markerPattern)) {
-    const markerIndex = marker.index;
-    const openIndex = source.lastIndexOf("[", markerIndex);
-    if (openIndex === -1) {
-      continue;
-    }
+    const openIndex = marker.index;
     const closeIndex = findMatchingBracket(source, openIndex);
-    if (closeIndex !== -1 && markerIndex < closeIndex) {
+    if (closeIndex !== -1) {
       const text = source.slice(openIndex + 1, closeIndex);
       const descriptorNamespace = marker[1];
       if (
         text.includes(`...${descriptorNamespace}.latex,isAvailable:()=>!0`) &&
         text.includes(`...${descriptorNamespace}.visualize`) &&
-        text.includes(`autoInstallOptOutKey:`) &&
+        text.includes(`{...${descriptorNamespace}.computerUse,autoInstallOptOutKey:`) &&
         text.includes(`${descriptorNamespace}.computerUse.name`)
       ) {
-        return {
-          start: openIndex + 1,
-          end: closeIndex,
-          text,
-          descriptorNamespace,
-        };
+        candidates.push({ start: openIndex + 1, text, descriptorNamespace });
       }
     }
   }
 
-  return null;
+  if (candidates.length > 1) {
+    throw new Error("Required Linux Read Aloud plugin gate patch failed: ambiguous bundled plugin descriptor arrays");
+  }
+  return candidates[0] ?? null;
 }
 
 function findAlwaysOnBundledDescriptor(pluginGateArray) {
-  return new RegExp(
+  const pattern = new RegExp(
     String.raw`\{\.\.\.${escapeRegExp(pluginGateArray.descriptorNamespace)}\.latex,isAvailable:\(\)=>!0\}`,
-  ).exec(pluginGateArray.text);
+    "g",
+  );
+  const matches = [...pluginGateArray.text.matchAll(pattern)];
+  if (matches.length !== 1) {
+    throw new Error("Required Linux Read Aloud plugin gate patch failed: expected one bundled plugin descriptor insertion point");
+  }
+  return matches[0];
 }
 
 function applyLinuxReadAloudPluginGatePatch(currentSource) {
-  if (hasReadAloudPluginGate(currentSource)) {
-    return currentSource;
-  }
-
   const pluginGateArray = findBundledPluginGateArray(currentSource);
   if (pluginGateArray == null) {
-    if (currentSource.includes(".computerUse")) {
+    if (/\{\.\.\.[\w$.]+\.computerUse,autoInstallOptOutKey:/.test(currentSource)) {
       throw new Error("Required Linux Read Aloud plugin gate patch failed: could not find bundled plugin descriptor array");
     }
     return currentSource;
   }
 
-  const match = findAlwaysOnBundledDescriptor(pluginGateArray);
-  if (match == null) {
-    throw new Error("Required Linux Read Aloud plugin gate patch failed: could not find bundled plugin descriptor insertion point");
+  const descriptor = buildReadAloudDescriptor();
+  const existing = readAloudGateMatches(currentSource, pluginGateArray);
+  if (existing.length > 0) {
+    if (existing.length !== 1 || !pluginGateArray.text.includes(descriptor)) {
+      throw new Error("Required Linux Read Aloud plugin gate patch failed: unexpected existing Read Aloud descriptor");
+    }
+    return currentSource;
   }
 
+  const match = findAlwaysOnBundledDescriptor(pluginGateArray);
   const insertionIndex = pluginGateArray.start + match.index;
-  return `${currentSource.slice(0, insertionIndex)}${buildReadAloudDescriptor()},${currentSource.slice(insertionIndex)}`;
+  return `${currentSource.slice(0, insertionIndex)}${descriptor},${currentSource.slice(insertionIndex)}`;
 }
 
 const descriptors = [

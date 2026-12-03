@@ -17,14 +17,19 @@ const { applyThoriumChromeExtensionStatusPatch } = require("./patch.js");
 const repoRoot = path.resolve(__dirname, "..", "..");
 
 function withTempFeatureRoot(enabled, fn) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-thorium-feature-root-"));
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "codex-thorium-feature-root-"));
+  const root = path.join(workspace, "linux-features");
   try {
+    fs.mkdirSync(root);
     fs.writeFileSync(path.join(root, "features.example.json"), JSON.stringify({ enabled: [] }, null, 2));
     fs.writeFileSync(path.join(root, "features.json"), JSON.stringify({ enabled }, null, 2));
+    const helperDir = path.join(workspace, "scripts", "patches", "lib");
+    fs.mkdirSync(helperDir, { recursive: true });
+    fs.copyFileSync(require.resolve("../../scripts/patches/lib/minified-js.js"), path.join(helperDir, "minified-js.js"));
     fs.cpSync(__dirname, path.join(root, "thorium-chrome-plugin"), { recursive: true });
     return fn(root);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(workspace, { recursive: true, force: true });
   }
 }
 
@@ -118,14 +123,33 @@ test("Thorium Chrome plugin feature exposes its patch and stage hook when enable
   });
 });
 
-test("Thorium settings patch extends the core Linux Chrome status helper", () => {
-  const source =
-    "function codexLinuxChromeProfileRoots({homeDir:e,platform:t}){return t===`linux`?[(0,p.join)(e,`.config`,`BraveSoftware`,`Brave-Browser`),(0,p.join)(e,`.config`,`google-chrome`),(0,p.join)(e,`.config`,`google-chrome-beta`),(0,p.join)(e,`.config`,`google-chrome-unstable`),(0,p.join)(e,`.config`,`chromium`)]:[]}function codexLinuxChromeCommand(){for(let t of[`brave-browser`,`brave`,`google-chrome`,`google-chrome-stable`,`google-chrome-beta`,`google-chrome-unstable`,`chromium-browser`,`chromium`]){}}throw Error(`Google Chrome, Brave, or Chromium is not installed`)";
-  const patched = applyThoriumChromeExtensionStatusPatch(source);
+const CHROMIUM_INSTALLATION = '{commands:["chromium","chromium-browser"],userDataDirName:"chromium"}';
+const THORIUM_INSTALLATION = '{"commands":["thorium-browser-avx2","thorium-browser","thorium"],"userDataDirName":"thorium"}';
 
-  assert.match(patched, /`\.config`,`thorium`/);
-  assert.match(patched, /`thorium-browser-avx2`/);
-  assert.match(patched, /Google Chrome, Brave, Chromium, or Thorium is not installed/);
+function chromeRegistry(installations = CHROMIUM_INSTALLATION) {
+  return 'let registry={chrome:{backendCompatibilityKey:"chrome",extensionChannels:channels,' +
+    `linux:{installations:[${installations}],nativeMessagingManifestDirectories:[".config/chromium/NativeMessagingHosts"]},` +
+    'macos:{applicationNames:["Google Chrome.app"]},windows:{commandNames:["chrome.exe"]}},' +
+    'brave:{linux:{installations:[{commands:["brave"],userDataDirName:"BraveSoftware"}]}}};';
+}
+
+test("Thorium settings patch extends only Chrome Linux installations", () => {
+  const source = chromeRegistry();
+  const patched = applyThoriumChromeExtensionStatusPatch(source);
+  assert.equal(patched, chromeRegistry(`${CHROMIUM_INSTALLATION},${THORIUM_INSTALLATION}`));
+  assert.equal(applyThoriumChromeExtensionStatusPatch(patched), patched);
+  const unrelated = 'let commands=["chromium","chromium-browser"];';
+  assert.equal(applyThoriumChromeExtensionStatusPatch(unrelated), unrelated);
+});
+
+test("Thorium settings patch rejects ambiguous or incomplete Chrome registry anchors", () => {
+  const src = chromeRegistry();
+  assert.throws(() => applyThoriumChromeExtensionStatusPatch(src + src), /expected one Chrome registry entry/);
+  assert.throws(() => applyThoriumChromeExtensionStatusPatch(chromeRegistry('')), /expected one Chromium installation/);
+  assert.throws(() => applyThoriumChromeExtensionStatusPatch(
+    chromeRegistry(`${CHROMIUM_INSTALLATION},${CHROMIUM_INSTALLATION}`)), /expected one Chromium installation/);
+  assert.throws(() => applyThoriumChromeExtensionStatusPatch(
+    chromeRegistry(`${CHROMIUM_INSTALLATION},{commands:["thorium"],userDataDirName:"other"}`)), /unexpected Thorium installation/);
 });
 
 test("Thorium staging targets the current browser registry, not legacy script shapes", () => {

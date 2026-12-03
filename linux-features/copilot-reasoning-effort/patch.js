@@ -1,5 +1,7 @@
 "use strict";
 
+const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
+
 const JS_IDENT = "[A-Za-z_$][\\w$]*";
 const NOT_IDENT = "(?![\\w$])";
 const COMPILED_UI_MARKER = "codexLinuxCopilotReasoningEffortUi";
@@ -67,7 +69,11 @@ function matchesCopilotModelAndReasoningPersistenceContract(source) {
 }
 
 function validateCopilotModelAndReasoningPersistence(source) {
-  if (!matchesCopilotModelAndReasoningPersistenceContract(source)) {
+  const matched = matchesCopilotModelAndReasoningPersistenceContract(source);
+  // This patch never edits its owner, so the verified contract is the proof
+  // the engine needs to accept an unchanged asset.
+  recordStrategy("copilot-reasoning-effort-persistence", matched ? "upstream" : "none");
+  if (!matched) {
     warn(
       "Could not find current model-and-reasoning persistence owner",
       "Copilot reasoning effort persistence validation",

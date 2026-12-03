@@ -6,59 +6,59 @@ const { findMainProcessChunks } = require("../../scripts/patches/lib/assets.js")
 const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
 
 const IDENT = String.raw`[A-Za-z_$][\w$]*`;
-// The current main process has one reference to this rollout gate. Count it
-// independently of reader syntax before validating the exact owner contract.
-const CANDIDATE = /["']codex-app-server-custom-sections["']/g;
-const READER = new RegExp(
-  String.raw`read:(?<key>${IDENT})=>\((?<assertCurrent>${IDENT})\(\),"sidebarCustomSectionsEnabled"===\k<key>\)` +
-    String.raw`\?null!=(?<accountId>${IDENT})\(\):(?<evaluations>${IDENT})\.getReadyClient\(\)` +
-    String.raw`\?\.checkGate\("codex-app-server-custom-sections"\)(?<fallback>\?\?![01])?(?=\}\})`,
+// Either name means a background sidebar rollout gate is back in the fork path.
+const RETIRED_GATE = /["'](?:codex-app-server-custom-sections|sidebarCustomSectionsEnabled)["']/;
+// Count owners independently of the reader syntax before validating it.
+const CANDIDATE = /(?<![\w$])readPlacement:/g;
+// Fork placement reads saved sidebar state only. With no rollout client in the
+// expression it always returns a placement, so a fork cannot be held as
+// execution-config-loading by an unavailable sidebar rollout.
+const PLACEMENT = new RegExp(
+  String.raw`(?<![\w$])readPlacement:(?<thread>${IDENT})=>\{let (?<sort>${IDENT}),(?<flat>${IDENT}),(?<account>${IDENT}),(?<section>${IDENT});` +
+    String.raw`return \k<sort>=(?<schema>${IDENT})\.safeParse\((?<owner>${IDENT})\.storage\.readValue\("codex-sidebar-sort-mode-v1"\)\)\.data,` +
+    String.raw`\k<flat>=${IDENT}\.${IDENT}\(\{projectSortMode:\k<schema>\.optional\(\)\}\)\.safeParse\(\k<owner>\.storage\.readValue\("flat-project-sidebar-preferences-v1"\)\)\.data,` +
+    String.raw`\k<account>=\k<owner>\.accountId\(\),` +
+    String.raw`\k<section>=\k<owner>\.hasDesktopRuntime&&null!=\k<account>\?(?<sections>${IDENT})\(\k<owner>\)\.state\?\.sections\.find\(` +
+    String.raw`\(\{itemKeys:(?<keys>${IDENT})\}\)=>\k<keys>\.includes\(` + "`codex:thread:local:\\$\\{\\k<thread>\\}`" + String.raw`\)\):void 0,` +
+    String.raw`\{prependToManualProject:\(\k<sort>\?\?\k<flat>\?\.projectSortMode\)==="manual",` +
+    String.raw`customSection:null==\k<section>\|\|null==\k<account>\?null:\{accountId:\k<account>,sectionId:\k<section>\.id,sourceThreadId:\k<thread>\}\}\},` +
+    String.raw`prependProjectThread:`,
   "g",
 );
 
-function applyForkSidebarFallback(source) {
-  const matches = [...source.matchAll(READER)];
-  if ([...source.matchAll(CANDIDATE)].length !== 1 ||
-      matches.length !== 1 || matches[0].groups.fallback === "??!0") {
-    console.warn(
-      "WARN: Expected one current fork sidebar settings reader - skipping fork sidebar fallback",
-    );
-    return source;
-  }
-  const [match] = matches;
-  if (match.groups.fallback === "??!1") {
-    recordStrategy("fork-sidebar-fallback", "already-applied");
-    return source;
-  }
-
-  // The renderer defaults this optional rollout to false. The background
-  // reader otherwise returns undefined without a ready Statsig client, which
-  // makes fork placement report execution-config-loading indefinitely.
-  const end = match.index + match[0].length;
-  recordStrategy("fork-sidebar-fallback", "upstream");
-  return source.slice(0, end) + "??!1" + source.slice(end);
+// The saved-section helper must also be a plain storage read.
+function readsSavedSectionsOnly(source, name) {
+  const helper = new RegExp(
+    String.raw`function ${name.replace(/\$/g, "\\$&")}\((?<owner>${IDENT})\)\{let (?<accounts>${IDENT})=${IDENT}\.safeParse\(\k<owner>\.storage\.readValue\(${IDENT}\)\?\?\{\}\)\.data,` +
+      String.raw`(?<state>${IDENT})=${IDENT}\.safeParse\(\k<accounts>\?\.\[\k<owner>\.accountId\(\)\?\?""\]\)\.data;` +
+      String.raw`return\{accounts:\k<accounts>,state:\k<state>\}\}`,
+    "g",
+  );
+  return [...source.matchAll(helper)].length === 1;
 }
 
-function patchExtractedApp(extractedDir) {
-  const main = findMainProcessChunks(extractedDir);
-  const candidates = (main?.chunks ?? []).map((name) => {
-    const file = path.join(main.buildDir, name);
-    const source = fs.readFileSync(file, "utf8");
-    return { file, source, count: [...source.matchAll(CANDIDATE)].length };
-  }).filter(({ count }) => count > 0);
-  if (candidates.length !== 1 || candidates[0].count !== 1) {
-    console.warn("WARN: Expected one fork sidebar settings reader across main-process chunks");
+function matchesForkPlacementContract(sources) {
+  if (sources.some((source) => RETIRED_GATE.test(source))) return false;
+  const owners = sources.filter((source) => source.match(CANDIDATE) !== null);
+  if (owners.length !== 1 || owners[0].match(CANDIDATE).length !== 1) return false;
+  const matches = [...owners[0].matchAll(PLACEMENT)];
+  return matches.length === 1 && readsSavedSectionsOnly(owners[0], matches[0].groups.sections);
+}
+
+function verifyExtractedApp(extractedDir) {
+  // The placement owner ships in the app-server host bundle, beside the
+  // bootstrap chunks, so check every script in the main-process build.
+  const buildDir = findMainProcessChunks(extractedDir)?.buildDir;
+  const sources = buildDir == null ? [] : fs.readdirSync(buildDir)
+    .filter((name) => name.endsWith(".js"))
+    .map((name) => fs.readFileSync(path.join(buildDir, name), "utf8"));
+  if (!matchesForkPlacementContract(sources)) {
+    recordStrategy("fork-sidebar-fallback", "none");
+    console.warn("WARN: Expected one fork placement reader without a sidebar rollout gate");
     return { matched: false, changed: false };
   }
-  const [{ file, source }] = candidates;
-  const matches = [...source.matchAll(READER)];
-  if (matches.length !== 1 || matches[0].groups.fallback === "??!0") {
-    console.warn("WARN: Fork sidebar settings reader contract changed");
-    return { matched: false, changed: false };
-  }
-  const patched = applyForkSidebarFallback(source);
-  if (patched !== source) fs.writeFileSync(file, patched, "utf8");
-  return { matched: true, changed: patched !== source };
+  recordStrategy("fork-sidebar-fallback", "already-applied");
+  return { matched: true, changed: false };
 }
 
 const descriptors = [{
@@ -67,14 +67,12 @@ const descriptors = [{
   // A descriptor that does not author an order is placed by the feature
   // loader at 20_000 + featureIndex * 100 + index * 10, so its slot moved with
   // the enabled set and could land on a slot another descriptor authored.
-  // This is the slot the loader gave it when it was enabled second, and it
-  // patches the main process chunks, which no other descriptor in this phase
-  // touches.
+  // This is the slot the loader gave it when it was enabled second. It only
+  // reads the main-process build.
   order: 20_100,
   ciPolicy: "optional",
-  apply: patchExtractedApp,
-  status: (result) => !result?.matched ? "skipped-optional" :
-    result.changed ? "applied" : "already-applied",
+  apply: verifyExtractedApp,
+  status: (result) => result?.matched ? "already-applied" : "skipped-optional",
 }];
 
-module.exports = { applyForkSidebarFallback, descriptors };
+module.exports = { matchesForkPlacementContract, descriptors };

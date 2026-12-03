@@ -562,6 +562,11 @@ For capacity preferences, approval, same-session refresh and
 receipt compatibility, read
 [dispatch and acceptance](references/dispatch-and-acceptance.md).
 
+When an owner attaches images relevant to delegated work, send the actual
+images to each ACP session that needs them. Follow the
+[image evidence handoff](references/dispatch-and-acceptance.md#image-evidence-handoff)
+and verify access before relying on the session's visual judgment.
+
 ## Context budget
 
 Use the current-chat task list and bounded memory tools when available; record

@@ -19,6 +19,22 @@ dependent phases. Retain receipts, read every result before dependent work, then
 obtain required verdicts or hold the affected assignment. Never end between
 dispatches or merely because a reply is pending.
 
+## Image evidence handoff
+
+Bind each relevant owner-supplied image to the assignment that needs it.
+Use the selected route's image input when supported. Otherwise, place an
+unchanged copy in a private, readable evidence location allowed by the
+session's access and give the session the exact file path and purpose.
+Preserve the order when the owner compares screenshots. Explain any
+annotations separately when they are absent from the original file.
+
+Confirm the assignment was delivered and the session opened the relevant
+images. A queue receipt or a filename alone does not prove image access.
+If the route cannot receive or view the image, report that gap and use an
+authorized image-capable route before accepting visual conclusions. Send
+only the images needed for that assignment and keep evidence out of source
+commits and public artifacts.
+
 ## Dispatch, Observe, And Join
 
 A send returns a receipt, not completion. For several children, use one

@@ -11150,6 +11150,8 @@ function acpTaskInlineFactory() {
       "[data-acp-task-id] [data-acp-activity-details]:not([open])>summary{border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:12px;background:var(--acp-activity-surface)}" +
       "[data-acp-task-id] [data-acp-activity-details][open]>summary{border-bottom:1px solid color-mix(in srgb,CanvasText 14%,transparent);border-radius:11px 11px 0 0;background:var(--acp-activity-surface)}" +
       "[data-acp-task-id] [data-acp-activity-details][open]>summary:focus-visible{outline-offset:-2px}" +
+      "[data-acp-task-id] [data-acp-activity-details]>summary:has(>[data-acp-summary-lower]>[data-acp-summary-action]:only-child){display:flex;flex-wrap:wrap}" +
+      "[data-acp-task-id] [data-acp-activity-details]>summary:has(>[data-acp-summary-lower]>[data-acp-summary-action]:only-child)>[data-acp-summary-lower]{margin-inline-start:auto}" +
       "[data-acp-task-id] [data-acp-summary-lower]{grid-column:2;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}" +
       "[data-acp-task-id] [data-acp-summary-lower]>[data-acp-summary-action]{display:inline-flex;min-width:0;margin-inline-start:auto}" +
       "[data-acp-task-id] [data-acp-summary-action] [data-acp-workbench-status]:not(:empty){margin-inline-start:6px}" +

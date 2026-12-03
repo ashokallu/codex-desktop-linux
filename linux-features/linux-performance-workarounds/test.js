@@ -21,10 +21,12 @@ const {
   SIDEBAR_ASSET_NEEDLES,
   SIDEBAR_PAGINATION_ASSET_NEEDLES,
   TAB_ASSET_NEEDLES,
+  WORKED_FOR_DISCLOSURE_ASSET_NEEDLES,
   applyLinuxAppShellTabLayoutPerformancePatch,
   applyLinuxBackdropBlurStylesheetPatch,
   applyLinuxBrowserPagePerformancePatch,
   applyLinuxImageEditorCursorPatch,
+  applyLinuxWorkedForDisclosurePatch,
   applyLinuxMarkdownAnimationPerformancePatch,
   applyLinuxMarkdownAnimationStylesheetPatch,
   applyLinuxScrollFadePerformancePatch,
@@ -32,6 +34,7 @@ const {
   applyLinuxSidebarPaginationPatch,
   matchesLinuxAppShellTabLayoutPerformanceContract,
   matchesLinuxImageEditorCursorContract,
+  matchesLinuxWorkedForDisclosureContract,
   matchesLinuxMarkdownAnimationPerformanceContract,
   matchesLinuxScrollFadePerformanceContract,
   matchesLinuxSidebarPaginationContract,
@@ -197,6 +200,7 @@ test("linux-performance-workarounds remains an opt-in renderer-only feature", ()
       ["browser-page-performance", "extracted-app:post-webview"],
       ["image-editor-cursor", "webview-asset"],
       ["sidebar-pagination", "webview-asset"],
+      ["worked-for-disclosure", "webview-asset"],
       ["scroll-fade", "extracted-app:post-webview"],
     ],
   );
@@ -720,4 +724,94 @@ test("Neon threadScroller sidebar passes the guarded repeat and rejects drift", 
   fs.writeFileSync(file, damaged);
   assert.equal(enabledFeatureFailuresFromReport(run()).length, 1);
   assert.equal(fs.readFileSync(file, "utf8"), damaged);
+});
+
+// The activity body of a turn disclosure, reduced to the values it hands to the
+// motion element. Symbols differ from upstream on purpose.
+function workedForDisclosureFixture() {
+  return [
+    'function Body(p){let{activityRef:qa,animateTransition:qb,contentStore:qc,isCollapsed:qd,onAnimationComplete:qe,shouldUseReducedMotion:qf}=p,qg=qd||qf?.15:M.base.duration;',
+    'let blur=qd&&qb&&!qf?"blur(1px)":void 0,overflow=qd||qb?"hidden":"visible";',
+    'let initial=!!qb&&!qd&&{height:qf?"auto":0,opacity:0};',
+    'let variants={collapsed:{height:qf&&qb?"auto":0,opacity:0},expanded:{height:"auto",opacity:1}};',
+    'let qh=qb?qg:0,qi=qd?M.exit:M.base.ease,qj;',
+    'return(qj=qb&&qd&&!qf&&{height:{delay:.2-.15,duration:.15,ease:M.exit},opacity:{duration:.15,ease:"easeIn"}},p),',
+    '{ref:qa,style:{filter:blur,overflow},inert:qd,initial,animate:qd?"collapsed":"expanded",variants,',
+    'onAnimationComplete:qe,transition:{...M.base,duration:qh,ease:qi,...qj}}}',
+    'function reveal(n){n.querySelector("[data-auto-review-denied]")}',
+  ].join("");
+}
+
+function renderDisclosureBody(source, props) {
+  const motion = { base: { duration: 0.3, ease: "base" }, exit: "exit" };
+  return new Function("M", `${source};return Body`)(motion)(props);
+}
+
+test("Worked for disclosure resizes once and keeps every other body contract", () => {
+  const source = workedForDisclosureFixture();
+  assert.equal(matchesLinuxWorkedForDisclosureContract(source), true);
+  const patched = applyLinuxWorkedForDisclosurePatch(source);
+  assert.notEqual(patched, source);
+  assert.equal(applyLinuxWorkedForDisclosurePatch(patched), patched);
+  const onAnimationComplete = () => {};
+  for (const isCollapsed of [false, true]) {
+    for (const animateTransition of [false, true]) {
+      for (const shouldUseReducedMotion of [false, true]) {
+        const props = { isCollapsed, animateTransition, shouldUseReducedMotion, onAnimationComplete };
+        const before = renderDisclosureBody(source, props);
+        const after = renderDisclosureBody(patched, props);
+        const { filter, ...style } = after.style;
+        assert.equal(filter, undefined);
+        assert.deepEqual(style, { overflow: before.style.overflow });
+        for (const key of ["inert", "initial", "animate", "variants", "onAnimationComplete"]) {
+          assert.deepEqual(after[key], before[key], key);
+        }
+        const { height, opacity, ...shared } = after.transition;
+        assert.equal(shared.duration, before.transition.duration);
+        assert.equal(shared.ease, before.transition.ease);
+        if (!animateTransition) {
+          assert.deepEqual(after.transition, before.transition);
+        } else if (!isCollapsed) {
+          assert.deepEqual(height, { duration: 0 });
+          assert.equal(opacity, undefined);
+        } else if (!shouldUseReducedMotion) {
+          assert.deepEqual(height, { delay: 0.15, duration: 0 });
+          assert.deepEqual(opacity, before.transition.opacity);
+        } else {
+          assert.deepEqual(after.transition, before.transition);
+        }
+      }
+    }
+  }
+});
+
+test("Worked for disclosure workaround fails closed on drift, ambiguity and half patches", () => {
+  const source = workedForDisclosureFixture();
+  const patched = applyLinuxWorkedForDisclosurePatch(source);
+  const drifted = [
+    source.replace("duration:.15,ease:M.exit", "duration:.25,ease:M.exit"),
+    source.replace("...qj}}}", "}}}"),
+    source + source,
+    source.replace('qd&&qb&&!qf?"blur(1px)":void 0', "void 0"),
+    patched.replace("let blur=void 0", 'let blur=qd&&qb&&!qf?"blur(1px)":void 0'),
+  ];
+  for (const candidate of drifted) {
+    assert.notEqual(candidate, source);
+    const { value, warnings } = captureWarnings(() => applyLinuxWorkedForDisclosurePatch(candidate));
+    assert.equal(value, candidate);
+    assert.equal(warnings.length, 1);
+    assert.equal(matchesLinuxWorkedForDisclosureContract(candidate), false);
+  }
+  const unrelated = captureWarnings(() => applyLinuxWorkedForDisclosurePatch("var y=2;"));
+  assert.deepEqual(unrelated, { value: "var y=2;", warnings: [] });
+});
+
+test("Worked for disclosure descriptor targets the single disclosure bundle", () => {
+  const descriptor = descriptors.find(({ id }) => id === "worked-for-disclosure");
+  const source = workedForDisclosureFixture();
+  assert.equal(descriptor.assetMatch(source), true);
+  assert.deepEqual(descriptor.assetNeedles, WORKED_FOR_DISCLOSURE_ASSET_NEEDLES);
+  withExtractedApp({ "async/a.js": source, "async/b.js": "var y=2;" }, (root) => {
+    assert.deepEqual(findWebviewAssetsContaining(root, WORKED_FOR_DISCLOSURE_ASSET_NEEDLES), ["async/a.js"]);
+  });
 });

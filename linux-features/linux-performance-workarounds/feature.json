@@ -53,6 +53,12 @@
       "enabledWhen": "parent"
     },
     {
+      "id": "worked-for-disclosure",
+      "title": "Worked for disclosure workaround",
+      "description": "Resize the expanding or collapsing turn activity body once instead of on every animation frame.",
+      "enabledWhen": "parent"
+    },
+    {
       "id": "scroll-fade",
       "title": "Scroll-linked edge fade workaround",
       "description": "Stop the scroll-linked edge fades from driving continuous compositor frames on guests without accelerated compositing.",

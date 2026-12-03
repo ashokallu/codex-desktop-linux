@@ -92,6 +92,16 @@ measured regression and run:
 node --test linux-features/linux-performance-workarounds/test.js
 ```
 
+Opening or closing a **Worked for …** turn animates the height of its whole
+activity body, so the renderer lays the turn out again on every frame, and the
+scroll anchor behind the toggle re-measures and re-scrolls with it. Collapsing
+also blurs the whole body. The `worked-for-disclosure` patch changes the height
+in one step (immediately on expand, after the 150 ms fade on collapse) and drops
+that blur. The fade, the slide, the show and hide states and the scroll to a
+denied automatic review are unchanged. Visibly, the content below no longer
+glides while the body opens or closes. It does not reduce the cost of rendering
+a long activity list when it first mounts.
+
 ## Catalog subfeatures
 
 The community feature catalog lists these user-facing capabilities separately:
@@ -104,6 +114,7 @@ The community feature catalog lists these user-facing capabilities separately:
 - **Integrated browser page workaround** (`browser-page-performance`): Disable CPU-rasterized backdrop filters inside the integrated browser page.
 - **Attachment editor cursor workaround** (`image-editor-cursor`): Keep a visible native cursor over the attachment editor surface so the pointer stays exact while brush tools are active.
 - **Sidebar pagination retry guard** (`sidebar-pagination`): Stop the sidebar thread list from re-requesting the next page in a loop when a request returns nothing new.
+- **Worked for disclosure workaround** (`worked-for-disclosure`): Resize the expanding or collapsing turn activity body once instead of on every animation frame.
 - **Scroll-linked edge fade workaround** (`scroll-fade`): Stop the scroll-linked edge fades from driving continuous compositor frames on guests without accelerated compositing.
 
 These declarations use `enabledWhen: "parent"`: all are included whenever this

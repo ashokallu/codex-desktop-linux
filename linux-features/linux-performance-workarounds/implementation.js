@@ -621,6 +621,79 @@ function applyLinuxScrollFadeStylesheetPatch(extractedDir) {
   return { changed: true, assetNames: writes.map(({ assetName }) => assetName) };
 }
 
+// The "Worked for …" turn disclosure animates its activity body between zero
+// and `auto` height. Every frame of that interpolation lays out the whole turn
+// again, and the click handler's scroll anchor re-measures and re-scrolls on
+// each of those resizes. Collapsing also blurs the entire body. Change the
+// height in one step instead: at the start when expanding, and after the
+// upstream 150 ms fade when collapsing. Opacity, translation and the
+// completion callback are left to upstream.
+const WORKED_FOR_DISCLOSURE_ASSET_NEEDLES = [
+  "animateTransition:",
+  "shouldUseReducedMotion:",
+  "data-auto-review-denied",
+];
+const SAME_FUNCTION_GAP = (limit) => String.raw`(?:(?!function )[\s\S]){0,${limit}}?`;
+const WORKED_FOR_DISCLOSURE_RULE = new RegExp(
+  String.raw`(?<head>\{activityRef:${JS_IDENT},animateTransition:(?<animate>${JS_IDENT}),contentStore:${JS_IDENT},` +
+  String.raw`isCollapsed:(?<collapsed>${JS_IDENT}),onAnimationComplete:${JS_IDENT},` +
+  String.raw`shouldUseReducedMotion:(?<reduced>${JS_IDENT})\}=${JS_IDENT},` +
+  SAME_FUNCTION_GAP(400) +
+  String.raw`\b${JS_IDENT}=)` +
+  String.raw`(?<blur>\k<collapsed>&&\k<animate>&&!\k<reduced>\?"blur\(1px\)":void 0|void 0)` +
+  String.raw`(?<middle>,` +
+  SAME_FUNCTION_GAP(900) +
+  String.raw`\((?<perValue>${JS_IDENT})=)` +
+  String.raw`(?<transition>\k<animate>&&(?:` +
+  String.raw`\k<collapsed>&&!\k<reduced>&&\{height:\{delay:\.2-\.15,duration:\.15,ease:(?<ease>${JS_MEMBER})\},` +
+  String.raw`opacity:\{duration:\.15,ease:"easeIn"\}\}` +
+  String.raw`|\(\k<collapsed>\?!\k<reduced>&&\{height:\{delay:\.15,duration:0\},opacity:\{duration:\.15,ease:"easeIn"\}\}` +
+  String.raw`:\{height:\{duration:0\}\}\)))` +
+  String.raw`(?=,` + SAME_FUNCTION_GAP(160) +
+  String.raw`\{\.\.\.${JS_MEMBER},duration:${JS_IDENT},ease:${JS_IDENT},\.\.\.\k<perValue>\})`,
+  "gu",
+);
+const WORKED_FOR_DISCLOSURE_WARNING =
+  "WARN: Could not identify the turn activity disclosure contract — skipping the Worked for disclosure workaround";
+
+function workedForDisclosureRule(source) {
+  if (!WORKED_FOR_DISCLOSURE_ASSET_NEEDLES.every((needle) => source.includes(needle))) return null;
+  const matches = [...source.matchAll(WORKED_FOR_DISCLOSURE_RULE)];
+  if (matches.length !== 1) return null;
+  const { blur, transition } = matches[0].groups;
+  // A half-patched body is drift, not a state to complete or accept.
+  const blurApplied = blur === "void 0";
+  const transitionApplied = transition.includes("{height:{duration:0}}");
+  return blurApplied === transitionApplied ? { match: matches[0], applied: blurApplied } : null;
+}
+
+function matchesLinuxWorkedForDisclosureContract(source) {
+  return workedForDisclosureRule(source) !== null;
+}
+
+function applyLinuxWorkedForDisclosurePatch(source) {
+  const rule = workedForDisclosureRule(source);
+  if (!rule) {
+    if (WORKED_FOR_DISCLOSURE_ASSET_NEEDLES.every((needle) => source.includes(needle))) {
+      console.warn(WORKED_FOR_DISCLOSURE_WARNING);
+    }
+    return source;
+  }
+  if (rule.applied) {
+    recordStrategy("worked-for-disclosure", "already-applied");
+    return source;
+  }
+  const { match } = rule;
+  const { head, middle, animate, collapsed, reduced } = match.groups;
+  const transition =
+    `${animate}&&(${collapsed}?!${reduced}&&{height:{delay:.15,duration:0},opacity:{duration:.15,ease:"easeIn"}}` +
+    ":{height:{duration:0}})";
+  return (
+    source.slice(0, match.index) + head + "void 0" + middle + transition +
+    source.slice(match.index + match[0].length)
+  );
+}
+
 module.exports = {
   BACKDROP_BLUR_VARIABLES,
   BROWSER_PAGE_PERFORMANCE_CSS,
@@ -635,6 +708,7 @@ module.exports = {
   SCROLL_FADE_STYLESHEET_NEEDLES,
   SIDEBAR_PAGINATION_ASSET_NEEDLES,
   TAB_ASSET_NEEDLES,
+  WORKED_FOR_DISCLOSURE_ASSET_NEEDLES,
   applyLinuxAppShellTabLayoutPerformancePatch,
   applyLinuxBackdropBlurStylesheetPatch,
   applyLinuxBrowserPagePerformancePatch,
@@ -646,11 +720,13 @@ module.exports = {
   applyLinuxScrollFadeStylesheetPatch,
   applyLinuxSidebarPaginationPatch,
   applyLinuxSidebarScrollPerformancePatch,
+  applyLinuxWorkedForDisclosurePatch,
   matchesLinuxAppShellTabLayoutPerformanceContract,
   matchesLinuxImageEditorCursorContract,
   matchesLinuxMarkdownAnimationPerformanceContract,
   matchesLinuxScrollFadePerformanceContract,
   matchesLinuxSidebarPaginationContract,
   matchesLinuxSidebarScrollPerformanceContract,
+  matchesLinuxWorkedForDisclosureContract,
   patchBackdropBlurStylesheet,
 };

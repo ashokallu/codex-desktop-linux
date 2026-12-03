@@ -6,6 +6,7 @@ const {
   SIDEBAR_ASSET_NEEDLES,
   SIDEBAR_PAGINATION_ASSET_NEEDLES,
   TAB_ASSET_NEEDLES,
+  WORKED_FOR_DISCLOSURE_ASSET_NEEDLES,
   applyLinuxAppShellTabLayoutPerformancePatch,
   applyLinuxBackdropBlurStylesheetPatch,
   applyLinuxBrowserPagePerformancePatch,
@@ -15,10 +16,12 @@ const {
   applyLinuxScrollFadeStylesheetPatch,
   applyLinuxSidebarPaginationPatch,
   applyLinuxSidebarScrollPerformancePatch,
+  applyLinuxWorkedForDisclosurePatch,
   matchesLinuxAppShellTabLayoutPerformanceContract,
   matchesLinuxImageEditorCursorContract,
   matchesLinuxSidebarPaginationContract,
   matchesLinuxSidebarScrollPerformanceContract,
+  matchesLinuxWorkedForDisclosureContract,
 } = require("./implementation.js");
 
 module.exports = [
@@ -113,6 +116,19 @@ module.exports = [
     missingDescription: "sidebar pagination bundle",
     skipDescription: "sidebar pagination retry guard",
     apply: applyLinuxSidebarPaginationPatch,
+  }),
+  // Expanding or collapsing a long "Worked for …" turn interpolates the height
+  // of its whole activity body, which lays the turn out again on every frame.
+  webviewAssetPatch({
+    id: "worked-for-disclosure",
+    phase: "webview-asset",
+    order: 20_164,
+    ciPolicy: "optional",
+    assetNeedles: WORKED_FOR_DISCLOSURE_ASSET_NEEDLES,
+    assetMatch: matchesLinuxWorkedForDisclosureContract,
+    missingDescription: "turn activity disclosure bundle",
+    skipDescription: "Worked for disclosure workaround",
+    apply: applyLinuxWorkedForDisclosurePatch,
   }),
   // The scroll-linked edge fades are scroll-driven animations, so the
   // compositor re-evaluates them while the page is idle and, on a guest

@@ -214,11 +214,11 @@ npm install --global @qwen-code/qwen-code@0.29.3
 ### Mistral Vibe: `vibe`
 
 - Needs `vibe-acp`. The Vibe package supplies both `vibe` and `vibe-acp`.
-- Tested: CLI `3.2.0`.
+- Tested: CLI `3.2.1`.
 - Vendor: [Mistral Vibe](https://github.com/mistralai/mistral-vibe).
 
 ```bash
-uv tool install 'mistral-vibe==3.2.0'
+uv tool install 'mistral-vibe==3.2.1'
 ```
 
 ## Retry eligibility

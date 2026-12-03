@@ -159,6 +159,16 @@ Follow the [parallel dispatch procedure](parallel-dispatch.md); JavaScript
 Promise syntax alone is not proof of concurrent native starts.
 
 Before writer creation, apply [target preflight](authority-and-targets.md#write-target-preflight-before-session-creation).
+
+Before summarizing progress, cancellation, resume, or completion, run
+`acp_check_failed_turns` across the assigned sessions and chat turns. Reconcile
+every assigned prompt against its exact receipt and turn outcome, including
+prompts in sessions closed during the check. If the failure scan cannot cover
+a turn, read that exact turn before making a status claim. If evidence is
+unavailable, report the turn as unverified. Record the prompt outcome
+separately from the transport state. A successful close does not settle the
+prompt as successful or complete the Desktop task row.
+
 For failed turns use [same-session recovery](outage-recovery.md#failed-turn-in-an-available-session).
 For confirmed unusable sessions, see [owner-authorized cleanup](outage-recovery.md#owner-authorized-failed-session-cleanup).
 When separately authorized, commit only reviewed bytes and verify the result.

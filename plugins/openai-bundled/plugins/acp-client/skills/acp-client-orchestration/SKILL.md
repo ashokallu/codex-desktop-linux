@@ -274,7 +274,8 @@ The remaining defaults are:
       dispatch. As soon as you verify a start, handoff, blocker, failure, or
       completion, record the actual status and owner before the next routine
       wait or progress report. A stale row can cause duplicate work or hide a
-      blocker.
+      blocker. Keep work Active through planned session closes and resumes.
+      Mark the row Completed only after its acceptance checks finish.
   14. For independent architecture, design, naming, or creative exploration,
       brief agents with the owner's goal, explicit constraints, neutral
       evidence or where to inspect it, and the requested deliverable. Leave
@@ -282,9 +283,11 @@ The remaining defaults are:
       and interpretations of earlier work unless the owner explicitly asks to
       include them. Let each agent form its own view. Compare proposals after
       the independent handoffs, and give Main's opinion only when asked.
-  15. While assigned ACP work is active, run acp_check_failed_turns during
-      progress checks and before handoff. Check assigned sessions across chat
-      turns. Let scheduled recovery run. Read held or reopened sessions and
+  15. Before reporting ACP status or handing off, check each assigned prompt
+      turn for failures across chat turns, including turns in closed sessions.
+      Run acp_check_failed_turns and reconcile uncovered turns from their exact
+      session and prompt evidence. Report a failed or unverified turn alongside
+      the session state. Let scheduled recovery run. Read held or reopened sessions and
       use one same-session nudge or prompt-free resume when allowed.
       Reconcile uncertain delivery and writes before sending again. If the
       tool is unavailable, filter acp_list_child_tasks to failed-turns and
@@ -316,6 +319,14 @@ steering, and before answering a status question, reconcile Active rows with
 current session and Main work evidence. Match the exact assignment and owner.
 If a row's work is unassigned, return it to Pending. Use Blocked for a verified
 blocker and Done only after checking that row's acceptance criteria.
+
+An ACP session state describes the connection. A Desktop task row describes
+the assigned work. Keep the row Active through planned cancellation, closure,
+and prompt-free resume while the assignment continues. Record those events in
+the row's progress. For a smoke test, mark the row Completed only after the
+required cycles, checks, and cleanup are verified. Use Cancelled when the
+assignment itself is stopped. If a failed turn prevents an acceptance check
+and recovery cannot proceed, record the specific blocker.
 
 Reuse the existing row for the same work. Record its outcome, current owner,
 and work location. Set Main's row to Active before direct work and keep

@@ -79,9 +79,10 @@ of it in one shell:
 5. [Record the complete helper set](docs/build-and-packaging.md#record-helper-inputs-and-package).
 6. Run `make deb`, check the package, then install it.
 
-`make deb` only packages an existing `codex-app/`. `make install-native` builds,
-packages and installs in one go, without a stop for step 5. Use neither as the
-first command in a clean checkout. The [step-by-step guide](docs/build-ubuntu-24.04.md)
+`make deb` packages an existing `codex-app/` using the records from step 5.
+After profile preparation, `make install-native` assembles, records
+source-built helpers for managed Debian packaging, and installs in one go.
+The [step-by-step guide](docs/build-ubuntu-24.04.md)
 has every command. You need no ACP agent CLI or adapter and no prebuilt
 Rosterloom package.
 

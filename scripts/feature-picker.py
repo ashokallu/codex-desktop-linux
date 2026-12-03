@@ -302,7 +302,7 @@ def build_install_stages(options: dict) -> list[tuple[str, list[str]]]:
             "Building native package",
             [
                 "make",
-                package_format,
+                "package-native-install" if updater and package_format == "deb" else package_format,
                 f"PACKAGE_WITH_UPDATER={1 if updater else 0}",
             ],
         ),

@@ -17,7 +17,7 @@ DEB_GLOB := $(CURDIR)/dist/$(PACKAGE_NAME)_*.deb
 RPM_GLOB := $(CURDIR)/dist/$(PACKAGE_NAME)-*.rpm
 PACMAN_GLOB := $(CURDIR)/dist/$(PACKAGE_NAME)-[0-9]*.pkg.tar.*
 .DEFAULT_GOAL := help
-.PHONY: native-preflight native-bootstrap-preflight check-maintainer-workflows
+.PHONY: native-preflight native-bootstrap-preflight package-native-install check-maintainer-workflows
 
 UPSTREAM_ARG = $(if $(strip $(UPSTREAM_DEB)),"$(UPSTREAM_DEB)",)
 
@@ -143,7 +143,7 @@ bootstrap-native: native-bootstrap-preflight
 
 install-native: native-preflight
 	$(MAKE) build-app
-	$(MAKE) package
+	$(MAKE) package-native-install
 	$(MAKE) install
 
 update-native:
@@ -180,6 +180,17 @@ package:
 	  pacman) $(MAKE) pacman PACKAGE_WITH_UPDATER="$(PACKAGE_WITH_UPDATER)" ;; \
 	  ebuild) $(MAKE) gentoo PACKAGE_WITH_UPDATER="$(PACKAGE_WITH_UPDATER)" ;; \
 	esac
+
+# The guided paths just built the source tree. Attest that exact tree before
+# handing off to managed Debian packaging.
+package-native-install:
+	@$(resolve_package_format); \
+	updater="$(PACKAGE_WITH_UPDATER)"; \
+	case "$$format:$${updater,,}" in \
+	  deb:|deb:1|deb:true|deb:yes|deb:on) helpers="$$(node scripts/record-release-helpers.mjs --attest-source-built "$(APP_DIR)")"; \
+	    export CODEX_NATIVE_HELPER_SOURCES="$$helpers" ;; \
+	esac; \
+	$(MAKE) package
 
 install:
 	@latest() { "$(CURDIR)/scripts/select-latest-package.sh" "$$1"; }; \

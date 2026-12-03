@@ -179,9 +179,11 @@ for a new task or restoring a saved custom-provider task.
 3. Supply the desired provider environment variables privately to the Desktop
    process: `DEEPSEEK_API_KEY`, `MIMO_API_KEY`, `MINIMAX_API_KEY`, `MODEL_API_KEY`, `QWENCLOUD_API_KEY`, `KIMI_API_KEY` and/or `MISTRAL_API_KEY`. For launches
    from the app icon, place each single-line key in a same-named file under
-   `${XDG_CONFIG_HOME:-$HOME/.config}/codex-desktop/provider-keys/`. The directory
-   must be owner-only mode `0700`; files must be owned by you, regular, not
-   symlinks, and mode `0600` or `0400`. The wrapper reads these files directly
+   `${XDG_CONFIG_HOME:-$HOME/.config}/rosterloom/provider-keys/`. The launcher
+   selects the directory for its application ID. Each app reads only its own
+   key directory. The directory must be owner-only mode `0700`. Files must be
+   owned by you, regular, free of symlinks, and mode `0600` or `0400`. The
+   wrapper reads these files directly
    into its app-server environment. It never executes their contents. A nonempty
    explicitly supplied environment variable takes precedence. Key-store names
    must end in `_API_KEY`; the store cannot replace `PATH` or `CODEX_HOME`.

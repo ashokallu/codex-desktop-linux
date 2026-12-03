@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import ssl
 import stat
 import subprocess
@@ -233,7 +234,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="New private results directory; existing directories require --resume or --summarize")
-    parser.add_argument("--key-file", type=Path, default=Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "codex-desktop/provider-keys/QWENCLOUD_API_KEY")
+    parser.add_argument("--key-file", type=Path, help="Defaults to QWENCLOUD_API_KEY in the selected app's provider-key directory")
     parser.add_argument("--effort", choices=("low", "medium", "xhigh", "max"), default="low")
     parser.add_argument("--repeats", type=int, choices=range(2, 11), default=2)
     parser.add_argument("--timeout", type=int, default=180, help="Per-request elapsed ceiling in seconds, 30–900")
@@ -252,6 +253,12 @@ def main():
     if args.summarize:
         summarize(args.output)
     else:
+        if args.key_file is None:
+            app_id = os.environ.get("CODEX_LINUX_APP_ID") or "rosterloom"
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", app_id) or app_id in {".", ".."}:
+                parser.error("Invalid Desktop application ID")
+            config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+            args.key_file = config_home / app_id / "provider-keys" / "QWENCLOUD_API_KEY"
         run(args)
 
 

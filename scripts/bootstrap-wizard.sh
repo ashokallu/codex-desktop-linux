@@ -1061,11 +1061,13 @@ run_feature_cleanup() {
 print_package_mode_guidance() {
     if package_with_updater_enabled; then
         info "Default native package mode includes rosterloom-update-manager."
-        info "Next rebuild/reinstall command: make install-native"
+        info "Prepare the selected profile using docs/build-ubuntu-24.04.md before installing."
+        info "After preparation, make install-native records source-built helpers for managed Debian packaging."
     else
         info "Manual-update native package mode selected (PACKAGE_WITH_UPDATER=0)."
         info "No-updater mode takes effect only after rebuilding and reinstalling the native package."
-        info "Next rebuild/reinstall command: PACKAGE_WITH_UPDATER=0 make install-native"
+        info "Prepare the selected profile using docs/build-ubuntu-24.04.md before installing."
+        info "After preparation: PACKAGE_WITH_UPDATER=0 make install-native"
     fi
     info "AppImage builds never include rosterloom-update-manager. Nix feature choices stay declarative in flake outputs, not linux-features/features.json."
 }

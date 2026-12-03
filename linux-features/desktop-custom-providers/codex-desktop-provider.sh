@@ -30,7 +30,12 @@ if [[ ! -x "$cli" ]]; then
 fi
 catalog="${CODEX_HOME:-$HOME/.codex}/desktop-models.json"
 routing="${CODEX_HOME:-$HOME/.codex}/desktop-model-providers.json"
-keys_dir="${XDG_CONFIG_HOME:-$HOME/.config}/codex-desktop/provider-keys"
+app_id="${CODEX_LINUX_APP_ID:-rosterloom}"
+if [[ ! "$app_id" =~ ^[A-Za-z0-9._-]+$ || "$app_id" == . || "$app_id" == .. ]]; then
+  printf 'Desktop custom providers received an invalid application ID\n' >&2
+  exit 64
+fi
+keys_dir="${XDG_CONFIG_HOME:-$HOME/.config}/$app_id/provider-keys"
 
 # A failed existence test can also mean a dangling link or an inaccessible
 # ancestor. Only bypass custom setup when each path is provably absent.

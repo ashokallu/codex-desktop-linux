@@ -390,9 +390,52 @@ if (digest(process.argv[1]) !== digest(process.argv[2])) process.exit(1);
             "packageFormat": "deb",
         })
         self.assertEqual(
-            stages[-1][1],
-            ["make", "deb", "PACKAGE_WITH_UPDATER=1"],
+            [command for _, command in stages],
+            [["make", "build-app"], ["make", "package-native-install", "PACKAGE_WITH_UPDATER=1"]],
         )
+
+    def test_guided_deb_attests_before_packaging_and_stops_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "Makefile").write_bytes((REPO_ROOT / "Makefile").read_bytes())
+            programs = {
+                "detector": "#!/bin/sh\nprintf 'deb\\n'\n",
+                "node": """#!/bin/sh
+test "$1 $2" = 'scripts/record-release-helpers.mjs --attest-source-built' || exit 90
+test "$3" = "$PWD/codex-app" || exit 91
+printf 'attest\\n' >> trace
+[ "$ATTEST_FAIL" = 0 ] || exit 1
+printf '{"fixture":{}}\\n'
+""",
+                "recursive-make": """#!/bin/sh
+[ "$*" = package ] || exit 92
+printf 'package %s\\n' "${CODEX_NATIVE_HELPER_SOURCES-}" >> trace
+""",
+            }
+            for name, content in programs.items():
+                tool = root / name
+                tool.write_text(content)
+                tool.chmod(0o700)
+            trace = root / "trace"
+            for updater, fail, expected, ok in (
+                ("1", "0", ['attest', 'package {"fixture":{}}'], True),
+                ("0", "0", ["package "], True),
+                ("1", "1", ["attest"], False),
+            ):
+                with self.subTest(updater=updater, attestation_fails=fail):
+                    trace.write_text("")
+                    env = os.environ.copy()
+                    env["PATH"] = str(root) + os.pathsep + env["PATH"]
+                    env["ATTEST_FAIL"] = fail
+                    env.pop("CODEX_NATIVE_HELPER_SOURCES", None)
+                    result = subprocess.run(
+                        ["make", "--no-print-directory", "package-native-install",
+                         "MAKE=./recursive-make", "PACKAGE_FORMAT_DETECTOR=./detector",
+                         f"PACKAGE_WITH_UPDATER={updater}"],
+                        cwd=root, env=env, capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode == 0, ok)
+                    self.assertEqual(trace.read_text().splitlines(), expected)
 
     def test_install_plan_keeps_fixed_package_identity_without_updater(self):
         stages = feature_picker.build_install_stages({

@@ -68,20 +68,17 @@ Primary source routing:
 ## Setup
 
 ```bash
-git clone https://github.com/ilysenko/codex-desktop-linux.git
+git clone https://github.com/ashokallu/codex-desktop-linux.git
 cd codex-desktop-linux
-bash scripts/install-deps.sh
-./install.sh
 ```
 
-For the normal installed application use `make install-native`; use
-`make setup-native` first only when you want the interactive optional-feature
-wizard. `make bootstrap-native` installs dependencies before performing the
-same native build/package/install flow.
-
-The build requires Node.js 20+, npm, Python 3, curl, `gpgv`, `dpkg-deb`,
-SHA-256 utilities, tar, make, and a C/C++ toolchain. Rust is required for the
-updater and retained native feature helpers.
+Follow the [Ubuntu 24.04 build guide](docs/build-ubuntu-24.04.md) for the
+minimal source build or for the default release profile. The guide covers
+dependency bootstrap, signed input verification, helper preparation, assembly,
+and packaging. The build requires Node.js 22.12+, npm, Python 3, curl, `gpgv`,
+`dpkg-deb`, SHA-256 utilities, tar, make, and a C/C++ toolchain. Prepare Rustup
+and the pinned Rust toolchain before building the composed CLI in the release
+profile. ACP adapters and provider credentials are optional.
 
 Create a focused branch from current `main`. Avoid mixing generated artifacts,
 format-only churn, dependency refreshes, and unrelated cleanup into a behavior

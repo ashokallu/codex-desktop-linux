@@ -67,7 +67,7 @@ function routingContract(source) {
 }
 
 // Serialized into the renderer alongside the runtime. File-service failures
-// do not preserve Node errno, so distinguish absence using the parent listing.
+// do not preserve Node errno, so require an ancestor listing to prove absence.
 async function readProviderFile(method, input, client) {
   if (method !== "read-file" || input?.params?.hostId !== "local" || client?.hostId !== "local") {
     throw Error("Desktop provider file access is unavailable");
@@ -77,9 +77,23 @@ async function readProviderFile(method, input, client) {
   try {
     file = await client.enqueueRequest("fs/readFile", { path });
   } catch (error) {
-    const { entries } = await client.enqueueRequest("fs/readDirectory", { path: path.slice(0, path.lastIndexOf("/")) || "/" });
-    if (Array.isArray(entries) && entries.every(entry => typeof entry?.fileName === "string" &&
-        entry.fileName !== "desktop-model-providers.json" && entry.fileName !== "desktop-models.json")) return { absent: true };
+    for (let entryPath = path; entryPath.startsWith("/") && entryPath !== "/";) {
+      const split = entryPath.lastIndexOf("/");
+      const name = entryPath.slice(split + 1);
+      const parent = entryPath.slice(0, split) || "/";
+      let listing;
+      try {
+        listing = await client.enqueueRequest("fs/readDirectory", { path: parent });
+      } catch {
+        entryPath = parent;
+        continue;
+      }
+      if (Array.isArray(listing?.entries) && listing.entries.every(entry =>
+        typeof entry?.fileName === "string" && entry.fileName !== name &&
+        (entryPath !== path || (entry.fileName !== "desktop-model-providers.json" &&
+          entry.fileName !== "desktop-models.json")))) return { absent: true };
+      break;
+    }
     throw error;
   }
   return { contents: new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(file.dataBase64), c => c.charCodeAt(0))) };

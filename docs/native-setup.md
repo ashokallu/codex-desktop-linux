@@ -18,10 +18,11 @@ shell. After you have a Debian artifact, run `make install`. It verifies the
 local package identity and lets APT resolve runtime dependencies.
 
 For a clean checkout, use the [step-by-step guide](build-ubuntu-24.04.md).
-`make install-native` does not prepare the pinned CLI or scope gate, and does
-not stop to record helper inputs. Use it only after that preparation, or with a
-configuration that needs neither. This also applies to the examples below and
-to the wizard's native installation prompt.
+Prepare the pinned CLI and scope gate before using `make install-native` with
+the release profile. The combined target records source-built helpers before
+managed Debian packaging. This also applies to the wizard's native installation
+prompt. Use the explicit packaging steps with independent records for prebuilt
+helper overrides.
 
 The build uses the configuration from `CODEX_LINUX_FEATURES_CONFIG` or
 `features.json`, then falls back to the committed release profile and
@@ -39,6 +40,10 @@ feature selection:
 
 `make guided-install` is an alias for the same flow. The installer is not a
 Linux feature and never appears in the feature list.
+
+The managed Debian option records the just-built helpers before packaging.
+Use a clean source checkout for that option. For prebuilt helper inputs, use
+the [explicit packaging steps](build-and-packaging.md#record-helper-inputs-and-package).
 
 On graphical desktops with GTK4/PyGObject, the installer runs a multi-step
 flow:

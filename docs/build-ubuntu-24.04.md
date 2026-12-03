@@ -38,11 +38,11 @@ Arm64 is unverified. See the
 | Package | `make deb PACKAGE_WITH_UPDATER=0` | `make deb PACKAGE_WITH_UPDATER=0` or `1` |
 | Finish | Verify, install, launch | Verify, install, launch |
 
-Do not start with a bare `make deb` or `make install-native`. `make deb`
-packages an existing `codex-app/` and does not build it. `make install-native`
-does not prepare the pinned CLI or scope gate, and does not stop for you to
-record the helpers. `make setup-native` can also start that combined install,
-so answer **No** to its native installation prompt.
+Use the profile preparation above before running the combined
+`make install-native` target or accepting the install prompt in
+`make setup-native`. The combined path records source-built helpers for
+managed Debian packaging. A direct `make deb` packages an existing
+`codex-app/` and uses the helper records supplied in the calling shell.
 
 ## 1. Check the machine
 

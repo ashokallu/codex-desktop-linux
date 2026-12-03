@@ -827,7 +827,7 @@ test("routing fails byte-identically on missing, duplicate, mixed and partial co
     source.replace("async function readHome(e)", "async function readHomeWrong(e)") + source.match(/async function readHome\(e\)\{[^}]*\}/u)[0],
     patched.replace(".saveModelPreferences(t,n,r)", ".saveModelPreferences(t,n,null)"),
     patched.replace(".mergeConfigPreferences(await", ".mergeConfigPreferences("),
-    patched.replace("client?.hostId!==`local`", "client?.hostId!==`other`"),
+    patched.replace("codexLinuxDesktopProviderRuntimeV1.saveServiceTierPreference(", "codexLinuxDesktopProviderRuntimeV1.driftedTierPreference("),
     source.replace("export{Client};", ""), source + "var afterExports=1;",
     source + patched, patched.replace(".route(e,t,this.hostId,this)", ".route(e,t,`remote`,this)"),
     patched.replace("requestClient.hostId===`local`", "requestClient.hostId===`other`"),
@@ -1077,7 +1077,7 @@ test("Desktop key files load only into its CLI child and unsafe stores fail with
     const deepseek = path.join(keys, "DEEPSEEK_API_KEY"), mimo = path.join(keys, "MIMO_API_KEY");
     fs.writeFileSync(deepseek, "canary-deepseek\n", { mode: 0o600 });
     fs.writeFileSync(mimo, "canary-mimo\n", { mode: 0o600 });
-    const env = { ...process.env, CODEX_LINUX_APP_DIR: root, CODEX_HOME: home, XDG_CONFIG_HOME: config };
+    const env = { ...process.env, CODEX_LINUX_APP_DIR: root, CODEX_HOME: home, CODEX_LINUX_APP_ID: "codex-desktop", XDG_CONFIG_HOME: config };
     delete env.DEEPSEEK_API_KEY; delete env.MIMO_API_KEY;
     const run = (extra = {}) => spawnSync("bash", [path.join(__dirname, "codex-desktop-provider.sh"), "app-server"], { env: { ...env, ...extra }, encoding: "utf8" });
     const ready = run();
@@ -1209,6 +1209,40 @@ test("native provider file adapter decodes UTF-8 and holds wrong-host or invalid
   assert.equal(reads, before);
 });
 
+test("provider wrapper ignores a sibling app's key directory", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-provider-isolation-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = path.join(root, "app");
+  const home = path.join(root, "home");
+  fs.mkdirSync(path.join(app, "resources"), { recursive: true });
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(app, "resources", "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const run = (config, appId) => spawnSync("bash", [
+    path.join(__dirname, "codex-desktop-provider.sh"), "app-server",
+  ], {
+    env: {
+      HOME: home, PATH: "/usr/bin:/bin", CODEX_HOME: path.join(root, "codex-home"),
+      XDG_CONFIG_HOME: config, CODEX_LINUX_APP_DIR: app,
+      ...(appId && { CODEX_LINUX_APP_ID: appId }),
+    },
+    encoding: "utf8",
+  });
+
+  const { resolveDesktopName } = require("../../scripts/patches/lib/desktop-name.js");
+  const defaultAppId = resolveDesktopName({}).replace(/\.desktop$/, "");
+  for (const appId of [undefined, "codex-desktop", "rosterloom"]) {
+    const active = appId ?? defaultAppId;
+    const sibling = active === "rosterloom" ? "codex-desktop" : "rosterloom";
+    const config = path.join(root, appId ?? "default");
+    fs.mkdirSync(path.join(config, sibling, "provider-keys"), { recursive: true, mode: 0o700 });
+    assert.equal(run(config, appId).status, 0);
+    assert.equal(fs.existsSync(path.join(config, active)), false);
+    fs.mkdirSync(path.join(config, active, "provider-keys"), { recursive: true, mode: 0o700 });
+    assert.equal(run(config, appId).status, 64);
+  }
+  assert.equal(run(path.join(root, "invalid"), "..").status, 64);
+});
+
 test("fresh profile passes app-server arguments and status through without creating settings", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-provider-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -1218,7 +1252,7 @@ test("fresh profile passes app-server arguments and status through without creat
   fs.writeFileSync(path.join(app, "resources", "codex"), '#!/bin/bash\nprintf "%s\\0" "$@"\nexit 17\n', { mode: 0o700 });
   const args = ["app-server", "-c", 'config="value with spaces"'];
   const run = () => spawnSync("bash", [path.join(__dirname, "codex-desktop-provider.sh"), ...args], {
-    env: { HOME: home, PATH: "/usr/bin:/bin", CODEX_LINUX_APP_DIR: app }, encoding: "utf8",
+    env: { HOME: home, PATH: "/usr/bin:/bin", CODEX_LINUX_APP_ID: "codex-desktop", CODEX_LINUX_APP_DIR: app }, encoding: "utf8",
   });
   const result = run();
   assert.equal(result.status, 17);
@@ -1281,9 +1315,11 @@ test("fresh profile renderer confirms absent routing before allowing native chat
   vm.runInContext(applyRoutingPatch(routingFixture()).replace(/export\{Client\};$/u, ""), context);
   const runtime = context.window.codexLinuxDesktopProviderRuntimeV1;
   let entries = [], listingFails = false;
+  let parentEntries = [{ fileName: "profile" }];
   const client = { hostId: "local", enqueueRequest: async (method, params) => {
     if (method === "fs/readFile") throw Error("read failed");
     assert.equal(method, "fs/readDirectory");
+    if (params.path === "/") return { entries: parentEntries };
     assert.equal(params.path, "/profile");
     if (listingFails) throw Error("listing failed");
     return { entries };
@@ -1297,4 +1333,6 @@ test("fresh profile renderer confirms absent routing before allowing native chat
   entries = [];
   listingFails = true;
   await assert.rejects(start(), /Cannot load Desktop provider/);
+  parentEntries = [];
+  assert.equal((await start()).model, "native-model");
 });

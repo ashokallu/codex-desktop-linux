@@ -138,6 +138,29 @@ async function passiveMiseExecutable(name, home) {
   return candidates.size === 1 ? [...candidates][0] : null;
 }
 
+function systemExecutableDirectories(home, env) {
+  const directories = [...(env.PATH ?? '').split(path.delimiter), path.join(home, '.local/bin'),
+    path.join(home, '.local/share/mise/shims'), path.join(home, '.mimocode/bin'),
+    path.join(home, '.minimax-code/bin'), path.join(home, '.grok/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
+  return new Set(directories.filter(path.isAbsolute));
+}
+
+// An unresolved command can still have a broken or inaccessible launcher.
+export async function systemExecutableEntriesAbsent(name, { home = os.homedir(), env = process.env } = {}) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9._+-]+$/.test(name) || !path.isAbsolute(home)) {
+    throw Error('SYSTEM_EXECUTABLE_ARGUMENT_INVALID');
+  }
+  const absent = await Promise.all([...systemExecutableDirectories(home, env)].map(async directory => {
+    try {
+      await lstat(path.join(directory, name));
+      return false;
+    } catch (error) {
+      return error?.code === 'ENOENT';
+    }
+  }));
+  return absent.every(Boolean);
+}
+
 // Resolve the user's actual installed command, including mise shims, without
 // copying it into a Desktop-owned runtime. An absolute result binds the launch
 // to the resolved installation, rather than to a later PATH lookup.
@@ -145,11 +168,8 @@ export async function resolveSystemExecutable(name, { home = os.homedir(), env =
   if (typeof name !== 'string' || !/^[A-Za-z0-9._+-]+$/.test(name) ||
       typeof home !== 'string' || !path.isAbsolute(home)) throw Error('SYSTEM_EXECUTABLE_ARGUMENT_INVALID');
   trustedSystem ||= name === 'socat' || name === 'socat1';
-  const directories = [...(env.PATH ?? '').split(path.delimiter), path.join(home, '.local/bin'),
-    path.join(home, '.local/share/mise/shims'), path.join(home, '.mimocode/bin'),
-    path.join(home, '.minimax-code/bin'), path.join(home, '.grok/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
   let ambiguousMise = false;
-  for (const directory of new Set(directories.filter(path.isAbsolute))) {
+  for (const directory of systemExecutableDirectories(home, env)) {
     try {
       const entry = path.join(directory, name);
       let resolved = await realpath(entry);

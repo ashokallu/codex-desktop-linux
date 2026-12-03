@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { earliestExpiry, summarizeCredentialTypes } from "./host-doctor.mjs";
 
-async function doctorFixture(t, { snapshots = [], files = {}, noRouter = false, missingRuntime = false, sqliteRows } = {}) {
+async function doctorFixture(t, { snapshots = [], files = {}, noRouter = false, missingRuntime = false, sqliteRows, commands = {} } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "acp-doctor-fixture-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, "home");
@@ -18,6 +18,8 @@ async function doctorFixture(t, { snapshots = [], files = {}, noRouter = false, 
   const core = path.join(root, "selected-core");
   await Promise.all([home, bin, runtime, feature, core, path.join(feature, "acp")]
     .map(dir => mkdir(dir, { recursive: true })));
+  for (const [name, mode] of Object.entries(commands))
+    await writeFile(path.join(bin, name), "", { mode });
   for (const [name, contents] of Object.entries(files)) {
     const file = path.join(home, name);
     await mkdir(path.dirname(file), { recursive: true });
@@ -34,12 +36,17 @@ async function doctorFixture(t, { snapshots = [], files = {}, noRouter = false, 
   await writeFile(path.join(core, "core.mjs"), "");
   await writeFile(path.join(feature, "acp", "core.mjs"), "");
   await writeFile(path.join(feature, "host-system-runtime.mjs"), `
-    import { access } from "node:fs/promises";
+    import { constants } from "node:fs";
+    import { access, lstat } from "node:fs/promises";
     import path from "node:path";
     export async function resolveSystemExecutable(name) {
       const executable = path.join(process.env.PATH, name);
-      await access(executable);
+      await access(executable, constants.X_OK);
       return executable;
+    }
+    export async function systemExecutableEntriesAbsent(name) {
+      try { await lstat(path.join(process.env.PATH, name)); return false; }
+      catch (error) { return error.code === "ENOENT"; }
     }
   `);
   await writeFile(path.join(feature, "host-runtime.mjs"), `
@@ -165,6 +172,21 @@ test("doctor tags optional sign-in and discovery separately from settled readine
   assert.equal(status("claude-code"), "WARN");
   assert.equal(status("vibe"), "PASS");
   assert.equal(status("pi"), "FAIL");
+});
+
+test("doctor warns for absent optional runtimes and retains mismatches for present components", async t => {
+  const agents = ["claude-code", "deepseek"].map(kind => ({
+    kind, status: "prerequisite-mismatch", eligible: false,
+  }));
+  const absent = await doctorFixture(t, { snapshots: [inventory(agents)] });
+  assert.equal(nonHostFailures(absent).length, 0);
+  assert.ok(absent.checks.filter(check => agents.some(agent => agent.kind === check.name))
+    .every(check => check.status === "WARN"));
+
+  const installed = await doctorFixture(t, {
+    snapshots: [inventory(agents)], commands: { claude: 0o700, dsh: 0o600 },
+  });
+  assert.deepEqual(nonHostFailures(installed).map(check => check.name), ["claude-code", "deepseek"]);
 });
 
 test("doctor retains credential and required host failures without changing credential files", async t => {

@@ -27,10 +27,17 @@ if (!values.run) {
   console.log(JSON.stringify(plan, null, 2));
 } else {
   if (!values.output) throw Error("--output is required with --run");
+  let keyPath = values["key-file"];
+  if (keyPath === undefined) {
+    const appId = process.env.CODEX_LINUX_APP_ID || "rosterloom";
+    if (/[^A-Za-z0-9._-]/u.test(appId) || appId === "." || appId === "..") {
+      throw Error("Invalid Desktop application ID");
+    }
+    const configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+    keyPath = path.join(configHome, appId, "provider-keys", profile.envKey);
+  }
   const output = path.resolve(values.output);
   await mkdir(output, { recursive: false, mode: 0o700 });
-  const keyPath = values["key-file"] ?? path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"),
-    `codex-desktop/provider-keys/${profile.envKey}`);
   const key = (await readFile(keyPath, "utf8")).trim();
   if (!key || /\s/.test(key)) throw Error("Expected a complete single-line API key");
   const headers = { Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...profile.headers };

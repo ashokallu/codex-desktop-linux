@@ -178,7 +178,9 @@ async function nodeSection() {
 }
 
 async function harnessSection(featureDir) {
-  const { resolveSystemExecutable, observedSystemPackageVersion } = await import(pathToFileURL(path.join(featureDir, 'host-system-runtime.mjs')).href);
+  const { resolveSystemExecutable, observedSystemPackageVersion, systemExecutableEntriesAbsent } =
+    await import(pathToFileURL(path.join(featureDir, 'host-system-runtime.mjs')).href);
+  const absent = new Set();
   const commands = ['codex', 'codex-acp', 'claude', 'claude-agent-acp', 'grok',
     'agy_acp_server.par', 'opencode', 'pi', 'pi-acp',
     'mcode', 'mimo', 'qwen', 'muse', 'vibe-acp', 'dsh'];
@@ -188,7 +190,14 @@ async function harnessSection(featureDir) {
   for (const name of commands) {
     let executable;
     try { executable = await resolveSystemExecutable(name); }
-    catch { warn('harness-cli', name, 'not installed on the desktop PATH'); continue; }
+    catch {
+      const missing = typeof systemExecutableEntriesAbsent === 'function' &&
+        await systemExecutableEntriesAbsent(name);
+      if (missing) absent.add(name);
+      warn('harness-cli', name, missing ? 'not installed on the desktop PATH' :
+        'no usable executable on the desktop PATH');
+      continue;
+    }
     // The AGY server is a long-running ACP transport, not a version command.
     if (name === 'agy_acp_server.par') {
       const helper = path.join(path.dirname(executable), 'localharness_external');
@@ -202,6 +211,7 @@ async function harnessSection(featureDir) {
       ? await observedSystemPackageVersion(executable, packages[name]) : null;
     pass('harness-cli', name, `${version ?? 'version not observed'} (${executable}); PATH entries take priority`);
   }
+  return absent;
 }
 
 async function credentialsSection(featureDir) {
@@ -242,13 +252,17 @@ const optionalAgentStates = new Set([
   "cli-missing", "adapter-missing", "server-missing", "auth-required",
   "model-discovery-required", "paused", "project-check-required",
 ]);
+const optionalRuntimeCommands = new Map([
+  ["claude-code", ["claude", "claude-agent-acp"]],
+  ["deepseek", ["dsh"]],
+]);
 
 function agentPending(agent) {
   return agent.status === "startup-pending" || (agent.kind === "opencode" && agent.eligible !== true &&
     /OpenCode (?:selected )?route readiness check is (?:still )?pending/.test(agent.reason ?? ""));
 }
 
-async function routerSection(featureDir, coreDir) {
+async function routerSection(featureDir, coreDir, absentCommands) {
   let router;
   try {
     const { createAcpChildTaskRouter } = await import(pathToFileURL(path.join(featureDir, "host-runtime.mjs")).href);
@@ -273,7 +287,10 @@ async function routerSection(featureDir, coreDir) {
     for (const agent of inventory.agents) {
       const { status } = agent;
       const waiting = agentPending(agent) || (pending && status === "ready" && agent.eligible === true);
-      const level = waiting || optionalAgentStates.has(status) ? "WARN" :
+      const commands = optionalRuntimeCommands.get(agent.kind);
+      const absentRuntime = status === "prerequisite-mismatch" && commands?.every(name => absentCommands.has(name)) &&
+        !agent.installedVersion && !Object.values(agent.components ?? {}).some(component => component?.installedVersion);
+      const level = waiting || optionalAgentStates.has(status) || absentRuntime ? "WARN" :
         agent.eligible === true && status === "ready" ? "PASS" : "FAIL";
       const detail = waiting ? "startup-pending: current readiness is not settled" :
         `${status}${agent.reason ? `: ${agent.reason}` : ""}`.slice(0, 220);
@@ -305,9 +322,9 @@ async function main() {
       'Missing or incompatible host-system-runtime.mjs in the selected feature directory; use the matching installed doctor or pass --feature-dir for this checkout');
   } else {
     await systemBinariesSection(layout.featureDir);
-    await harnessSection(layout.featureDir);
+    const absentCommands = await harnessSection(layout.featureDir);
     await credentialsSection(layout.featureDir);
-    if (options.router) await routerSection(layout.featureDir, layout.coreDir);
+    if (options.router) await routerSection(layout.featureDir, layout.coreDir, absentCommands);
   }
   const failures = checks.filter((c) => c.status === "FAIL").length;
   const warnings = checks.filter((c) => c.status === "WARN").length;

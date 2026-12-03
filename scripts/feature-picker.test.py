@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 MODULE_PATH = pathlib.Path(__file__).with_name("feature-picker.py")
 REPO_ROOT = MODULE_PATH.parent.parent
@@ -420,6 +421,65 @@ if (digest(process.argv[1]) !== digest(process.argv[2])) process.exit(1);
             self.assertEqual(
                 feature_picker.latest_package(root, "deb"),
                 canonical,
+            )
+
+    def test_wizard_checks_deb_identity_before_privilege(self):
+        package = REPO_ROOT / "dist" / "rosterloom_fixture.deb"
+        inspection = ["dpkg-deb", "-f", str(package), "Package"]
+        with (
+            patch.object(feature_picker.subprocess, "run") as run,
+            patch.object(feature_picker.os, "geteuid", return_value=1000),
+            patch.object(feature_picker.shutil, "which", return_value="/mock/pkexec") as which,
+        ):
+            for identity in ("chatgpt", "rosterloom"):
+                run.return_value = subprocess.CompletedProcess(inspection, 0, f"{identity}\n")
+                if identity == "chatgpt":
+                    with self.assertRaisesRegex(feature_picker.SelectionError, "Expected a Rosterloom"):
+                        feature_picker.install_artifact_command(package, "deb")
+                    which.assert_not_called()
+                else:
+                    self.assertEqual(
+                        feature_picker.install_artifact_command(package, "deb"),
+                        ["/mock/pkexec", "apt-get", "install", "--no-remove", "-y", str(package)],
+                    )
+                run.assert_called_once_with(
+                    inspection, capture_output=True, text=True, errors="replace", check=True,
+                )
+                run.reset_mock()
+
+    def test_make_install_checks_deb_identity_before_privilege(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp).resolve()
+            scripts = root / "scripts"
+            scripts.mkdir()
+            mocks = {
+                scripts / "detect-format": 'printf "%s\\n" deb',
+                root / "dpkg-deb": '[ "$1" = -f ] && [ "$3" = Package ] && cat "$2"',
+                scripts / "sudo-with-alert.sh": 'printf "%s\\n" "$@" > "$APT_ARGS"',
+            }
+            for executable, body in mocks.items():
+                executable.write_text(f"#!/bin/sh\n{body}\n")
+                executable.chmod(0o755)
+
+            package = root / "rosterloom_fixture.deb"
+            captured = root / "apt-args"
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "APT_ARGS": str(captured)}
+            command = [
+                "make", "--no-print-directory", "-f", str(REPO_ROOT / "Makefile"),
+                f"CURDIR={root}", f"PACKAGE_FORMAT_DETECTOR={scripts / 'detect-format'}",
+                f"DEB={package}", "install",
+            ]
+            package.write_text("chatgpt\n")
+            rejected = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Expected a Rosterloom Debian package.", rejected.stderr)
+            self.assertFalse(captured.exists())
+
+            package.write_text("rosterloom\n")
+            subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(
+                captured.read_text().splitlines(),
+                ["apt-get", "install", "--no-remove", "-y", str(package)],
             )
 
     def test_package_format_uses_repository_detector(self):

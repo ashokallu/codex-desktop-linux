@@ -24,7 +24,9 @@ assert.equal(info.upstreamLinuxPackage.sha256,p.upstream.sha256);
 assert.deepEqual([...info.linuxFeatures.enabled].sort(),[...p.enabled].sort());
 assert(Array.isArray(readJson(path.join(app,'.codex-linux/patch-report.json')).patches));
 assert(!fs.existsSync(path.join(workspace,'DEBIAN')));
-verifyDebLayout(workspace, true);
+verifyDebLayout(workspace, true, {
+  featuresConfigPath: p.pin.featureConfig, strictConfig: true,
+});
 assertPackagedBuilder(p,app,workspace);
 const before=treeDigest(workspace);
 writeNew(path.join(c.evidence,'detail.json'),{parity:{passed:true,proof:'complete streamed Debian payload hashes, modes, symlinks and membership'},

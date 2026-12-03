@@ -40,6 +40,45 @@ process.exit(valid ? 0 : 1);
 NODE
 }
 
+# Hash an extracted archive tree by relative path, entry type, mode and content.
+# Timestamps are intentionally excluded: archive classification must remain
+# correct on filesystems with coarse mtimes and when clocks move backwards.
+asar_tree_content_digest() {
+    local root="$1"
+    local excluded_root="${2:-}"
+    node - "$root" "$excluded_root" <<'NODE'
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const [root, excludedRoot] = process.argv.slice(2);
+const digest = crypto.createHash("sha256");
+const visit = (directory, relativeDirectory = "") => {
+  const entries = fs.readdirSync(directory, { withFileTypes: true })
+    .sort((left, right) => left.name.localeCompare(right.name, "en"));
+  for (const entry of entries) {
+    const relative = path.join(relativeDirectory, entry.name);
+    if (excludedRoot && (relative === excludedRoot || relative.startsWith(`${excludedRoot}${path.sep}`))) {
+      continue;
+    }
+    const absolute = path.join(directory, entry.name);
+    const stat = fs.lstatSync(absolute);
+    const type = stat.isDirectory() ? "directory" : stat.isFile() ? "file" :
+      stat.isSymbolicLink() ? "symlink" : "unsupported";
+    if (type === "unsupported") throw new Error(`Unsupported extracted ASAR entry: ${absolute}`);
+    digest.update(`${type}\0${relative}\0${stat.mode & 0o777}\0`);
+    if (type === "directory") visit(absolute, relative);
+    else if (type === "file") digest.update(fs.readFileSync(absolute));
+    else digest.update(fs.readlinkSync(absolute));
+    digest.update("\0");
+  }
+};
+const absoluteRoot = path.resolve(root);
+if (!fs.lstatSync(absoluteRoot).isDirectory()) throw new Error("Extracted ASAR root must be a directory");
+visit(absoluteRoot);
+process.stdout.write(digest.digest("hex"));
+NODE
+}
+
 record_patch_report_asar_hashes() {
     local patch_report="$1"
     local upstream_sha="$2"
@@ -187,6 +226,18 @@ pack_patch_archive() {
         "$archive_work.upstream-layout" "$archive_work.output-layout"
 }
 
+stage_repacked_asar() {
+    local packed="$1"
+    local destination="$2"
+    mv "$packed" "$destination"
+    if [ -e "$destination.unpacked" ] || [ -L "$destination.unpacked" ]; then
+        remove_tree_safely "$destination.unpacked"
+    fi
+    if [ -d "$packed.unpacked" ]; then
+        mv "$packed.unpacked" "$destination.unpacked"
+    fi
+}
+
 patch_asar() {
     local app_dir="$1"
     local resources_dir="$app_dir/resources"
@@ -202,6 +253,9 @@ patch_asar() {
     local upstream_webview_sha=""
     local patched_webview_sha=""
     local asar_command archive
+    local app_tree_before app_tree_after webview_tree_before webview_tree_after
+    local split_root=""
+    local -a changed_archives=()
     local -a archives=(app.asar)
 
     [ -f "$app_asar" ] || error "app.asar not found in $resources_dir"
@@ -227,10 +281,17 @@ NODE
     if [ -e "$webview_asar" ] || [ -L "$webview_asar" ]; then
         upstream_webview_sha="$(sha256sum "$webview_asar" | awk '{print $1}')"
         archives+=(webview.asar)
+        split_root=webview
     fi
     for archive in "${archives[@]}"; do
         "$asar_command" list --is-pack "$resources_dir/$archive" > "$WORK_DIR/$archive.upstream-layout"
     done
+    app_tree_before="$(asar_tree_content_digest "$app_extracted" "$split_root")" ||
+        error "Could not fingerprint the extracted app.asar tree"
+    if [ -n "$split_root" ]; then
+        webview_tree_before="$(asar_tree_content_digest "$app_extracted/webview")" ||
+            error "Could not fingerprint the extracted webview.asar tree"
+    fi
 
     mkdir -p "$(dirname "$patch_report_json")"
     node "$SCRIPT_DIR/scripts/patch-linux-window-ui.js" \
@@ -239,28 +300,47 @@ NODE
         "$app_extracted"
     print_patch_report_summary "$patch_report_json"
 
+    app_tree_after="$(asar_tree_content_digest "$app_extracted" "$split_root")" ||
+        error "Could not fingerprint the patched app.asar tree"
+    if [ "$app_tree_before" != "$app_tree_after" ]; then
+        changed_archives+=(app.asar)
+    fi
+    if [ -n "$split_root" ]; then
+        webview_tree_after="$(asar_tree_content_digest "$app_extracted/webview")" ||
+            error "Could not fingerprint the patched webview.asar tree"
+        if [ "$webview_tree_before" != "$webview_tree_after" ]; then
+            changed_archives+=(webview.asar)
+        fi
+    fi
     if ! patch_report_has_changes "$patch_report_json"; then
+        [ "${#changed_archives[@]}" -eq 0 ] ||
+            error "ASAR contents changed without an applied patch-report entry"
         info "No ASAR descriptor changed the current bundle; preserving official application archives byte-for-byte"
         record_patch_report_asar_hashes "$patch_report_json" "$upstream_sha" "$upstream_sha" \
             "$upstream_webview_sha" "$upstream_webview_sha"
         CODEX_PATCH_REPORT_RESOLVED="$patch_report_json"
         return 0
     fi
+    [ "${#changed_archives[@]}" -gt 0 ] ||
+        error "Patch report recorded applied descriptors without an ASAR content change"
 
     if [ -n "$upstream_webview_sha" ]; then
         mv "$app_extracted/webview" "$webview_extracted/"
-        pack_patch_archive "$asar_command" webview.asar "$webview_extracted"
-        patched_webview_sha="$(sha256sum "$WORK_DIR/webview.asar" | awk '{print $1}')"
     fi
-    pack_patch_archive "$asar_command" app.asar "$app_extracted"
-    for archive in "${archives[@]}"; do
-        mv "$WORK_DIR/$archive" "$resources_dir/$archive"
-        if [ -d "$WORK_DIR/$archive.unpacked" ]; then
-            remove_tree_safely "$resources_dir/$archive.unpacked"
-            mv "$WORK_DIR/$archive.unpacked" "$resources_dir/$archive.unpacked"
+    for archive in "${changed_archives[@]}"; do
+        if [ "$archive" = app.asar ]; then
+            pack_patch_archive "$asar_command" "$archive" "$app_extracted"
+        else
+            pack_patch_archive "$asar_command" "$archive" "$webview_extracted"
         fi
     done
+    for archive in "${changed_archives[@]}"; do
+        stage_repacked_asar "$WORK_DIR/$archive" "$resources_dir/$archive"
+    done
     patched_sha="$(sha256sum "$app_asar" | awk '{print $1}')"
+    if [ -n "$upstream_webview_sha" ]; then
+        patched_webview_sha="$(sha256sum "$webview_asar" | awk '{print $1}')"
+    fi
     record_patch_report_asar_hashes "$patch_report_json" "$upstream_sha" "$patched_sha" \
         "$upstream_webview_sha" "$patched_webview_sha"
     CODEX_PATCH_REPORT_RESOLVED="$patch_report_json"

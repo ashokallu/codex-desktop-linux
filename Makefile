@@ -133,7 +133,13 @@ native-bootstrap-preflight:
 
 bootstrap-native: native-bootstrap-preflight
 	bash scripts/install-deps.sh
-	PATH="$$HOME/.cargo/bin:$$PATH" $(MAKE) install-native
+	@export PATH="$$HOME/.cargo/bin:$$PATH"; \
+	enabled="$$(node scripts/lib/linux-features.js --enabled)"; \
+	if grep -Eq '^(structured-user-decisions|project-codex-skills-only)$$' <<< "$$enabled"; then \
+	    RUSTUP_TOOLCHAIN="$$(cat linux-features/structured-user-decisions/rust-toolchain-version)"; \
+	    export RUSTUP_TOOLCHAIN; \
+	fi; \
+	$(MAKE) install-native
 
 install-native: native-preflight
 	$(MAKE) build-app
@@ -182,7 +188,7 @@ install:
 	  deb) artifact="$${DEB:-$$(latest '$(DEB_GLOB)')}"; \
 	    [ -n "$$artifact" ] && [ "$$(dpkg-deb -f "$$artifact" Package)" = rosterloom ] || { echo 'Expected a Rosterloom Debian package.' >&2; exit 1; }; \
 	    artifact="$$(realpath -- "$$artifact")"; \
-	    "$(CURDIR)/scripts/sudo-with-alert.sh" apt-get install -y "$$artifact" ;; \
+	    "$(CURDIR)/scripts/sudo-with-alert.sh" apt-get install --no-remove -y "$$artifact" ;; \
 	  rpm) artifact="$${RPM:-$$(latest '$(RPM_GLOB)')}"; [ -n "$$artifact" ]; if command -v dnf >/dev/null; then "$(CURDIR)/scripts/sudo-with-alert.sh" dnf install -y "$$artifact"; else "$(CURDIR)/scripts/sudo-with-alert.sh" rpm -Uvh "$$artifact"; fi ;; \
 	  pacman) artifact="$${PKG:-$$(latest '$(PACMAN_GLOB)')}"; [ -n "$$artifact" ]; "$(CURDIR)/scripts/sudo-with-alert.sh" pacman -U --noconfirm "$$artifact" ;; \
 	  ebuild) bash "$(CURDIR)/scripts/install-gentoo.sh" "$(CURDIR)/dist/gentoo/repository" ;; \

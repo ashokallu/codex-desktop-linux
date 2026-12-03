@@ -32,17 +32,39 @@ explains agent selection and access. In Rosterloom, enable ACP, select the
 agent and choose an access mode. Use the provider’s own sign-in flow.
 For optional Antigravity setup from source, see [Contributing](../../CONTRIBUTING.md#antigravity-from-a-source-checkout).
 
-From a project with `.codex-council/`, detect installed agents:
+From a project with `.codex-council/`, detect installed agents. This fills in
+agents missing from `agents.json` and keeps every listed choice:
 
 ```bash
 /opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp \
   council-agents --project-root "$PWD"
 ```
 
-The tracked project configuration starts with agents disabled. Detection
-marks installed agents enabled and missing agents disabled; existing paused
-entries stay paused. The owner can edit these choices per project. Refresh the
-agent list after changes. Detection does not authenticate or make model calls.
+For an agent that the file does not list, detection writes `enabled` if it is
+installed and `disabled` if it is not. A new council already lists every agent as
+`disabled`, so detection leaves them disabled. Enable each installed agent you
+want by name, and repeat `--enable` for more than one:
+
+```bash
+/opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp \
+  council-agents --project-root "$PWD" --enable claude-code
+```
+
+`--enable` changes only the agents you name. It refuses a paused or uninstalled
+agent and then changes nothing. You can also edit `.codex-council/agents.json`.
+If that file does not exist, `--enable` creates it with only the named agents,
+and unlisted agents are hidden. Neither command authenticates or makes model calls.
+
+After enabling agents, generate the model catalog. It checks only enabled
+agents, can query provider metadata, and sends no inference prompt:
+
+```bash
+/opt/rosterloom/.codex-linux/features/acp-task-ui/acp/codex-desktop-acp \
+  council-catalog --project-root "$PWD"
+```
+
+Use **Refresh council** to apply changes. Skip these steps if you want no
+optional agents.
 Refresh the catalog from the agent panel when model choices change. Keep
 credentials out of project files, logs, screenshots and task messages.
 

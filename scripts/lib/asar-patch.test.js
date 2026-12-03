@@ -57,7 +57,7 @@ test("managed Debian ASAR toolchain stages with bundled Node and carries forward
   assert.throws(() => stage(first, path.join(root, "broken-launcher")), /--version/);
 });
 
-function patchFixture(t, { split, ambiguous = false, changed = true }) {
+function patchFixture(t, { split, ambiguous = false, changed = true, reportedChanged = changed }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-asar-layout-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const resources = path.join(root, "candidate/resources");
@@ -77,7 +77,7 @@ function patchFixture(t, { split, ambiguous = false, changed = true }) {
     if (fs.readFileSync(asset, "utf8") !== "original") process.exit(3);
     if (${changed}) fs.writeFileSync(asset, "patched");
     fs.writeFileSync(process.argv[3], JSON.stringify({
-      patches: [{ status: ${JSON.stringify(changed ? "applied" : "unchanged")} }],
+      patches: [{ status: ${JSON.stringify(reportedChanged ? "applied" : "unchanged")} }],
     }));
   `);
   const appArchive = path.join(resources, "app.asar");
@@ -122,7 +122,9 @@ function patchFixture(t, { split, ambiguous = false, changed = true }) {
 for (const split of [false, true]) {
   test(`patches renderer assets while preserving the ${split ? "split" : "single"} archive layout`, (t) => {
     const fixture = patchFixture(t, { split });
+    const originalApp = fs.readFileSync(fixture.appArchive);
     fixture.run();
+    if (split) assert.deepEqual(fs.readFileSync(fixture.appArchive), originalApp);
     const app = JSON.parse(fs.readFileSync(fixture.appArchive));
     assert.equal(app["main.js"], "main");
     assert.equal(app["webview/assets/index.js"], split ? undefined : "patched");
@@ -131,6 +133,7 @@ for (const split of [false, true]) {
       assert.equal(webview["webview/assets/index.js"], "patched");
       const report = JSON.parse(fs.readFileSync(fixture.report));
       assert.equal(report.upstreamWebviewAsar.preservedByteForByte, false);
+      assert.equal(report.upstreamAppAsar.preservedByteForByte, true);
     }
   });
 }
@@ -141,6 +144,19 @@ test("leaves both split archives byte identical when the patch changes nothing",
   const original = archives.map(file => fs.readFileSync(file));
   fixture.run();
   assert.deepEqual(archives.map(file => fs.readFileSync(file)), original);
+});
+
+test("rejects ASAR content changes and patch reports that disagree", (t) => {
+  for (const [changed, diagnostic] of [
+    [true, /ASAR contents changed without an applied patch-report entry/],
+    [false, /Patch report recorded applied descriptors without an ASAR content change/],
+  ]) {
+    const fixture = patchFixture(t, { split: true, changed, reportedChanged: !changed });
+    const archives = [fixture.appArchive, fixture.webviewArchive];
+    const original = archives.map(file => fs.readFileSync(file));
+    assert.throws(fixture.run, diagnostic);
+    assert.deepEqual(archives.map(file => fs.readFileSync(file)), original);
+  }
 });
 
 test("rejects a webview tree split ambiguously across both archives", (t) => {
@@ -161,6 +177,28 @@ test("reports preservation independently for the main and renderer archives", t 
     assert.equal(result.upstreamAppAsar.preservedByteForByte, mainOut === "main");
     assert.equal(result.upstreamWebviewAsar.preservedByteForByte, rendererOut === "renderer");
   }
+});
+
+test("ASAR tree fingerprints ignore timestamps and isolate renderer bytes", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "asar-tree-fingerprint-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const webview = path.join(root, "webview");
+  fs.mkdirSync(webview);
+  const asset = path.join(webview, "renderer.js");
+  fs.writeFileSync(asset, "first");
+  const helper = path.join(__dirname, "asar-patch.sh");
+  const fingerprint = (directory, excluded = "") => execFileSync("bash", [
+    "-c", 'source "$1"; asar_tree_content_digest "$2" "$3"', "fixture", helper, directory, excluded,
+  ], { encoding: "utf8" });
+  const appBefore = fingerprint(root, "webview");
+  const webviewBefore = fingerprint(webview);
+  const fixedTime = new Date("2026-01-01T00:00:00Z");
+  fs.utimesSync(asset, fixedTime, fixedTime);
+  assert.equal(fingerprint(webview), webviewBefore);
+  fs.writeFileSync(asset, "other");
+  fs.utimesSync(asset, fixedTime, fixedTime);
+  assert.notEqual(fingerprint(webview), webviewBefore);
+  assert.equal(fingerprint(root, "webview"), appBefore);
 });
 
 test("Neon empty patch report rejects a symlinked renderer archive", t => {

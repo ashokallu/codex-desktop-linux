@@ -15,8 +15,13 @@ Rosterloom توزیع مستقل جامعه برای برنامهٔ دسکتاپ
 ```bash
 git clone https://github.com/ashokallu/codex-desktop-linux.git
 cd codex-desktop-linux
+git switch --detach "<reviewed tag or full commit>"
 bash scripts/install-deps.sh
 ```
+
+به‌جای عبارت داخل گیومه، برچسب انتشار یا شناسهٔ کامل commit بررسی‌شده‌ای را بگذارید که نگه‌دارنده اعلام می‌کند. شاخهٔ عمومی `main` ممکن است از این کد منبع قدیمی‌تر باشد. اگر نسخهٔ بررسی‌شده را از قبل دارید، دریافت مخزن را رد کنید و [commit آن را بررسی کنید](docs/build-ubuntu-24.04.md#2-get-the-source). ساخت به Node.js 22.12 یا جدیدتر نیاز دارد. اگر نسخهٔ سازگار `node` همراه با `npm` و `npx` در PATH باشد، اسکریپت وابستگی‌ها از همان استفاده می‌کند. این اسکریپت بسته‌ها را با گزینهٔ `--no-remove` در APT نصب می‌کند و اگر حذف بسته‌ای لازم باشد متوقف می‌شود. اگر Node.js فعلی قدیمی‌تر است، ابتدا [مراحل مربوط (انگلیسی)](docs/build-ubuntu-24.04.md#3-install-the-prerequisites) را بخوانید.
+
+برای نخستین ساخت، [راهنمای گام‌به‌گام Ubuntu 24.04 (انگلیسی)](docs/build-ubuntu-24.04.md) را دنبال کنید. به عامل ACP یا بستهٔ ازپیش‌ساختهٔ Rosterloom نیازی نیست.
 
 در همان پوسته، طبق [مراحل آماده‌سازی پروفایل انتشار](docs/build-and-packaging.md#prepare-the-release-profile) نسخهٔ مشخص Rust را انتخاب کنید. CLI را از منبع مشخص‌شده بسازید، ابزار scope gate مربوط به ACP را آماده کنید، و متغیرهای هش و نسخهٔ منبع را نگه دارید. سپس `make build-app` را اجرا کنید.
 
@@ -33,6 +38,9 @@ make install
 
 ## پیکربندی و مستندات
 
+- [راهنمای گام‌به‌گام ساخت در Ubuntu 24.04 (انگلیسی)](docs/build-ubuntu-24.04.md)
+- [مرور قابلیت‌های افزودهٔ Rosterloom (انگلیسی)](docs/feature-overview.md) · [PDF اصلی](https://drive.google.com/file/d/12Ts6Hza8m-fdKcZRn5_NVoEPlI7ZP6F6/view)
+- [معماری (انگلیسی)](docs/architecture.md)
 - [ساخت و بسته‌بندی](docs/build-and-packaging.md)
 - [نصب بومی و انتخاب قابلیت‌ها](docs/native-setup.md)
 - [راهنمای نصب عامل‌های ACP](docs/agents/acp-host-checklist-ubuntu-24.md)

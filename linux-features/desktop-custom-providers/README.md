@@ -491,8 +491,11 @@ a custom task's provider definition.
 - The local sidebar includes all provider histories while preserving explicit
   filters. Local prewarming is disabled so a task cannot be reused with a
   different provider's configuration.
-- Missing, malformed or unreadable routing settings block new local tasks and
-  reopening custom tasks. Removed providers or mismatched saved model mappings
+- With no Desktop catalog, routing file or provider-key store, the wrapper
+  starts the bundled CLI with its original arguments. Standard local chats
+  work without creating provider settings. A leftover catalog with missing
+  routing, or malformed or unreadable routing, blocks new routed tasks.
+  Custom tasks still require their saved provider to reopen. Removed providers or mismatched saved model mappings
   fail explicitly; there is no fallback to another billed provider.
 
 Model, effort and Fast choices use a feature-owned namespace in the Desktop

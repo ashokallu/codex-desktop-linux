@@ -21,7 +21,8 @@ resolve it through signed stable APT metadata rather than trusting the moving
 5. Package builders transform the same staged tree into deb, RPM, pacman, a
    local Gentoo ebuild/payload, or
    AppImage output. Nix extracts the architecture-specific official package
-   directly and wraps its ELF runtime.
+   directly and wraps its ELF runtime. When upstream also ships
+   `resources/webview.asar`, that separate archive follows the same rules.
 
 ```mermaid
 flowchart LR
@@ -29,7 +30,7 @@ flowchart LR
   B --> C["Verified chatgpt package"]
   C --> D["Official /usr/lib/chatgpt payload"]
   D --> E{"Core or feature ASAR descriptors active?"}
-  E -- "none" --> F["Byte-identical app.asar"]
+  E -- "none" --> F["Byte-identical app.asar and webview.asar"]
   E -- "active" --> G["Temporary deterministic patch"]
   F --> H["Rosterloom outputs"]
   G --> H
@@ -59,7 +60,12 @@ windows, single-instance behavior, URI handling, tray, login, and lifecycle.
 This repository owns source verification, optional features, packaging,
 AppArmor path adaptation, and transactional custom updates.
 
-The launcher only establishes `codex-desktop` desktop identity, loads feature
+The release profile makes one exception for bundled commands. It replaces
+`resources/codex` with a composed CLI built locally from pinned source and keeps
+the signed package's original as `codex.upstream` for rollback.
+[Which Codex CLI runs](how-rosterloom-works.md#which-codex-cli-runs)
+
+The launcher only establishes `rosterloom` desktop identity, loads feature
 environment/prelaunch/argument/lifecycle hooks, forwards arguments, and waits
 when an after-exit hook exists.
 
@@ -95,7 +101,8 @@ execution policy is optional: warnings or drift reject promotion unless an
 optional descriptor explicitly opts out with `enforceWhenEnabled: false`.
 Target/gate skips are not applicable; disabled feature modules are not loaded.
 
-The committed feature config is empty. Features stage declarative resources,
+The committed example config is empty, and fresh builds use the 27-feature
+release profile. Features stage declarative resources,
 runtime hooks, package hooks, or narrowly scoped ASAR descriptors. Native helper
 crates are built when producing this distribution, not during every upstream
 runtime refresh.
@@ -113,9 +120,9 @@ uses `chatgpt`. The custom desktop entry is **Rosterloom**, with a
 community-marked icon; desktop entries and AppArmor paths are distinct. By
 default the upstream `Codex` profile is intentionally preserved for
 compatibility, so both runtimes must not run simultaneously. The optional
-`community-profile-isolation` feature instead pins Community to a separate
+`community-profile-isolation` feature instead pins Rosterloom to a separate
 Codex state directory and Electron profile and keeps app-server/child CLI
-resolution on the bundled Community `codex`. It does not change package
+resolution on the `codex` inside the Rosterloom package. It does not change package
 identity or the official URL handler.
 
 The wrapper has one narrowly scoped migration for bundled Browser and Chrome

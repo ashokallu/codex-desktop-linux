@@ -155,7 +155,11 @@ verify_clean_asar_preserved() {
         [ -f "$upstream_asar" ] && [ ! -L "$upstream_asar" ] &&
             [ -f "$output_asar" ] && [ ! -L "$output_asar" ] ||
             error "Default build must retain a regular resources/$archive; refusing candidate"
-        cmp -s "$upstream_asar" "$output_asar" || changed=1
+        if ! cmp -s "$upstream_asar" "$output_asar"; then
+            [ "$archive" = app.asar ] ||
+                error "Default build changed resources/$archive outside an enabled feature; refusing candidate"
+            changed=1
+        fi
     done
     [ "$changed" -eq 0 ] && return 0
     [ -n "${CODEX_PATCH_REPORT_RESOLVED:-}" ] &&

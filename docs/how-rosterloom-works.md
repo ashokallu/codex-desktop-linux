@@ -9,7 +9,7 @@ OpenAI ships a signed Linux build of its ChatGPT desktop app with Codex. Rosterl
 | Layer | What you get | Who controls it |
 | --- | --- | --- |
 | Account and service | Sign-in, model access, responses, hosted tools and cloud execution | OpenAI for its services. An attached provider operates its own service. |
-| Linux application | ChatGPT executable, Electron libraries, native modules, locales, Owl resources and bundled tools including Codex, ripgrep and the Code Mode host | OpenAI supplies the compiled payload for each architecture. Rosterloom keeps the upstream native binaries. |
+| Linux application | ChatGPT executable, Electron libraries, native modules, locales, Owl resources and bundled tools including Codex, ripgrep and the Code Mode host | OpenAI supplies the compiled payload for each architecture. Rosterloom keeps the upstream binaries, except that the release profile runs a [locally built Codex CLI](#which-codex-cli-runs). |
 | Desktop application assets | JavaScript for the Electron main process and renderer, plus UI assets | OpenAI supplies the baseline archive. The local build can amend specific assets through registered patches. |
 | Linux integration | Launcher, desktop entry, icon, native signal helper, package metadata and optional updater | The wrapper stages these around the application. A locally produced package has its own identity and provenance. |
 | Optional features | UI additions, host services, packaged plugins and hooks | The builder selects features. Specific actions can also require runtime settings, permission or a chat grant. |
@@ -25,8 +25,9 @@ with a runnable Linux payload.
 | Inside the upstream `.deb` | How Rosterloom uses it |
 | --- | --- |
 | `debian-binary` and `control.tar.*` | The package format and control fields identify the input. Control data can also contain install scripts. Rosterloom supplies its own packaging and leaves the upstream scripts unexecuted. |
-| `data.tar.*` | The filesystem payload contains the ChatGPT executable, bundled Codex CLI, runtime libraries and app resources. The build extracts these files and keeps the upstream binaries. |
-| `resources/app.asar` within the data payload | Electron loads bundled JavaScript and assets from this archive. Selected patches can modify those files during the build. The signed Linux executables and hosted services stay upstream. |
+| `data.tar.*` | The filesystem payload contains the ChatGPT executable, bundled Codex CLI, runtime libraries and app resources. The build extracts these files. The release profile replaces the bundled Codex CLI and keeps the original for rollback. |
+| `resources/app.asar` within the data payload | Electron loads bundled JavaScript and assets from this archive. Selected patches can modify those files during the build. The ChatGPT executable and hosted services stay upstream. |
+| `resources/webview.asar`, when the package has it | A separate archive that holds the `webview` interface files. It is patched and repacked on its own. |
 
 The separate control and data archives make it practical to extract the
 official Linux application and build our own launcher and package around it.
@@ -44,17 +45,32 @@ official Linux application and build our own launcher and package around it.
 ASAR is Electron's application archive. Electron reads it as a directory when
 it loads the application. A packaged Electron app can store its app manifest,
 JavaScript entry points, web pages, styles, images and packaged JavaScript
-dependencies there. Rosterloom's patch engine works with the packaged app
-layout. One path it checks is `webview/assets/`, where the shipped renderer
+dependencies there. Current upstream packages can split the content in two:
+`app.asar` holds the main application and `webview.asar` holds the `webview`
+directory. They are distinct files with their own digests. The build extracts
+both for patching and writes them back separately. One path the patch engine
+checks is `webview/assets/`, where the shipped renderer
 bundles contain much of the desktop interface. [Electron ASAR archives](https://www.electronjs.org/docs/latest/tutorial/asar-archives) · [Patch engine](../scripts/patches/engine.js)
 
 Changing a renderer bundle can change what a user sees or what local action a
 control calls. That is how changes such as composer controls and ACP session
 views can live inside the upstream app. The archive also has a boundary.
 Electron can keep files that need real filesystem paths in companion unpacked
-resources. The signed Linux executable, bundled Codex executable and hosted
-model service are separate from the renderer assets. Rosterloom keeps the
-upstream executables and adds its own local integration around them.
+resources. The ChatGPT executable, Codex executable and hosted model service are
+separate from the renderer assets. Rosterloom keeps the upstream ChatGPT
+executable and adds its own local integration around it.
+
+#### Which Codex CLI runs?
+
+The release profile enables `structured-user-decisions` and
+`project-codex-skills-only`. Both use one composed CLI, built locally from a
+pinned OpenAI source tag with the repository's patches. The build puts it at
+`resources/codex`, so the app runs that binary. The original CLI from the signed
+package stays at
+`.codex-linux/features/structured-user-decisions/codex.upstream` for rollback.
+With both features off, the app runs the original CLI. The upstream signature
+covers the original, not the local build.
+[Composed CLI details](../linux-features/structured-user-decisions/README.md)
 
 The shipped bundle is a deployment artifact. Reading it can explain how a
 desktop control is rendered, while the original upstream development tree
@@ -66,10 +82,11 @@ An empty feature selection alone does **not** promise an unchanged ASAR in this 
 
 ### How we build and verify a release candidate
 
-Start with the [Ubuntu 24.04 quick start](../README.md#install) and the
+Start with the [step-by-step Ubuntu 24.04 guide](build-ubuntu-24.04.md) and the
 [build and packaging guide](build-and-packaging.md). A fresh release build
-uses the checked-in release profile. `make build-app` verifies the signed
-input and assembles the app tree. `make deb` packages the tree for Ubuntu.
+uses the checked-in release profile. Build the pinned CLI and scope gate first.
+`make build-app` then verifies the signed input and assembles the app tree.
+Record the helper inputs before `make deb` packages the tree for Ubuntu.
 Check the resulting package and then test a launch on the target desktop.
 
 

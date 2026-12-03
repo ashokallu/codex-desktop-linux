@@ -43,6 +43,13 @@ rustup_available_for_build() {
     PATH="$(build_path)" command -v rustup >/dev/null 2>&1
 }
 
+node_build_ready() {
+    command -v node >/dev/null 2>&1 &&
+        node "$SCRIPT_DIR/lib/verify-managed-asar.js" node >/dev/null 2>&1 &&
+        command -v npm >/dev/null 2>&1 &&
+        command -v npx >/dev/null 2>&1
+}
+
 install_nodesource_apt() (
     local nodejs_major="$1"
     local keyring=/usr/share/keyrings/nodesource.gpg
@@ -66,28 +73,37 @@ install_nodesource_apt() (
     run_privileged install -m 0644 "$staging_dir/nodesource.gpg" "$keyring"
     printf 'deb [signed-by=%s] https://deb.nodesource.com/node_%s.x nodistro main\n' \
         "$keyring" "$nodejs_major" | run_privileged tee "$source_list" >/dev/null
-
-    if command -v node >/dev/null 2>&1 && \
-       ! node "$SCRIPT_DIR/lib/verify-managed-asar.js" node >/dev/null 2>&1; then
-        run_privileged env DEBIAN_FRONTEND=noninteractive apt-get remove -y \
-            nodejs npm libnode-dev
-    fi
-
 )
 
 install_apt() {
     local nodejs_major="${NODEJS_MAJOR:-24}"
+    local bootstrap_node=0 active_node
     case "$nodejs_major" in
         22|24) ;;
         *) fail "NODEJS_MAJOR must be one of: 22, 24" ;;
     esac
+    if ! node_build_ready; then
+        bootstrap_node=1
+        active_node="$(command -v node || true)"
+        if [ -n "$active_node" ]; then
+            case "$(readlink -f -- "$active_node")" in
+                /usr/bin/node|/bin/node) ;;
+                *) fail 'Select a supported Node.js toolchain with npm and npx on PATH before bootstrapping; APT cannot repair the active non-system Node.js.' ;;
+            esac
+        fi
+    fi
     run_privileged apt-get update -qq
-    run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        bash ca-certificates curl dpkg-dev g++ gcc git gnupg make \
+    run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove \
+        bash ca-certificates curl dpkg-dev g++ gcc git gnupg jq make \
         pkg-config python3 rpm rpm2cpio tar unzip util-linux xz-utils
-    install_nodesource_apt "$nodejs_major"
-    run_privileged apt-get update -qq
-    run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
+    if [ "$bootstrap_node" -eq 1 ]; then
+        install_nodesource_apt "$nodejs_major"
+        run_privileged apt-get update -qq
+        run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove nodejs ||
+            fail 'Could not install Node.js without removing packages. Resolve the APT error or select a supported Node.js toolchain with npm and npx on PATH.'
+    else
+        info 'Using the supported Node.js, npm and npx already on PATH.'
+    fi
 }
 
 install_dnf() {
@@ -163,18 +179,21 @@ install_emerge_feature_dependencies() {
     fi
 }
 
+composed_cli_enabled() {
+    grep -Eq '^(structured-user-decisions|project-codex-skills-only)$' <<< "$1"
+}
+
 install_rust() {
-    local enabled_features required_rust
-    enabled_features="$(node "$SCRIPT_DIR/lib/linux-features.js" --enabled)"
-    if grep -Eq '^(structured-user-decisions|project-codex-skills-only)$' <<< "$enabled_features"; then
+    local enabled_features="$1" required_rust
+    if composed_cli_enabled "$enabled_features"; then
         required_rust="$(<"$SCRIPT_DIR/../linux-features/structured-user-decisions/rust-toolchain-version")"
-        if cargo_works_for_build && [[ "$(PATH="$(build_path)" rustc --version 2>/dev/null)" == "rustc $required_rust "* ]]; then
-            return 0
+        if ! cargo_works_for_build || [[ "$(PATH="$(build_path)" rustc --version 2>/dev/null)" != "rustc $required_rust "* ]]; then
+            rustup_available_for_build || fail "Install rustup first. The release profile requires rustc $required_rust."
+            PATH="$(build_path)" rustup toolchain install "$required_rust" --profile minimal
+            PATH="$(build_path)" rustup run "$required_rust" cargo --version >/dev/null
         fi
-        rustup_available_for_build || fail "Install rustup first. The release profile requires rustc $required_rust."
-        PATH="$(build_path)" rustup toolchain install "$required_rust" --profile minimal
-        PATH="$(build_path)" rustup run "$required_rust" cargo --version >/dev/null
-        info "Use export RUSTUP_TOOLCHAIN=$required_rust in the shell that builds Rosterloom."
+        info 'Use export PATH="$HOME/.cargo/bin:$PATH" in the shell that builds Rosterloom.'
+        info "Use export RUSTUP_TOOLCHAIN=$required_rust in that same shell."
         return 0
     fi
     cargo_works_for_build && rustc_works_for_build && return 0
@@ -204,13 +223,17 @@ case "$manager" in
     *) fail "unsupported package manager: ${manager:-unknown}" ;;
 esac
 
-install_rust
-
-for command in bash curl dpkg-deb gpgv node npm python3 sha256sum tar; do
+for command in bash curl dpkg-deb gpgv node npm npx python3 sha256sum tar; do
     command -v "$command" >/dev/null 2>&1 || fail "required command is unavailable after bootstrap: $command"
 done
 
 node "$SCRIPT_DIR/lib/verify-managed-asar.js" node || fail 'Install a supported Node.js version and rerun bootstrap'
+enabled_features="$(node "$SCRIPT_DIR/lib/linux-features.js" --enabled)"
+if [ "$manager" = apt ] && composed_cli_enabled "$enabled_features"; then
+    run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove libssl-dev
+fi
+install_rust "$enabled_features"
+
 if [ "$manager" = emerge ]; then
     install_emerge_feature_dependencies
 fi

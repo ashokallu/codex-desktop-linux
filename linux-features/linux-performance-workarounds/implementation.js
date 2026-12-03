@@ -28,7 +28,7 @@ const LEGACY_SIDEBAR_STYLES = [
   '{animationName:"none",animationTimeline:"auto","--bottom-fade":"calc(var(--spacing) * 10)"}',
 ];
 
-const SIDEBAR_ASSET_NEEDLES = [".sidebarScroll,className:", ".headerFadeMask", "[contain:layout_paint]"];
+const SIDEBAR_ASSET_NEEDLES = [".sidebarScroll,className:", "revealCanceledByScroll", "[contain:layout_paint]"];
 const TAB_ASSET_NEEDLES = [".render({disabled:", "animateLayout:", "animatePosition:"];
 const MARKDOWN_STYLESHEET_NEEDLES = ["[data-markdown-animated]", ".FadeListDecoration-", ".ImageEnter-"];
 const WEBVIEW_STYLESHEET_DIRECTORIES = ["", "async"];
@@ -367,7 +367,7 @@ function sidebarContainers(source) {
   const containers = [];
   for (const anchor of source.matchAll(anchors)) {
     const tail = source.slice(anchor.index, anchor.index + 4000);
-    const props = tail.match(/\)(?:,style:(\{[^{}]*\}))?,ref:[A-Za-z_$][\w$]*,onScroll:[A-Za-z_$][\w$]*=>\{/u);
+    const props = tail.match(/\)(?:,style:(\{[^{}]*\}))?,ref:([A-Za-z_$][\w$]*),onScroll:([A-Za-z_$][\w$]*)=>\{/u);
     if (props?.index == null) continue;
     const className = tail.slice(0, props.index + 1);
     const hasScrollEffect = className.includes("vertical-scroll-fade-mask") ||
@@ -377,7 +377,10 @@ function sidebarContainers(source) {
     const close = findMatchingBrace(source, open);
     if (close === -1) continue;
     const handler = source.slice(open, close + 1);
-    if (!/let\{scrollTop:[A-Za-z_$][\w$]*\}=[A-Za-z_$][\w$]*\.currentTarget/u.test(handler)) continue;
+    const guard = handler.match(/if\(([A-Za-z_$][\w$]*)\.current!==([A-Za-z_$][\w$]*)\.currentTarget\)return;/u);
+    const scroll = handler.match(/let\{scrollTop:[A-Za-z_$][\w$]*\}=([A-Za-z_$][\w$]*)\.currentTarget;/u);
+    if (guard?.[1] !== props[2] || guard[2] !== props[3] || scroll?.[1] !== props[3] ||
+        !/\.revealCanceledByScroll=!0/u.test(handler)) continue;
     const style = props[1] ?? null;
     const styleStart = style == null ? -1 : anchor.index + props.index + props[0].indexOf(",style:");
     const styleEnd = style == null ? -1 : styleStart + ",style:".length + style.length;

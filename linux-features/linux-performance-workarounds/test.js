@@ -38,21 +38,21 @@ const {
   patchBackdropBlurStylesheet,
 } = require("./implementation.js");
 
-// Shapes below follow the signed 26.1103.31037 rspack webview.
+// Shapes below follow the current signed rspack webview.
 function currentAppShellTabLayoutFixture() {
   return 'function tabs(){let e8=!0,ez=!0,eN=!1,t$=ew.map((e,t)=>{let n=t===eW,i=e.render({disabled:e.disabled,isActive:n,isClosable:e.isClosable,isPresented:!!e.presentedContent,isRenaming:e.renameState.active,animateLayout:e8,animateExit:ez&&!eN,animatePosition:ez&&eN,animateWidth:tA,closeButtonTabIndex:-1,controller:eF,dragActivator:"tab",shortcutHint:null});return i});return t$}';
 }
 
 function currentSidebarFixture() {
-  return '(0,r.jsxs)("div",{...cU.rW.sidebarScroll,className:(0,s.A)("relative isolate flex [contain:layout_paint] browser:gap-5",bi.A.headerFadeMask,V?bi.A.withoutFooterFade:"vertical-scroll-fade-mask",t&&"pointer-events-none"),ref:T,onScroll:e=>{let t=J.current;(null==t||e.timeStamp-t>=250)&&(J.current=e.timeStamp);let{scrollTop:n}=e.currentTarget;G||v(n)},children:[]})';
+  return '(0,r.jsxs)("div",{...pi.rW.sidebarScroll,className:(0,o.A)("relative isolate flex min-h-0 flex-1 flex-col gap-(--sidebar-section-gap) overflow-x-hidden overflow-y-auto contain-pane-overscroll scroll-pb-[var(--padding-row-x)] pt-(--sidebar-scroll-content-top-padding) pb-row-x [--radius-token-row:10px] [contain:layout_paint]",pL.A.threadScroller,pL.A.headerFadeMask,pL.A.withoutFooterFade,null!=O&&"[--sidebar-scroll-content-top-padding:var(--spacing-nav-row-gap)]",U&&pL.A.stickySectionHeaders),ref:P,onScroll:e=>{if(P.current!==e.currentTarget)return;let t=Q.current;(null==t||e.timeStamp-t>=250)&&((0,lZ.e)(),Q.current=e.timeStamp),(0,pR.yg)();let{scrollTop:n}=e.currentTarget;K||(Y.current.revealCanceledByScroll=!0,j?.(n>0),_(n))},children:[]})';
 }
 
 // A bundle that an earlier release of this workaround already patched, before
 // the scrollbar gutter was reserved.
 function legacySidebarFixture() {
   return currentSidebarFixture().replace(
-    '"),ref:T,onScroll:',
-    '"),style:{animationName:"none",animationTimeline:"auto","--bottom-fade":"calc(var(--spacing) * 10)"},ref:T,onScroll:',
+    '),ref:P,onScroll:',
+    '),style:{animationName:"none",animationTimeline:"auto","--bottom-fade":"calc(var(--spacing) * 10)"},ref:P,onScroll:',
   );
 }
 
@@ -220,7 +220,7 @@ test("sidebar workaround locates the current semantic container after asset move
   const patched = descriptors[0].apply(source);
   assert.match(
     patched,
-    /,style:\{scrollbarGutter:"stable",animationName:"none",animationTimeline:"auto","--bottom-fade":"calc\(var\(--spacing\) \* 10\)"\},ref:T,onScroll:/u,
+    /,style:\{scrollbarGutter:"stable",animationName:"none",animationTimeline:"auto","--bottom-fade":"calc\(var\(--spacing\) \* 10\)"\},ref:P,onScroll:/u,
   );
   assert.doesNotThrow(() => new Function(patched));
   assert.equal(descriptors[0].assetMatch(patched), true);
@@ -240,6 +240,7 @@ test("sidebar workaround reserves the scrollbar gutter so the nav column cannot 
 
 test("sidebar workaround upgrades a bundle that an earlier release patched", () => {
   const legacy = legacySidebarFixture();
+  assert.notEqual(legacy, currentSidebarFixture());
   assert.equal(descriptors[0].assetMatch(legacy), true);
   const patched = descriptors[0].apply(legacy);
   assert.match(patched, /scrollbarGutter:"stable",animationName:"none"/u);
@@ -251,8 +252,8 @@ test("sidebar workaround upgrades a bundle that an earlier release patched", () 
 
 test("sidebar workaround fails closed for a style it did not write", () => {
   const foreign = currentSidebarFixture().replace(
-    '"),ref:T,onScroll:',
-    '"),style:{opacity:0},ref:T,onScroll:',
+    '),ref:P,onScroll:',
+    '),style:{opacity:0},ref:P,onScroll:',
   );
   assert.equal(descriptors[0].assetMatch(foreign), false);
   const result = captureWarnings(() => descriptors[0].apply(foreign));
@@ -264,8 +265,12 @@ test("sidebar workaround fails closed for duplicate or drifted containers", () =
   const source = currentSidebarFixture();
   for (const drifted of [
     source + source,
+    source.replace("if(P.current!==e.currentTarget)return;", ""),
+    source.replace("P.current!==e.currentTarget", "other.current!==e.currentTarget"),
+    source.replace("P.current!==e.currentTarget", "P.current!==other.currentTarget"),
+    source.replace("}=e.currentTarget;", "}=other.currentTarget;"),
     source.replace("[contain:layout_paint]", "[contain:paint]"),
-    source.replace("let{scrollTop:n}=e.currentTarget;", ""),
+    source.replace("Y.current.revealCanceledByScroll=!0,", ""),
   ]) {
     assert.equal(descriptors[0].assetMatch(drifted), false);
     const result = captureWarnings(() => descriptors[0].apply(drifted));
@@ -466,11 +471,14 @@ test(
     for (const descriptor of descriptors.filter(({ assetNeedles }) => assetNeedles != null)) {
       const owners = findWebviewAssetsContaining(root, descriptor.assetNeedles)
         .filter((name) => descriptor.assetMatch(fs.readFileSync(path.join(assetsDir, name), "utf8")));
-      assert.equal(owners.length, 1, descriptor.id);
-      const source = fs.readFileSync(path.join(assetsDir, owners[0]), "utf8");
-      const patched = descriptor.apply(source);
-      assert.notEqual(patched, source, descriptor.id);
-      assert.equal(descriptor.apply(patched), patched, descriptor.id);
+      if (descriptor.allowMultipleAssets) assert.ok(owners.length > 0, descriptor.id);
+      else assert.equal(owners.length, 1, descriptor.id);
+      for (const owner of owners) {
+        const source = fs.readFileSync(path.join(assetsDir, owner), "utf8");
+        const patched = descriptor.apply(source);
+        assert.notEqual(patched, source, descriptor.id);
+        assert.equal(descriptor.apply(patched), patched, descriptor.id);
+      }
     }
     const stylesheets = ["", "async"].flatMap((directory) =>
       fs.readdirSync(path.join(assetsDir, directory))

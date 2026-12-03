@@ -7,14 +7,21 @@ the staged launcher, desktop entry, AppArmor profile, installed file
 ownership and effective feature configuration before writing the archive. The guarded build workflow repeats
 the layout check on the extracted managed package during verification.
 
+For a first build, follow the step-by-step
+[Ubuntu 24.04 build guide](build-ubuntu-24.04.md). This page is the reference.
+With the release profile, prepare the pinned CLI and scope gate before
+`make build-app`, and record the helper inputs before `make deb`.
+
 ## Prerequisites
 
-Baseline builds require Bash, curl, `gpgv`, `dpkg-deb`, Node.js 22.12 or newer, npm,
+Baseline builds require Bash, curl, `gpgv`, `dpkg-deb`, Node.js 22.12 or newer, npm, npx,
 Python 3, SHA-256 utilities, tar, make, and a C/C++ toolchain. The release
 profile also requires **Rust 1.99.1** for the source-pinned CLI. Install Rustup
 before running dependency bootstrap if the exact toolchain is absent. Ubuntu
 24.04's distribution compiler does not satisfy the CLI pin. The script
-installs the pinned toolchain with Rustup when needed.
+installs the pinned toolchain with Rustup when needed. On APT systems, it also
+installs `libssl-dev` when the selected features use the source-pinned CLI, and
+`jq` for the package verification tools.
 
 ```bash
 bash scripts/install-deps.sh
@@ -22,9 +29,11 @@ bash scripts/install-deps.sh
 
 The Ubuntu 24.04 preview uses APT. Gentoo and Nix/NixOS are unsupported. On
 rpm-ostree systems, build inside Toolbox or Distrobox and copy the resulting
-AppImage or native package out. Debian-derived systems use the pinned
-NodeSource repository configured with a separately pinned key fingerprint.
-The script verifies the downloaded key before installing it. On apt systems,
+AppImage or native package out. Debian-derived systems reuse
+Node.js 22.12 or newer when `npm` and `npx` are on `PATH`. Otherwise the script
+uses the NodeSource repository with a separately pinned key fingerprint. APT
+runs with `--no-remove`, so a conflict stops the script instead of removing
+packages. The script verifies the downloaded key before installing it. On apt systems,
 `NODEJS_MAJOR=22` or `24` selects the NodeSource release line.
 
 If you install dependencies manually, use `scripts/install-deps.sh` as the

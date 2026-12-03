@@ -203,7 +203,9 @@ function createDesktopProviderRuntime({ rpc, storage = null, appsControl = null,
         const { codexHome } = await rpc("codex-home", { params: { hostId: "local" } });
         if (typeof codexHome !== "string" || !codexHome.startsWith("/")) throw Error(configError);
         const path = codexHome.replace(/\/+$/, "") + "/desktop-model-providers.json";
-        const { contents } = await rpc("read-file", { params: { hostId: "local", path } }, client);
+        const file = await rpc("read-file", { params: { hostId: "local", path } }, client);
+        if (file?.absent === true) return null;
+        const { contents } = file;
         if (typeof contents !== "string" || contents.length > 65536) throw Error(configError);
         return normalize(JSON.parse(contents));
       } catch {
@@ -264,7 +266,7 @@ function createDesktopProviderRuntime({ rpc, storage = null, appsControl = null,
       const restored = { ...params, modelProvider: provider, model: params.model ?? thread.model ?? null };
       if (provider === "openai") return restored;
       const config = await load(client);
-      const definition = config.providers.find((p) => p.id === provider);
+      const definition = config?.providers.find((p) => p.id === provider);
       if (!definition?.api) throw Error("This task's provider is no longer configured. Restore its Desktop provider settings.");
       if (config.mappings[restored.model] !== provider) throw Error("This task's model is not mapped to its saved provider. Restore its Desktop model mapping.");
       // A cold resume carries the host's default config, including its OpenAI
@@ -282,6 +284,10 @@ function createDesktopProviderRuntime({ rpc, storage = null, appsControl = null,
       const thread = (await client.sendRequest("thread/read", { threadId: params.threadId, includeTurns: false })).thread;
       if (thread.modelProvider === "openai" && !models.length && params.serviceTier == null) return params;
       const config = await load(client);
+      if (!config) {
+        if (thread.modelProvider === "openai") return params;
+        throw Error("This task's provider is no longer configured. Restore its Desktop provider settings.");
+      }
       if (models.some((model) => (config.mappings[model] ?? "openai") !== thread.modelProvider)) {
         throw Error("Start a new task to use a model from another provider.");
       }
@@ -323,6 +329,7 @@ function createDesktopProviderRuntime({ rpc, storage = null, appsControl = null,
     if (!creates || params == null || typeof params !== "object" ||
         (params.modelProvider != null && (params.modelProvider !== "openai" || params.model == null))) return params;
     const config = await load(client);
+    if (!config) return params;
     const provider = config.mappings[params.model] ?? "openai";
     if (params.modelProvider === "openai" && provider === "openai") return params;
     // Catalog models use the selected provider's own capabilities. Fast mode

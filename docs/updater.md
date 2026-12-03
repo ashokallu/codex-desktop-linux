@@ -36,10 +36,14 @@ installed `/opt/rosterloom` tree. It contains its own minimal Node/ASAR build
 tools but does not install them in the application runtime. The workspace build
 uses `CODEX_INSTALL_TRANSACTION_ACTIVE=1` to stage its app directly rather than
 promoting it over the managed installation.
-Unattended rebuilds pass no signature-skip flag: local package input retains
-signed stable metadata verification without prompting, as interactive builds
-do too. A manual installer's explicit skip flag is not persisted as an updater
-preference.
+Unattended and interactive rebuilds both verify signed stable metadata without
+prompting, including for local package input. There is no option to skip this
+verification.
+
+When the release profile's composed CLI is enabled, a rebuild stages the
+prebuilt copy from the update-builder and keeps the new package's signed CLI as
+`codex.upstream`. The rebuild stops if the new package bundles a CLI version
+that the composed source does not support.
 The installer receives the same effective `repository_url` used for discovery
 and download, overriding any unrelated inherited repository environment value.
 
@@ -195,7 +199,7 @@ problem and run `install-ready`.
 Separately, official **ChatGPT** and **Rosterloom** share the upstream
 `Codex` profile by default and must not run concurrently. The optional
 [`community-profile-isolation`](../linux-features/community-profile-isolation/README.md)
-feature provides separate Community state and bundled CLI resolution. This
+feature provides separate Rosterloom state and packaged CLI resolution. This
 profile constraint and its explicit isolation option do not change the
 updater's executable-path matching rule.
 

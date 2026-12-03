@@ -29,6 +29,21 @@ if [[ ! -x "$cli" ]]; then
   exit 69
 fi
 catalog="${CODEX_HOME:-$HOME/.codex}/desktop-models.json"
+routing="${CODEX_HOME:-$HOME/.codex}/desktop-model-providers.json"
+keys_dir="${XDG_CONFIG_HOME:-$HOME/.config}/codex-desktop/provider-keys"
+
+# A failed existence test can also mean a dangling link or an inaccessible
+# ancestor. Only bypass custom setup when each path is provably absent.
+missing_path() {
+  local target="$1"
+  [[ "$target" == /* && ! -e "$target" && ! -L "$target" ]] || return 1
+  local parent="${target%/*}"
+  parent="${parent:-/}"
+  [[ -d "$parent" && -x "$parent" ]] || missing_path "$parent"
+}
+if missing_path "$catalog" && missing_path "$routing" && missing_path "$keys_dir"; then
+  exec "$cli" "$@"
+fi
 if [[ "$catalog" != /* || ! -f "$catalog" || ! -r "$catalog" ]]; then
   printf 'Desktop custom providers requires a readable absolute desktop-models.json path\n' >&2
   exit 64
@@ -51,7 +66,6 @@ done
 
 # Load only into this Desktop app-server's environment. Nothing is sourced or
 # printed, and shell Codex / separately launched ACP processes do not inherit it.
-keys_dir="${XDG_CONFIG_HOME:-$HOME/.config}/codex-desktop/provider-keys"
 key_error() {
   printf 'Desktop provider keys require an owner-only directory (0700) and regular key files (0600 or 0400) with valid environment names and single-line values\n' >&2
   exit 78
@@ -86,7 +100,7 @@ encoded="${encoded//$'\r'/\\r}"
 encoded="${encoded//$'\t'/\\t}"
 # Desktop also appends -c flags after app-server. Codex's subcommand parser
 # replaces a preceding config group, so keep our override in the final group.
-if [[ -f "${CODEX_HOME:-$HOME/.codex}/desktop-model-providers.json" ]]; then
+if [[ -f "$routing" ]]; then
   launch="$CODEX_LINUX_APP_DIR/.codex-linux/features/desktop-custom-providers/desktop-cli-launch.mjs"
   [[ -x "$node" && -f "$launch" ]] || {
     printf 'Desktop provider credential launcher is missing\n' >&2

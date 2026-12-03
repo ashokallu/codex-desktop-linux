@@ -1208,3 +1208,93 @@ test("native provider file adapter decodes UTF-8 and holds wrong-host or invalid
   await assert.rejects(adapter.route("thread/start", { model: "deepseek-flash" }, "local", { hostId: "remote", enqueueRequest: client.enqueueRequest }), /Cannot load Desktop provider configuration/);
   assert.equal(reads, before);
 });
+
+test("fresh profile passes app-server arguments and status through without creating settings", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-provider-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = path.join(root, "app"), home = path.join(root, "home");
+  fs.mkdirSync(home);
+  fs.mkdirSync(path.join(app, "resources"), { recursive: true });
+  fs.writeFileSync(path.join(app, "resources", "codex"), '#!/bin/bash\nprintf "%s\\0" "$@"\nexit 17\n', { mode: 0o700 });
+  const args = ["app-server", "-c", 'config="value with spaces"'];
+  const run = () => spawnSync("bash", [path.join(__dirname, "codex-desktop-provider.sh"), ...args], {
+    env: { HOME: home, PATH: "/usr/bin:/bin", CODEX_LINUX_APP_DIR: app }, encoding: "utf8",
+  });
+  const result = run();
+  assert.equal(result.status, 17);
+  assert.equal(result.stdout, [...args, ""].join("\0"));
+  assert.deepEqual(fs.readdirSync(home), []);
+
+  const config = path.join(home, ".codex");
+  fs.mkdirSync(config);
+  fs.symlinkSync("missing", path.join(config, "desktop-models.json"));
+  assert.equal(run().status, 64);
+  fs.unlinkSync(path.join(config, "desktop-models.json"));
+  fs.writeFileSync(path.join(config, "desktop-model-providers.json"), "{}");
+  assert.equal(run().status, 64);
+  fs.unlinkSync(path.join(config, "desktop-model-providers.json"));
+  fs.mkdirSync(path.join(home, ".config", "codex-desktop", "provider-keys"), { recursive: true });
+  assert.equal(run().status, 64);
+});
+
+test("fresh profile main runtime permits standard chat and preserves saved provider identity", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-provider-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = require("./main-runtime.cjs").createMainRuntime({ codexHome: root, stateDir: root });
+  let provider = "openai";
+  const client = { hostId: "local", sendRequest: async (method) => {
+    assert.equal(method, "thread/read");
+    return { thread: { modelProvider: provider, model: "saved-model" } };
+  } };
+  const route = (method, params) => runtime.route(method, params, "local", client);
+  for (const method of ["thread/start", "thread/startAeon"]) {
+    const params = { model: "native-model", ephemeral: true };
+    assert.equal((await route(method, params)).model, params.model);
+  }
+  const turn = { threadId: "task", model: "saved-model", serviceTier: "fast" };
+  assert.deepEqual(await route("turn/start", turn), turn);
+  for (const method of ["thread/resume", "thread/fork"]) {
+    const restored = await route(method, { threadId: "task" });
+    assert.equal(restored.modelProvider, provider);
+    assert.equal(restored.model, turn.model);
+  }
+  provider = "custom";
+  for (const method of ["thread/resume", "thread/fork", "turn/start"]) {
+    await assert.rejects(route(method, turn), /no longer configured/);
+  }
+  assert.deepEqual(fs.readdirSync(root), []);
+  const start = () => route("thread/start", { model: "native-model" });
+  const routing = path.join(root, "desktop-model-providers.json");
+  fs.writeFileSync(path.join(root, "desktop-models.json"), "{}");
+  await assert.rejects(start(), /Cannot load Desktop provider/);
+  fs.writeFileSync(routing, "{");
+  await assert.rejects(start(), /Cannot load Desktop provider/);
+  fs.writeFileSync(routing, JSON.stringify(example));
+  fs.chmodSync(routing, 0o666);
+  await assert.rejects(start(), /Cannot load Desktop provider/);
+});
+
+test("fresh profile renderer confirms absent routing before allowing native chat", async () => {
+  const context = { window: {}, URL, TextDecoder, Uint8Array, atob, Symbol, localStorage: preferenceStorage(),
+    readNativeCodexHome: async () => "/profile" };
+  vm.createContext(context);
+  vm.runInContext(applyRoutingPatch(routingFixture()).replace(/export\{Client\};$/u, ""), context);
+  const runtime = context.window.codexLinuxDesktopProviderRuntimeV1;
+  let entries = [], listingFails = false;
+  const client = { hostId: "local", enqueueRequest: async (method, params) => {
+    if (method === "fs/readFile") throw Error("read failed");
+    assert.equal(method, "fs/readDirectory");
+    assert.equal(params.path, "/profile");
+    if (listingFails) throw Error("listing failed");
+    return { entries };
+  } };
+  const start = () => runtime.route("thread/start", { model: "native-model" }, "local", client);
+  assert.equal((await start()).model, "native-model");
+  for (const fileName of ["desktop-model-providers.json", "desktop-models.json"]) {
+    entries = [{ fileName }];
+    await assert.rejects(start(), /Cannot load Desktop provider/);
+  }
+  entries = [];
+  listingFails = true;
+  await assert.rejects(start(), /Cannot load Desktop provider/);
+});

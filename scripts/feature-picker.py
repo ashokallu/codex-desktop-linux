@@ -331,6 +331,40 @@ def latest_package(repo_root: pathlib.Path, package_format: str) -> pathlib.Path
     return max(candidates, key=lambda path: path.stat().st_mtime_ns)
 
 
+def install_artifact_command(package: pathlib.Path, package_format: str) -> list[str]:
+    if package_format == "deb":
+        package = package.resolve()
+        try:
+            identity = subprocess.run(
+                ["dpkg-deb", "-f", str(package), "Package"],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                check=True,
+            ).stdout.strip()
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise SelectionError("Expected a Rosterloom Debian package.") from exc
+        if identity != PACKAGE_NAME:
+            raise SelectionError("Expected a Rosterloom Debian package.")
+
+    privilege: list[str] = []
+    if os.geteuid() != 0:
+        pkexec = shutil.which("pkexec")
+        if pkexec is None:
+            raise SelectionError(
+                "pkexec is required for privileged installation from the graphical installer"
+            )
+        privilege = [pkexec]
+
+    if package_format == "deb":
+        return [*privilege, "apt-get", "install", "--no-remove", "-y", str(package)]
+    if package_format == "rpm":
+        if shutil.which("dnf"):
+            return [*privilege, "dnf", "install", "-y", str(package)]
+        return [*privilege, "rpm", "-Uvh", str(package)]
+    return [*privilege, "pacman", "-U", "--noconfirm", str(package)]
+
+
 class SelectionModel:
     def __init__(self, features: dict[str, Feature], current: Iterable[str] = ()) -> None:
         self.features = dict(features)
@@ -1000,27 +1034,6 @@ def run_gtk_picker(
                     f"Command failed with exit code {status}: {' '.join(command)}"
                 )
 
-        def _install_artifact_command(
-            self, package: pathlib.Path, package_format: str
-        ) -> list[str]:
-            if os.geteuid() == 0:
-                privilege: list[str] = []
-            else:
-                pkexec = shutil.which("pkexec")
-                if pkexec is None:
-                    raise SelectionError(
-                        "pkexec is required for privileged installation from the graphical installer"
-                    )
-                privilege = [pkexec]
-
-            if package_format == "deb":
-                return [*privilege, "apt-get", "install", "-y", str(package.resolve())]
-            if package_format == "rpm":
-                if shutil.which("dnf"):
-                    return [*privilege, "dnf", "install", "-y", str(package)]
-                return [*privilege, "rpm", "-Uvh", str(package)]
-            return [*privilege, "pacman", "-U", "--noconfirm", str(package)]
-
         def _run_install(self) -> None:
             assert repo_root is not None
             assert config_path is not None
@@ -1047,7 +1060,7 @@ def run_gtk_picker(
                     f"Installing {package.name}",
                 )
                 self._run_process(
-                    self._install_artifact_command(package, package_format),
+                    install_artifact_command(package, package_format),
                     env,
                 )
                 GLib.idle_add(

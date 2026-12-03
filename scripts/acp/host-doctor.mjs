@@ -14,9 +14,10 @@
 
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { resolveToolLayout } from "./tool-layout.mjs";
@@ -47,10 +48,10 @@ async function readText(file) { try { return await readFile(file, "utf8"); } cat
 
 async function run(bin, args, { timeoutMs = 15_000, env = process.env } = {}) {
   try {
-    const { stdout, stderr } = await execFileAsync(bin, args, { timeout: timeoutMs, env, maxBuffer: 1 << 20 });
-    return { ok: true, out: `${stdout}${stderr}`.trim() };
-  } catch (error) {
-    return { ok: false, out: `${error.stdout ?? ""}${error.stderr ?? ""}`.trim() || error.message };
+    const { stdout } = await execFileAsync(bin, args, { timeout: timeoutMs, env, maxBuffer: 1 << 20 });
+    return { ok: true, out: stdout.trim() };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -90,34 +91,52 @@ export function summarizeCredentialTypes(value) {
 // `scope` narrows the expiry search to the subtree the ACP route actually
 // reads (Claude's file also stores unrelated MCP tokens that may be long
 // expired); the whole file is still summarised for entry types.
-async function credentialFile(section, label, file, { required = true, expiryGateMinutes = null, scope = (parsed) => parsed } = {}) {
-  let info;
-  try { info = await stat(file); } catch {
-    (required ? fail : warn)(section, label, `${file} is absent; log in with the harness on this machine`);
-    return null;
+async function credentialFileInfo(section, label, file) {
+  try {
+    const entry = await lstat(file);
+    const info = entry.isSymbolicLink() ? await stat(file).catch(() => null) : entry;
+    if (info?.isFile()) return info;
+    fail(section, label, "configured credential path does not resolve to a regular file");
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      warn(section, label, "optional credential file absent; sign in with the harness if needed");
+    } else {
+      fail(section, label, "could not inspect the configured credential file");
+    }
+  }
+  return null;
+}
+
+async function credentialFile(section, label, file, { expiryGateMinutes = null, scope = (parsed) => parsed } = {}) {
+  const info = await credentialFileInfo(section, label, file);
+  if (!info) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(await readFile(file, "utf8"));
+  } catch {
+    fail(section, label, "could not read the configured credential file as JSON");
+    return;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    fail(section, label, "configured credential JSON must be an object");
+    return;
   }
   const mode = info.mode & 0o777;
   const ageHours = Math.round((Date.now() - info.mtimeMs) / 3_600_000);
   const details = [`mode ${mode.toString(8)}`, `modified ${ageHours} h ago`];
-  let parsed = null;
-  const text = await readText(file);
-  if (text !== null) { try { parsed = JSON.parse(text); } catch { details.push("not JSON"); } }
   let status = "PASS";
   if (mode & 0o077) { status = "WARN"; details.push("readable by group or others; expected 0600"); }
-  if (parsed !== null) {
-    const types = summarizeCredentialTypes(parsed);
-    if (types.length && types.length <= 12) details.push(`entries ${types.join(", ")}`);
-    const expiry = earliestExpiry(scope(parsed) ?? parsed);
-    if (expiry !== null) {
-      details.push(`earliest expiry ${expiry.at} (${expiry.minutesLeft} min)`);
-      if (expiry.minutesLeft <= 0) { status = "FAIL"; details.push("expired: the route fails identity-closed until the harness refreshes it"); }
-      else if (expiryGateMinutes !== null && expiry.minutesLeft <= expiryGateMinutes) {
-        status = "WARN"; details.push(`inside the route's ${expiryGateMinutes}-minute gate; refresh or wait for the harness to renew`);
-      }
+  const types = summarizeCredentialTypes(parsed);
+  if (types.length && types.length <= 12) details.push(`entries ${types.join(", ")}`);
+  const expiry = earliestExpiry(scope(parsed));
+  if (expiry !== null) {
+    details.push(`earliest expiry ${expiry.at} (${expiry.minutesLeft} min)`);
+    if (expiry.minutesLeft <= 0) { status = "FAIL"; details.push("expired: the route fails identity-closed until the harness refreshes it"); }
+    else if (expiryGateMinutes !== null && expiry.minutesLeft <= expiryGateMinutes) {
+      status = "WARN"; details.push(`inside the route's ${expiryGateMinutes}-minute gate; refresh or wait for the harness to renew`);
     }
   }
   record(section, label, status, details.join("; "));
-  return parsed;
 }
 
 async function hostSection() {
@@ -192,7 +211,7 @@ async function credentialsSection(featureDir) {
   await credentialFile("credentials", "grok ~/.grok/auth.json", path.join(HOME, ".grok/auth.json"), { expiryGateMinutes: 5 });
   await credentialFile("credentials", "pi ~/.pi/agent/auth.json", path.join(HOME, ".pi/agent/auth.json"), { expiryGateMinutes: 10 });
   const db = path.join(HOME, ".local/share/opencode/opencode.db");
-  if (!existsSync(db)) { fail("credentials", "opencode ~/.local/share/opencode/opencode.db", "absent; run opencode auth login"); return; }
+  if (!await credentialFileInfo("credentials", "opencode ~/.local/share/opencode/opencode.db", db)) return;
   // Only provider id, active flag, credential type, and expiry leave the database.
   const { resolveSystemExecutable } = await import(pathToFileURL(path.join(featureDir, 'host-system-runtime.mjs')).href);
   let sqlite;
@@ -200,9 +219,13 @@ async function credentialsSection(featureDir) {
   catch { warn('credentials', 'opencode credential table', 'trusted system sqlite3 is unavailable'); return; }
   const rows = await run(sqlite, ["-init", "/dev/null", "-readonly", "-json", db,
     "select integration_id as provider, active, json_extract(value,'$.type') as type, json_extract(value,'$.expires') as expires from credential order by integration_id;"]);
-  if (!rows.ok) { fail("credentials", "opencode credential table", rows.out.slice(0, 120)); return; }
-  let parsed = [];
-  try { parsed = rows.out ? JSON.parse(rows.out) : []; } catch { parsed = []; }
+  if (!rows.ok) { fail("credentials", "opencode credential table", "could not read the configured OpenCode database"); return; }
+  let parsed;
+  try { parsed = rows.out ? JSON.parse(rows.out) : []; } catch { /* Invalid output is checked below. */ }
+  if (!Array.isArray(parsed) || parsed.some(row => typeof row?.provider !== "string")) {
+    fail("credentials", "opencode credential table", "invalid result from the configured OpenCode database");
+    return;
+  }
   const summary = parsed.map((row) => {
     const expiry = typeof row.expires === "number" && row.expires > 0 ? Math.round((row.expires - Date.now()) / 60_000) : null;
     return `${row.provider}:${row.type ?? "?"}${row.active ? "" : ":inactive"}${expiry === null ? "" : expiry <= 0 ? ":expired" : `:${expiry}min`}`;
@@ -212,32 +235,64 @@ async function credentialsSection(featureDir) {
   const notes = [];
   if (expired.length) notes.push(`${expired.map((r) => r.provider).join(", ")} expired: that OAuth route drops from the OpenCode catalog until \`opencode auth login\` refreshes it`);
   if (closing.length) notes.push(`${closing.map((r) => r.provider).join(", ")} inside the 5-minute OAuth gate`);
-  (notes.length ? warn : pass)("credentials", "opencode credential table", `${summary.join(", ") || "empty"}${notes.length ? `; ${notes.join("; ")}` : ""}`);
+  (expired.length ? fail : notes.length ? warn : pass)("credentials", "opencode credential table", `${summary.join(", ") || "empty"}${notes.length ? `; ${notes.join("; ")}` : ""}`);
 }
 
-async function routerSection(featureDir) {
+const optionalAgentStates = new Set([
+  "cli-missing", "adapter-missing", "server-missing", "auth-required",
+  "model-discovery-required", "paused", "project-check-required",
+]);
+
+function agentPending(agent) {
+  return agent.status === "startup-pending" || (agent.kind === "opencode" && agent.eligible !== true &&
+    /OpenCode (?:selected )?route readiness check is (?:still )?pending/.test(agent.reason ?? ""));
+}
+
+async function routerSection(featureDir, coreDir) {
   let router;
   try {
     const { createAcpChildTaskRouter } = await import(pathToFileURL(path.join(featureDir, "host-runtime.mjs")).href);
-    router = await createAcpChildTaskRouter({ featureDir, readOnlyDiagnostics: true });
+    router = await createAcpChildTaskRouter({ featureDir, coreDir, readOnlyDiagnostics: true });
   } catch (error) { fail("router", "createAcpChildTaskRouter", error instanceof Error ? error.message : String(error)); return; }
   try {
     if (!router.available) { fail("router", "availability", router.reason ?? "unavailable"); return; }
-    const inventory = await router.route("eligibleAgents", {});
-    for (const agent of inventory?.json?.agents ?? []) {
-      const status = agent.status ?? "unknown";
-      const level = agent.eligible ? "PASS" : status === "model-discovery-required" ? "PASS" : "FAIL";
-      record("router", agent.kind, level, `${status}${agent.reason ? `: ${agent.reason}` : ""}`.slice(0, 220),
-        { ownerConnect: agent.ownerConnect?.phase ?? null });
+    let inventory, pending;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await delay(500);
+      const response = await router.route("eligibleAgents", {});
+      inventory = response?.json;
+      if (response?.ok !== true || !Array.isArray(inventory?.agents) ||
+          inventory.agents.some(agent => typeof agent?.kind !== "string" || typeof agent.status !== "string")) {
+        fail("router", "inventory", "could not read agent eligibility from the selected router");
+        return;
+      }
+      pending = inventory.startupPending === true || inventory.agents.some(agentPending);
+      if (!pending) break;
     }
+    if (pending) warn("router", "inventory", "readiness is still pending after the diagnostic observation window");
+    for (const agent of inventory.agents) {
+      const { status } = agent;
+      const waiting = agentPending(agent) || (pending && status === "ready" && agent.eligible === true);
+      const level = waiting || optionalAgentStates.has(status) ? "WARN" :
+        agent.eligible === true && status === "ready" ? "PASS" : "FAIL";
+      const detail = waiting ? "startup-pending: current readiness is not settled" :
+        `${status}${agent.reason ? `: ${agent.reason}` : ""}`.slice(0, 220);
+      record("router", agent.kind, level, detail,
+        { ownerConnect: pending ? null : agent.ownerConnect?.phase ?? null });
+    }
+  } catch {
+    fail("router", "inventory", "could not read agent eligibility from the selected router");
   } finally {
-    try { const done = await router.shutdown(); (done?.confirmedEmpty ? pass : warn)("router", "shutdown", done?.confirmedEmpty ? "clean" : JSON.stringify(done).slice(0, 160)); } catch {}
+    let confirmed = false;
+    try { confirmed = (await router.shutdown())?.confirmedEmpty === true; } catch { /* Unconfirmed cleanup fails below. */ }
+    if (confirmed) pass("router", "shutdown", "clean");
+    else fail("router", "shutdown", "diagnostic router cleanup could not be confirmed");
   }
 }
 
 async function main() {
   const options = parseArgs(layout.argv);
-  const report = { featureDir: layout.featureDir, layout: layout.layout, startedAt: new Date().toISOString(), checks };
+  const report = { featureDir: layout.featureDir, coreDir: layout.coreDir, layout: layout.layout, startedAt: new Date().toISOString(), checks };
   await hostSection();
   await nodeSection();
   let systemResolverAvailable = false;
@@ -252,19 +307,20 @@ async function main() {
     await systemBinariesSection(layout.featureDir);
     await harnessSection(layout.featureDir);
     await credentialsSection(layout.featureDir);
-    if (options.router) await routerSection(layout.featureDir);
+    if (options.router) await routerSection(layout.featureDir, layout.coreDir);
   }
   const failures = checks.filter((c) => c.status === "FAIL").length;
   const warnings = checks.filter((c) => c.status === "WARN").length;
   if (options.json) { process.stdout.write(`${JSON.stringify({ ...report, failures, warnings })}\n`); }
   else {
     process.stdout.write(`feature: ${report.featureDir} (${report.layout} layout)\n`);
+    process.stdout.write(`core: ${report.coreDir}\n`);
     let section = null;
     for (const check of checks) {
       if (check.section !== section) { section = check.section; process.stdout.write(`\n[${section}]\n`); }
       process.stdout.write(`  ${check.status.padEnd(4)} ${check.name.padEnd(42)} ${check.detail}\n`);
     }
-    process.stdout.write(`\n${failures} FAIL, ${warnings} WARN. Nothing above is a secret; PASS with model-discovery-required is normal before the panel's first refresh.\n`);
+    process.stdout.write(`\n${failures} FAIL, ${warnings} WARN. Check warnings before enabling an optional agent.\n`);
   }
   process.exitCode = failures ? 1 : 0;
 }

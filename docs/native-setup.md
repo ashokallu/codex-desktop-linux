@@ -17,6 +17,12 @@ steps. They prepare Rust, the source-pinned CLI, and the scope gate in one
 shell. After you have a Debian artifact, run `make install`. It verifies the
 local package identity and lets APT resolve runtime dependencies.
 
+For a clean checkout, use the [step-by-step guide](build-ubuntu-24.04.md).
+`make install-native` does not prepare the pinned CLI or scope gate, and does
+not stop to record helper inputs. Use it only after that preparation, or with a
+configuration that needs neither. This also applies to the examples below and
+to the wizard's native installation prompt.
+
 The build uses the configuration from `CODEX_LINUX_FEATURES_CONFIG` or
 `features.json`, then falls back to the committed release profile and
 example configuration in that order.

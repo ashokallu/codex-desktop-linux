@@ -58,7 +58,22 @@ function createMainRuntime({ stateDir, codexHome } = {}) {
     rpc: async (method, input, client) => {
       if (method === "codex-home" && input?.params?.hostId === "local") return { codexHome: home };
       if (method === "read-file" && input?.params?.hostId === "local" && client?.hostId === "local") {
-        return { contents: fs.readFileSync(input.params.path, "utf8") };
+        const file = input.params.path;
+        let fd;
+        try {
+          fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+          const info = fs.fstatSync(fd);
+          if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) || info.size > 65536) {
+            throw Error("Unsafe Desktop provider configuration");
+          }
+          return { contents: fs.readFileSync(fd, "utf8") };
+        } catch (error) {
+          if (error.code !== "ENOENT" || fs.lstatSync(file, { throwIfNoEntry: false }) ||
+              fs.lstatSync(path.join(home, "desktop-models.json"), { throwIfNoEntry: false })) throw error;
+          return { absent: true };
+        } finally {
+          if (fd !== undefined) fs.closeSync(fd);
+        }
       }
       throw Error("Desktop provider file access is unavailable");
     },

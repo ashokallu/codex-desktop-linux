@@ -15,8 +15,13 @@ Rosterloom 是 OpenAI 官方 Linux ChatGPT 桌面应用的独立社区发行版�
 ```bash
 git clone https://github.com/ashokallu/codex-desktop-linux.git
 cd codex-desktop-linux
+git switch --detach "<reviewed tag or full commit>"
 bash scripts/install-deps.sh
 ```
+
+请将占位符替换为维护者公布的已审核发布标签或完整提交。公开的 `main` 可能早于本源代码。若已有经审核的检出目录，可跳过克隆，并[核对提交](docs/build-ubuntu-24.04.md#2-get-the-source)。构建需要 Node.js 22.12 或更新版本；若 PATH 中已有兼容的 `node`、`npm` 和 `npx`，依赖脚本会直接使用它们。脚本通过 APT 的 `--no-remove` 安装软件包，需要移除软件包时会停止。若当前 Node.js 版本较低，请先阅读[处理步骤（英文）](docs/build-ubuntu-24.04.md#3-install-the-prerequisites)。
+
+首次构建请按[Ubuntu 24.04 分步指南（英文）](docs/build-ubuntu-24.04.md)操作。无需安装 ACP 代理或预构建的 Rosterloom 软件包。
 
 在同一个 shell 中按照[发布配置准备步骤](docs/build-and-packaging.md#prepare-the-release-profile)选择固定的 Rust 工具链，构建固定源码版本的 CLI 和 ACP scope gate，并保留步骤中指定的摘要与源码提交变量。然后运行 `make build-app`。
 
@@ -33,6 +38,9 @@ make install
 
 ## 配置与文档
 
+- [Ubuntu 24.04 分步构建指南（英文）](docs/build-ubuntu-24.04.md)
+- [Rosterloom 新增功能概览（英文）](docs/feature-overview.md) · [原始 PDF](https://drive.google.com/file/d/12Ts6Hza8m-fdKcZRn5_NVoEPlI7ZP6F6/view)
+- [架构（英文）](docs/architecture.md)
 - [如何构建和打包](docs/build-and-packaging.md)
 - [维护工作流程](docs/maintainer-workflows.md)
 - [本机设置与功能选择](docs/native-setup.md)

@@ -26,7 +26,7 @@ Your main chat uses OpenAI's Codex harness in that desktop app. This independent
 fork distributes wrapper source and original artwork. [Upstream community
 wrapper](https://github.com/ilysenko/codex-desktop-linux) · [License](#license)
 
-[Get started on Ubuntu](#install) · [How Rosterloom works](docs/how-rosterloom-works.md) · [Explore the optional features](#what-you-can-add)
+[Get started on Ubuntu](#install) · [Step-by-step build guide](docs/build-ubuntu-24.04.md) · [What Rosterloom adds](docs/feature-overview.md) · [How Rosterloom works](docs/how-rosterloom-works.md) · [Explore the optional features](#what-you-can-add)
 
 ## Install
 
@@ -34,21 +34,34 @@ wrapper](https://github.com/ilysenko/codex-desktop-linux) · [License](#license)
 
 ### Build and launch on Ubuntu 24.04
 
+**Building for the first time?** Follow the
+[step-by-step Ubuntu 24.04 guide](docs/build-ubuntu-24.04.md). It starts with a
+build that needs no agent CLIs or provider credentials, then covers the release
+profile, package checks, installation, rollback and common errors. The summary
+below covers the release profile.
+
 Start with Git installed (`sudo apt install git` if needed), then clone the fork.
 
 ```sh
 git clone https://github.com/ashokallu/codex-desktop-linux.git
 cd codex-desktop-linux
+git switch --detach "<reviewed tag or full commit>"
 ```
+
+Replace the placeholder with the reviewed release tag or commit that the
+maintainer announces. Do not build the default branch by assumption: public
+`main` can be older than this source. If you already have the reviewed
+checkout, skip the clone and [check its commit](docs/build-ubuntu-24.04.md#2-get-the-source).
 
 Set up Rustup if the pinned Rust toolchain is absent. Review the
 [build prerequisites](docs/build-and-packaging.md#prerequisites) before
 running the dependency script. If you manage all prerequisites yourself,
 skip the next command. On Ubuntu, the dependency script uses
-elevated privileges to install system packages and writes the NodeSource APT
-key and source list. If it finds `node` on its PATH and the active major
-version is below 20, it asks APT to remove `nodejs`, `npm` and `libnode-dev`
-without prompting before installing Node.js from NodeSource.
+elevated privileges to install system packages. It reuses Node.js 22.12 or newer
+when `npm` and `npx` are also on PATH. Otherwise it adds the NodeSource APT key
+and source list and installs Node.js from there. It uses APT's `--no-remove`, so
+it stops instead of removing packages. If your current Node.js is older, read
+[the Node.js steps](docs/build-ubuntu-24.04.md#3-install-the-prerequisites) first.
 
 ```sh
 bash scripts/install-deps.sh
@@ -56,11 +69,21 @@ bash scripts/install-deps.sh
 
 Build from the repository root. Use a disk-backed cache for temporary files.
 A fresh checkout uses the [27-feature release profile](linux-features/features.release.json),
-including the ACP agent panel. Prepare the source-pinned CLI and ACP helper,
-then run `make build-app` in the same shell. Keep the recorded build inputs
-exported. Follow the [release build steps](docs/build-and-packaging.md#prepare-the-release-profile)
-then [record the complete helper set](docs/build-and-packaging.md#record-helper-inputs-and-package)
-before managed packaging.
+including the ACP agent panel. From a clean checkout, the order matters. Do all
+of it in one shell:
+
+1. Install Rustup, run `install-deps.sh`, then select Rust 1.99.1.
+2. Run `make inspect-upstream` to check the signed package and patches.
+3. [Build the pinned CLI and the ACP scope gate](docs/build-and-packaging.md#prepare-the-release-profile), then export their recorded digests.
+4. Run `make build-app`.
+5. [Record the complete helper set](docs/build-and-packaging.md#record-helper-inputs-and-package).
+6. Run `make deb`, check the package, then install it.
+
+`make deb` only packages an existing `codex-app/`. `make install-native` builds,
+packages and installs in one go, without a stop for step 5. Use neither as the
+first command in a clean checkout. The [step-by-step guide](docs/build-ubuntu-24.04.md)
+has every command. You need no ACP agent CLI or adapter and no prebuilt
+Rosterloom package.
 
 <a id="use-an-already-downloaded-official-package"></a>
 <a id="core-distribution"></a>
@@ -84,7 +107,8 @@ Your desktop’s default URI handler determines which app opens a shared link.
 On Ubuntu, install the locally built Debian package for the first launch.
 It declares the runtime dependencies for APT and includes an AppArmor profile
 that allows `/opt/rosterloom/ChatGPT` to create user namespaces for the
-Chromium sandbox. Choose how to handle updates before packaging.
+Chromium sandbox. Finish `make build-app` and record the helpers first. Then
+choose how to handle updates.
 
 - **Manual updates.** Run `make deb PACKAGE_WITH_UPDATER=0` to omit the updater.
 - **Default package.** Run `make deb` with Cargo and rustc available. On a
@@ -126,6 +150,8 @@ install the native app. To save only your choices in
 and native installation prompts. Apply changes by rebuilding. Some selections
 need native helpers. The native installation guide covers building these and
 explains the combined build, package and install command, `make install-native`.
+With the release profile, answer **No** to native installation in a clean
+checkout and follow the [build order](docs/build-ubuntu-24.04.md#release-profile-build).
 [Feature catalog](linux-features/) · [Configuration guide](linux-features/README.md) ·
 [Native setup](docs/native-setup.md)
 
@@ -179,6 +205,21 @@ check the system clock and network access before retrying.
 [Report an issue](https://github.com/ashokallu/codex-desktop-linux/issues)
 
 ## Project documentation
+
+**Understand the app**
+
+- [What Rosterloom adds](docs/feature-overview.md) explains the fork's features. It is based on the author's [three-page feature brief (PDF)](https://drive.google.com/file/d/12Ts6Hza8m-fdKcZRn5_NVoEPlI7ZP6F6/view).
+- [How Rosterloom works](docs/how-rosterloom-works.md) follows the app from the signed package to runtime.
+- [Architecture](docs/architecture.md) describes the main components.
+- [Access modes and sandbox](docs/acp-access-and-sandbox.md), [Linux computer use](docs/linux-computer-use.md) and the [batch runner](docs/agent-controller.md) explain individual areas.
+
+**Build and run it**
+
+- [Build on Ubuntu 24.04](docs/build-ubuntu-24.04.md) is the detailed source build guide.
+- [Build and packaging](docs/build-and-packaging.md) is the reference for targets, variables and formats.
+- [Local data](docs/local-data-and-first-install.md) lists what the app stores and where.
+
+**Work on it**
 
 - [Contributing](CONTRIBUTING.md) covers changes, reviews and source-checkout agent setup.
 - [Maintainer workflows](docs/maintainer-workflows.md) covers release checks and evidence.

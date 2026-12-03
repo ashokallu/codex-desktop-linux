@@ -543,6 +543,10 @@ function acpWorkbenchComponentFactory(jsxRuntime, React) {
     var surface = source.surface || nested.surface || tabProps.surface || null;
     var requestPath = source.requestPath || nested.requestPath || tabProps.requestPath || null;
     var draft = source.draft === true || nested.draft === true || tabProps.draft === true;
+    var draftCouncil = draft && surface === "council";
+    var closeStaleDraft = draftCouncil
+      ? source.closeStaleDraft || nested.closeStaleDraft || tabProps.closeStaleDraft
+      : source.closeStaleDraft;
     var hostRef = React.useRef(null);
     var releaseRef = React.useRef(null);
     var openRef = React.useRef(null);
@@ -553,6 +557,8 @@ function acpWorkbenchComponentFactory(jsxRuntime, React) {
       var releaseStatus = null;
       var composerEvents = node.ownerDocument;
       var pendingPath = null;
+      var disposed = false;
+      var staleCloseQueued = false;
       var skip = function () { return !releaseRef.current && !openRef.current; };
       // A tab the user closed must stay closed until a fresh explicit open:
       // if the closed stamp is still standing and this mount carries no
@@ -579,9 +585,22 @@ function acpWorkbenchComponentFactory(jsxRuntime, React) {
           return;
         }
         if (mounted.stale) {
-          helper?.markClosed?.(threadId, surface);
-          releaseStatus = helper?.reportSurface(threadId, surface, mounted.error);
-          if (typeof props.closeStaleDraft === "function") queueMicrotask(props.closeStaleDraft);
+          if (draftCouncil) {
+            // The composer can change again before the native close runs.
+            // Keep listening, and let the tab owner recheck before removal.
+            composerEvents.addEventListener?.("codex-acp-draft-change", onComposerReady);
+            if (!staleCloseQueued && typeof closeStaleDraft === "function") {
+              staleCloseQueued = true;
+              queueMicrotask(function () {
+                staleCloseQueued = false;
+                if (!disposed && !releaseRef.current) closeStaleDraft();
+              });
+            }
+          } else {
+            helper?.markClosed?.(threadId, surface);
+            releaseStatus = helper?.reportSurface(threadId, surface, mounted.error);
+            if (typeof closeStaleDraft === "function") queueMicrotask(closeStaleDraft);
+          }
           return;
         }
         releaseStatus = helper?.reportSurface(threadId, surface, mounted.error);
@@ -593,7 +612,7 @@ function acpWorkbenchComponentFactory(jsxRuntime, React) {
       function onComposerReady() {
         if (!releaseRef.current) { mountNow(pendingPath); return; }
         var activeDraft = globalThis.__codexLinuxAcpTurnPicker?.getDraftWorkbenchId?.();
-        if (!activeDraft || activeDraft === threadId) return;
+        if (activeDraft === threadId || (!activeDraft && !draftCouncil)) return;
         releaseRef.current();
         releaseRef.current = null;
         openRef.current = null;
@@ -621,6 +640,7 @@ function acpWorkbenchComponentFactory(jsxRuntime, React) {
       if (typeof globalThis.addEventListener === "function")
         globalThis.addEventListener("codex-acp-workbench-open", onOpenRequest);
       return function () {
+        disposed = true;
         try {
           composerEvents.removeEventListener?.("codex-acp-draft-change", onComposerReady);
           if (typeof globalThis.removeEventListener === "function")

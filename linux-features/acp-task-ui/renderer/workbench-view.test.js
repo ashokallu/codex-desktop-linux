@@ -404,19 +404,22 @@ for (const draft of [true, false]) test(
     globalThis.sessionStorage = fakeStorage();
     globalThis.__codexLinuxAcpWorkbenchV1 = acpWorkbenchRuntimeFactory();
   let nativeCloses = 0;
-    components.council({ threadId: "older-draft", surface: "council", draft: true, closeStaleDraft: () => { nativeCloses++; } }).props.ref(node);
+    components.council({ tab: { props: {
+      threadId: "older-draft", surface: "council", draft: true,
+      closeStaleDraft: () => { nativeCloses++; },
+    } } }).props.ref(node);
     const cleanupOlder = effects.shift()();
   await Promise.resolve();
   assert.equal(nativeCloses, 1);
     assert.equal(node.textContent, "", "stale draft tab closes instead of persisting the earlier-draft warning");
     assert.equal(mounts, 1, "stale draft surface does not mount");
-    assert.ok(globalThis.__codexLinuxAcpWorkbenchV1.readClosed("older-draft", "council") > 0,
-      "stale draft tab is marked closed for reopen from the current chat");
+    assert.equal(globalThis.__codexLinuxAcpWorkbenchV1.readClosed("older-draft", "council"), 0,
+      "stale removal does not record an intentional close");
     cleanupOlder();
-    // A remount with the same stale identity stays empty until a fresh explicit open.
+    // A remount with the stale identity cannot mount the current draft's picker.
     components.council({ threadId: "older-draft", surface: "council", draft: true }).props.ref(node);
     const cleanupStaleAgain = effects.shift()();
-    assert.equal(node.textContent, "", "stale remount stays closed");
+    assert.equal(node.textContent, "", "stale remount stays empty");
     assert.equal(mounts, 1, "stale remount does not mount the picker");
     cleanupStaleAgain();
     delete globalThis.__codexLinuxAcpWorkbenchV1;
@@ -424,6 +427,63 @@ for (const draft of [true, false]) test(
   } finally {
     delete globalThis.__codexLinuxAcpTurnPicker;
   }
+});
+
+test("an open draft Council restores after switching to a saved chat and back", async () => {
+  const draftId = "draft";
+  let activeDraft = draftId;
+  let mounts = 0;
+  let releases = 0;
+  const runtime = acpWorkbenchRuntimeFactory();
+  const React = { useRef: current => ({ current }), useEffect(effect) { this.effect = effect; } };
+  const jsx = (type, props) => ({ type, props });
+  const document = Object.assign(new EventTarget(), { createElement: fakeElement });
+  const node = { ownerDocument: document, appendChild() {}, textContent: "" };
+  const composerChanged = () => document.dispatchEvent(new Event("codex-acp-draft-change"));
+  await withGlobals({
+    sessionStorage: fakeStorage(),
+    __codexLinuxAcpWorkbenchV1: runtime,
+    __codexLinuxAcpTurnPicker: {
+      getDraftWorkbenchId: () => activeDraft,
+      mountTaskPicker(id) {
+        assert.equal(id, draftId);
+        mounts++;
+        return () => { releases++; };
+      },
+    },
+  }, async () => {
+    const components = acpWorkbenchComponentFactory({ jsx }, React);
+    let nativeCloses = 0;
+    const element = components.council({
+      threadId: draftId, surface: "council", draft: true,
+      closeStaleDraft() { nativeCloses++; },
+    });
+    element.props.ref(node);
+    const cleanup = React.effect();
+    try {
+      assert.equal(mounts, 1);
+      activeDraft = null;
+      composerChanged();
+      activeDraft = draftId;
+      composerChanged();
+      composerChanged();
+      assert.equal(mounts, 2, "the retained Workbench tab mounts the returning draft once");
+      assert.equal(releases, 1);
+      assert.equal(node.textContent, "");
+
+      activeDraft = "replacement";
+      composerChanged();
+      activeDraft = draftId;
+      composerChanged();
+      await Promise.resolve();
+      assert.equal(mounts, 3, "an intervening composer does not strand the returning draft");
+      assert.equal(releases, 2);
+      assert.equal(nativeCloses, 0);
+      assert.equal(runtime.readClosed(draftId, "council"), 0);
+    } finally {
+      cleanup();
+    }
+  });
 });
 
 test("the Workbench tab component reports a surface that is not ready", () => {

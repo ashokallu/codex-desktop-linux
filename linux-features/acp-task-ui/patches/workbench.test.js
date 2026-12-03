@@ -37,15 +37,21 @@ const ACTION_BODY = '{exports.runWindowsTabsOpen=({runWindowsTabsOpen:function r
   'let visible=chosen??ctx.sourceThreadId??fallback;let executor=ctx.sourceExecutorTarget;' +
   'if("file"===q.type&&null!=executor){return "file"}return "ordinary"}}).runWindowsTabsOpen}';
 
-test("the native draft council and reminders routes is scoped to the visible unsent composer", () => {
+test("the native draft route restores Council tabs while keeping opens scoped to the visible composer", () => {
   const body = ACTION_BODY.replace('let executor=',
     'if(null==visible||null==fallback)throw Error("windows.tabs.open requires a visible thread");let executor=');
   const source = patchOpenAction(actionModule(body), TAB_MANAGER);
   const entries = new Map();
-  const right = { tabById$: {} };
+  const closed = [];
+  const right = { tabById$: {}, closeTab(owner, id, options) {
+    assert.equal(options.recordCloseUndo, false);
+    const record = owner.get(right.tabById$, id);
+    record.onClose();
+    entries.delete(id);
+  } };
   const tabs = { right, open(scope, type, options) {
     assert.equal(type.isAvailable(scope), true);
-    entries.set(options.id, { type, props: options.props });
+    entries.set(options.id, { type, props: options.props, onClose: options.onClose });
   } };
   let activeDraft = "draft-binding";
   const requests = new Map();
@@ -53,6 +59,10 @@ test("the native draft council and reminders routes is scoped to the visible uns
     [REQUESTS_GLOBAL]: requests,
     [COMPONENT_GLOBAL]: { council() {}, reminders() {} },
     __codexLinuxAcpTurnPicker: { getDraftWorkbenchId: () => activeDraft },
+    __codexLinuxAcpWorkbenchV1: {
+      announceOpen() {}, watchSurface() {},
+      markClosed: (...args) => closed.push(args),
+    },
   };
   const exports = {};
   new Function("m", "exports", "req", "globalThis", "fallback", source.slice(1, -1))({}, exports, () => tabs, runtime, null);
@@ -76,16 +86,27 @@ test("the native draft council and reminders routes is scoped to the visible uns
   assert.equal(reminderTab.type.getTitle(), "Draft reminders");
   assert.equal(reminderTab.props.draft, true);
   assert.equal(reminderTab.type.isVisible(saved), false);
+  const originalDraft = activeDraft;
+  activeDraft = null;
+  assert.equal(type.isAvailable(scope), true, "the restored Council can mount before its composer");
+  assert.equal(type.isVisible(scope), true);
+  props.closeStaleDraft();
+  assert.equal(entries.has(opened.tabId), true, "a missing composer is a transient state");
+  activeDraft = originalDraft;
   assert.throws(() => exports.runWindowsTabsOpen(request(":codex-draft-reminders:wrong-route"), { scope: saved }), /draft is unavailable/);
 
   assert.throws(() => exports.runWindowsTabsOpen(request(":codex-acp-council:wrong-route"), { scope: saved }), /draft is unavailable/);
   activeDraft = "new-draft";
-  assert.equal(type.isVisible(scope), false);
+  assert.equal(type.isVisible(scope), true, "the obsolete Council can remove its native tab");
   assert.equal(reminderTab.type.isVisible(scope), false);
   assert.throws(() => exports.runWindowsTabsOpen(request(":codex-acp-council:stale-draft"), { scope }), /draft is unavailable/);
   assert.throws(() => exports.runWindowsTabsOpen(request(":codex-acp-activity:unsupported"), { scope }), /requires a visible thread/);
   assert.throws(() => exports.runWindowsTabsOpen({ target: { type: "file", path: "regular-file" } }, { scope }), /requires a visible thread/);
   assert.equal(entries.size, 2);
+  props.closeStaleDraft();
+  assert.equal(entries.has(opened.tabId), false);
+  assert.equal(entries.has(reminders.tabId), true, "stale Council cleanup removes only its own tab");
+  assert.equal(closed.length, 0, "stale removal leaves first-send handoff eligible");
 });
 
 // The current upstream builds the right-hand panel by invoking a panel factory

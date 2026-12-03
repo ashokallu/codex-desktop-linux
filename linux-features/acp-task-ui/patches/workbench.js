@@ -254,8 +254,9 @@ function patchOpenAction(mod, tabManager) {
 // The block that turns an ACP pseudo path into a native Workbench tab.
 function buildOpenBlock({ t, s, threadId: nativeThreadId, requireName, tabManager, draft = false }) {
   const threadId = draft ? "__codexAcpRequest.threadId" : nativeThreadId;
+  const draftScope = '__codexAcpOwner=>["home","new-thread-panel"].includes(__codexAcpOwner?.value?.routeKind)';
   const sameOwner = draft
-    ? `__codexAcpOwner=>["home","new-thread-panel"].includes(__codexAcpOwner?.value?.routeKind)&&` +
+    ? `__codexAcpOwner=>__codexAcpDraftScope(__codexAcpOwner)&&` +
       `globalThis.__codexLinuxAcpTurnPicker?.getDraftWorkbenchId?.()===${threadId}`
     : `__codexAcpOwner=>{let __codexAcpVal=__codexAcpOwner?.value;if(!__codexAcpVal||typeof __codexAcpVal!=="object")return!1;` +
       `let __codexAcpRouteVal=__codexAcpVal.routeKind==="client-local-thread"?__codexAcpVal.clientThreadId:` +
@@ -274,7 +275,8 @@ function buildOpenBlock({ t, s, threadId: nativeThreadId, requireName, tabManage
     `let __codexAcpShared=__codexAcpPath=>{try{let __codexAcpRaw=globalThis.localStorage?.getItem(${JSON.stringify(SHARED_REQUEST_PREFIX)}+__codexAcpPath);return __codexAcpRaw?JSON.parse(__codexAcpRaw):null}catch{return null}},` +
     `__codexAcpRequest=__codexAcpSurface?(__codexAcpRequests?.get(${t}.path)??__codexAcpShared(${t}.path)):null;` +
     (draft
-      ? `if((__codexAcpSurface==="council"||__codexAcpSurface==="reminders")&&__codexAcpRequest?.draft===true){` +
+      ? `let __codexAcpDraftScope=${draftScope},__codexAcpClosingStaleCouncil=!1;` +
+        `if((__codexAcpSurface==="council"||__codexAcpSurface==="reminders")&&__codexAcpRequest?.draft===true){` +
         `if(typeof ${threadId}!=="string"||!${threadId}||!(${sameOwner})(${s}))throw Error("ACP workbench draft is unavailable.");`
       : `if(__codexAcpSurface){if(__codexAcpSurface==="reminders"||!__codexAcpRequest||__codexAcpRequest.draft===true||__codexAcpRequest.threadId!==${threadId})throw Error("ACP workbench request is unavailable.");`) +
     `let __codexAcpClosed=globalThis.__codexLinuxAcpWorkbenchClosedV1,__codexAcpClosedKey=${threadId}+":"+__codexAcpSurface,__codexAcpClosedAt=Math.max(__codexAcpClosed?.get(__codexAcpClosedKey)||0,(()=>{try{return Number(globalThis.sessionStorage?.getItem("__codexLinuxAcpWorkbenchClosedV1:"+__codexAcpClosedKey)||0)||0}catch{return 0}})());` +
@@ -289,14 +291,19 @@ function buildOpenBlock({ t, s, threadId: nativeThreadId, requireName, tabManage
     `if(!__codexAcpRecord){__codexAcpRecord={id:"codex-linux-acp-"+__codexAcpSurface+"-"+(__codexAcpRegistry.size+1)};__codexAcpRegistry.set(__codexAcpKey,__codexAcpRecord)}` +
     `let __codexAcpId=__codexAcpRecord.id,__codexAcpExisting=!!${s}.get(__codexAcpRight.tabById$,__codexAcpId),__codexAcpType=__codexAcpRecord.type;` +
     `if(!__codexAcpType||__codexAcpType.Component!==__codexAcpComponent){` +
-    `let __codexAcpSameChat=${sameOwner};` +
+    // The native tab must be able to mount while the draft composer reconnects.
+    // The renderer checks the exact identity before it mounts any Council content.
+    `let __codexAcpSameChat=${draft ? `__codexAcpSurface==="council"?__codexAcpDraftScope:(${sameOwner})` : sameOwner};` +
     `__codexAcpType=__codexAcpRecord.type={kind:"codex-linux-acp-"+__codexAcpSurface,Component:__codexAcpComponent,dropDestinations:["right"],` +
     `isAvailable:__codexAcpSameChat,isVisible:__codexAcpSameChat,getId:()=>__codexAcpId,getTitle:()=>__codexAcpTitles[__codexAcpSurface]}}` +
     `__codexAcpOpen(${s},__codexAcpType,{id:__codexAcpId,kind:__codexAcpType.kind,target:"right",` +
     `props:{threadId:${threadId},surface:__codexAcpSurface,requestPath:${t}.path${draft
-      ? `,draft:!0,closeStaleDraft:()=>{let __codexActiveDraft=globalThis.__codexLinuxAcpTurnPicker?.getDraftWorkbenchId?.();if(__codexActiveDraft&&__codexActiveDraft!==${threadId}&&${s}.get(__codexAcpRight.tabById$,__codexAcpId))__codexAcpRight.closeTab?.(${s},__codexAcpId,{recordCloseUndo:!1})}`
+      ? `,draft:!0,closeStaleDraft:()=>{let __codexActiveDraft=globalThis.__codexLinuxAcpTurnPicker?.getDraftWorkbenchId?.();` +
+        `if(!__codexActiveDraft||__codexActiveDraft===${threadId}||!${s}.get(__codexAcpRight.tabById$,__codexAcpId))return;` +
+        `try{__codexAcpClosingStaleCouncil=__codexAcpSurface==="council";__codexAcpRight.closeTab?.(${s},__codexAcpId,{recordCloseUndo:!1})}finally{__codexAcpClosingStaleCouncil=!1}}`
       : ""}},title:__codexAcpType.getTitle(),isClosable:!0,revealAndFocus:!0,` +
-    `onClose:()=>{try{globalThis.__codexLinuxAcpWorkbenchV1?.markClosed(${threadId},__codexAcpSurface)}catch{}}});` +
+    // Stale cleanup must not fence the old draft's first-send handoff.
+    `onClose:()=>{${draft ? "if(__codexAcpClosingStaleCouncil)return;" : ""}try{globalThis.__codexLinuxAcpWorkbenchV1?.markClosed(${threadId},__codexAcpSurface)}catch{}}});` +
     `if(!${s}.get(__codexAcpRight.tabById$,__codexAcpId))throw Error("ACP workbench could not be opened.");` +
     `__codexAcpRequests?.delete(${t}.path);` +
     `try{globalThis.localStorage?.removeItem(${JSON.stringify(SHARED_REQUEST_PREFIX)}+${t}.path)}catch{}` +

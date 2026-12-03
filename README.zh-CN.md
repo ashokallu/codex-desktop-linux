@@ -6,7 +6,7 @@
 
 Rosterloom 是 OpenAI 官方 Linux ChatGPT 桌面应用的独立社区发行版。本仓库仅发布源代码。构建时会验证 OpenAI 签名的稳定版软件包并提取其运行时。默认使用包含 ACP 的 [27 项功能发布配置](linux-features/features.release.json)。
 
-此前的测试使用 Ubuntu 24.04 amd64。本次候选版本仍需构建、安装与启动验证。arm64 和其他发行版尚未验证。Gentoo 与 Nix/NixOS 不受支持。
+本次预览版已在 Ubuntu 24.04 amd64 上完成构建、安装和冒烟测试。测试确认，关联项目后 OpenCode 可正常就绪，切回新对话时 Workbench 能恢复 ACP Council。arm64 和其他发行版尚未验证。Gentoo 与 Nix/NixOS 不受支持。
 
 ## 安装
 

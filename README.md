@@ -14,9 +14,10 @@ checkout each can access.
   English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.fa.md">فارسی</a>
 </p>
 
-**Source-only preview.** Prior maintainer testing used Ubuntu 24.04 on amd64.
-Build and launch checks for this release candidate are still pending on that
-platform. OpenAI publishes signed Linux packages for amd64 and arm64.
+**Source-only preview.** This preview was built, installed, and smoke-tested
+on Ubuntu 24.04 amd64. The smoke test confirmed OpenCode readiness after
+linking a project and ACP Council restoration in Workbench when returning
+to a new chat. OpenAI publishes signed Linux packages for amd64 and arm64.
 Rosterloom on arm64 and the inherited recipes for other distributions remain
 unverified. Gentoo and Nix/NixOS are unsupported.
 

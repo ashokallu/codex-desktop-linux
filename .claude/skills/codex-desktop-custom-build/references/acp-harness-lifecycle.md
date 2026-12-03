@@ -40,6 +40,12 @@ empty inventory.
    prompt-free capability and version checks for changed routes. Reconcile
    every changed version with the owning source pin and install guide.
    Record the before and after versions, channel, and verification result.
+4. Run the full-build controller preflight. It checks installed runtimes
+   against the source pins and queries their supported release channels
+   before app inspection or assembly. Resolve version drift, a broken
+   installed command, or an unavailable release check before proceeding.
+   Missing optional runtimes pass without a channel query. The standalone
+   Antigravity server is checked against its tested, checksum-pinned archive.
    Provider prompts require separate authorization.
 4. Start build preflight after verification and pin sync. If an updater
    changes an executable after inventory, refresh its evidence and verify

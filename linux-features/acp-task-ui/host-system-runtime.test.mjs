@@ -76,7 +76,54 @@ test('system executable discovery does not execute a writable mise shim', async 
   const other = path.join(home, '.local/share/mise/installs/fixture/2.0/bin');
   await mkdir(other, { recursive: true });
   await writeFile(path.join(other, 'fixture-mise-tool'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  await assert.rejects(resolveSystemExecutable('fixture-mise-tool', { home, env: { PATH: bin } }), /not found/);
+  await assert.rejects(resolveSystemExecutable('fixture-mise-tool', { home, env: { PATH: bin } }),
+    { code: 'SYSTEM_EXECUTABLE_AMBIGUOUS' });
+});
+
+test('OpenCode discovers an unambiguous mise Node npm binary without a shim on Desktop PATH', async t => {
+  const arch = { x64: 'x64', arm64: 'arm64' }[process.arch];
+  if (!arch) return t.skip('OpenCode native package fixture requires a supported architecture');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'system-opencode-mise-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { PATH: '/usr/local/bin:/usr/bin:/bin' };
+  const resolve = () => resolveSystemExecutable('opencode', { home, env });
+  if (await resolve().catch(() => null)) return t.skip('A system OpenCode launcher takes precedence');
+  const shim = path.join(home, '.local/share/mise/shims/opencode');
+  await mkdir(path.dirname(shim), { recursive: true });
+  await writeFile(shim, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await assert.rejects(resolve(), /not found/);
+  await rm(shim);
+  const installs = path.join(home, '.local/share/mise/installs/node');
+  const packageName = '@opencode/cli-linux-' + arch;
+  async function install(version) {
+    const prefix = path.join(installs, version);
+    const packageDir = path.join(prefix, 'lib/node_modules', packageName);
+    const executable = path.join(packageDir, 'bin/opencode');
+    await mkdir(path.dirname(executable), { recursive: true });
+    await writeFile(path.join(packageDir, 'package.json'), JSON.stringify({ name: packageName, version: '2.4.4' }));
+    await writeFile(executable, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await mkdir(path.join(prefix, 'bin'));
+    await symlink(executable, path.join(prefix, 'bin/opencode'));
+    return executable;
+  }
+
+  const otherPrefix = path.join(installs, '22.12.0');
+  const unrelated = path.join(otherPrefix, 'bin/opencode');
+  await mkdir(path.dirname(unrelated), { recursive: true });
+  await writeFile(unrelated, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await assert.rejects(resolve(), /not found/);
+  const first = await install('24.18.0');
+  await symlink('24.18.0', path.join(installs, 'latest'));
+  assert.equal(await resolve(), first);
+  assert.equal((await describeOpenCodeCandidate({ home, env })).cliInstalledVersion, '2.4.4');
+
+  const second = await install('25.0.0');
+  await assert.rejects(resolve(), { code: 'SYSTEM_EXECUTABLE_AMBIGUOUS' });
+  assert.match((await describeOpenCodeCandidate({ home, env })).reason, /Multiple OpenCode installations match/);
+  const localBin = path.join(home, '.local/bin');
+  await mkdir(localBin, { recursive: true });
+  await symlink(second, path.join(localBin, 'opencode'));
+  assert.equal(await resolve(), second);
 });
 
 test('confined adapter roots cannot expose the home directory, including through symlinks', async t => {

@@ -7211,6 +7211,7 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] [data-acp-access-group] legend{font-weight:700}" +
       "[data-codex-acp-turn-picker] [data-acp-access-group=availability]{margin:10px 2px}" +
       "[data-codex-acp-turn-picker] [data-acp-access-group=availability]>[data-acp-startup-draft]{flex:1 1 15rem;min-width:0;margin:0;text-align:end;color:light-dark(#1e40af,#9dc9ff);font-weight:600}" +
+      "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-access-group=availability]>[data-acp-startup-draft]{flex:0 1 100%;text-align:start;color:var(--acp-v2-muted);font-size:.75rem;font-weight:400;line-height:1.4;overflow-wrap:anywhere}" +
       "[data-codex-acp-turn-picker] [data-acp-access-group=availability]>[data-acp-startup-actions]{display:flex;flex:0 0 auto;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:8px 10px;min-width:0;max-width:100%;margin-inline-start:0}" +
       "[data-codex-acp-turn-picker] [data-acp-access-group=availability]>[data-acp-startup-actions]>[data-acp-global-control]{justify-content:flex-start}" +
       "[data-codex-acp-turn-picker] [data-acp-access-group=availability]>legend{color:light-dark(#166534,#86efac)}" +
@@ -7388,16 +7389,16 @@ function acpTurnPickerFactory() {
       "@container (max-width:620px){[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]){width:100%}}" +
       "[data-codex-acp-turn-picker] [data-acp-model-choice-header] > [data-acp-model-choice-summary]:first-child{flex:1 1 15rem}" +
       "[data-codex-acp-turn-picker] [data-acp-model-choice-summary] > [data-acp-choice-access-workspace]{width:100%}" +
-      // The preview takes half of the card's content width. The summary box is
-      // dissolved so its settings row can still use the full width below.
+      // Keep the preview and its settings row in the same half-width track.
       "@container (min-width:621px){" +
         "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child){display:grid;grid-template-columns:50% minmax(0,1fr);row-gap:0;align-items:start}" +
         "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) > [data-acp-model-choice-summary]{display:contents}" +
         "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) > [data-acp-model-choice-actions]{grid-area:1/2;justify-self:end}" +
         "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) [data-acp-choice-access-workspace]{grid-area:1/1}" +
-        "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) [data-acp-choice-settings-summary]{grid-area:2/1/auto/-1}" +
+        "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) [data-acp-choice-settings-summary]{grid-area:2/1}" +
       "}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-summary] > [data-acp-choice-settings-summary]{box-sizing:border-box;width:fit-content;max-width:100%;padding:9px 12px;border:1px solid var(--acp-border);border-radius:8px}" +
+      "[data-codex-acp-turn-picker] [data-acp-model-choice-summary] > [data-acp-choice-access-workspace] + [data-acp-choice-settings-summary]{width:100%}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-settings-label]{color:var(--acp-muted);margin-inline-end:3px}" +
       "[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]) > span{display:block;padding:3px 0}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-access-workspace] > [data-acp-choice-heading]{display:block;padding:3px 0;font-size:.94rem}" +

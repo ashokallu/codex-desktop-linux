@@ -10066,6 +10066,8 @@ function acpTaskInlineFactory() {
       var title = node("span", "ACP activity");
       title.setAttribute("data-acp-summary-kind", "title");
       state.summary.replaceChildren(title);
+      var lower = node("span");
+      lower.setAttribute("data-acp-summary-lower", "");
       if (summaryBadges.length) {
         var row = node("span");
         row.setAttribute("data-acp-summary-row", "counts");
@@ -10074,7 +10076,7 @@ function acpTaskInlineFactory() {
           token.setAttribute("data-acp-summary-kind", badge[0]);
           row.appendChild(token);
         });
-        state.summary.appendChild(row);
+        lower.appendChild(row);
       }
       state.summary.setAttribute("aria-label", ["ACP activity"].concat(summaryBadges.map(function (badge) {
         return badge[1];
@@ -10085,14 +10087,14 @@ function acpTaskInlineFactory() {
       if (!state.inWorkbench && workbenchHelper && typeof workbenchHelper.action === "function") {
         var summaryAction = node("span");
         summaryAction.setAttribute("data-acp-summary-action", "");
-        summaryAction.style.cssText = "display:inline-flex;flex:0 1 auto;min-width:0;justify-content:flex-end;margin-left:auto";
         var summaryActionNode = workbenchHelper.action("activity", state.taskId);
         if (summaryActionNode) {
           summaryActionNode.style.columnGap = "0";
           summaryAction.appendChild(summaryActionNode);
-          state.summary.appendChild(summaryAction);
+          lower.appendChild(summaryAction);
         }
       }
+      if (lower.childElementCount) state.summary.appendChild(lower);
       state.summarySignature = summarySignature;
     }
     renderResumeSessions(state, lastTurnId, resumeRecentTurnId, resumeRecentTurnDistance, turnId, resumeRetainedInfo);
@@ -11143,16 +11145,17 @@ function acpTaskInlineFactory() {
       "[data-acp-task-id] [data-acp-activity-details]{border-radius:12px}" +
       "[data-acp-task-id] [data-acp-activity-details]{--acp-activity-surface:var(--color-token-main-surface-primary,var(--app-color-background-surface,Canvas))}" +
       "[data-acp-task-id] [data-acp-activity-details][open]{border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:12px;background:var(--acp-activity-surface)}" +
-      "[data-acp-task-id] [data-acp-activity-details]>summary{display:flex;align-items:center;gap:4px 8px;padding:9px 14px;list-style:none;flex-wrap:wrap;min-width:0;box-sizing:border-box}" +
-      "[data-acp-task-id] [data-acp-activity-details]>summary:has(>[data-acp-summary-action]){padding-inline-end:8px}" +
+      "[data-acp-task-id] [data-acp-activity-details]>summary{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:4px 8px;padding:9px 14px;list-style:none;min-width:0;box-sizing:border-box}" +
+      "[data-acp-task-id] [data-acp-activity-details]>summary:has(>[data-acp-summary-lower]>[data-acp-summary-action]){padding-inline-end:8px}" +
       "[data-acp-task-id] [data-acp-activity-details]:not([open])>summary{border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:12px;background:var(--acp-activity-surface)}" +
       "[data-acp-task-id] [data-acp-activity-details][open]>summary{border-bottom:1px solid color-mix(in srgb,CanvasText 14%,transparent);border-radius:11px 11px 0 0;background:var(--acp-activity-surface)}" +
       "[data-acp-task-id] [data-acp-activity-details][open]>summary:focus-visible{outline-offset:-2px}" +
-      "[data-acp-task-id] [data-acp-activity-details]>summary>[data-acp-summary-action]{display:inline-flex;flex:0 1 auto;min-width:0;justify-content:flex-end;margin-left:auto}" +
+      "[data-acp-task-id] [data-acp-summary-lower]{grid-column:2;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}" +
+      "[data-acp-task-id] [data-acp-summary-lower]>[data-acp-summary-action]{display:inline-flex;min-width:0;margin-inline-start:auto}" +
       "[data-acp-task-id] [data-acp-summary-action] [data-acp-workbench-status]:not(:empty){margin-inline-start:6px}" +
-      "[data-acp-task-id] [data-acp-activity-details]>summary>[data-acp-summary-kind=title]{flex:none;min-width:0;white-space:nowrap}" +
-      "[data-acp-task-id] [data-acp-activity-details]>summary>[data-acp-summary-row]{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;flex:1 1 auto;font-size:.9em}" +
-      "[data-acp-task-id] [data-acp-activity-details]>summary>[data-acp-summary-row]>[data-acp-summary-kind]{display:inline-flex;flex:none;align-items:center;box-sizing:border-box;padding:1.5px 8px;border:1px solid color-mix(in srgb,currentColor 38%,transparent);border-radius:999px;background:transparent;font-size:11.5px;font-weight:600;line-height:1.3;white-space:nowrap}" +
+      "[data-acp-task-id] [data-acp-activity-details]>summary>[data-acp-summary-kind=title]{white-space:nowrap}" +
+      "[data-acp-task-id] [data-acp-summary-lower]>[data-acp-summary-row]{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;font-size:.9em}" +
+      "[data-acp-task-id] [data-acp-summary-lower]>[data-acp-summary-row]>[data-acp-summary-kind]{display:inline-flex;flex:none;align-items:center;box-sizing:border-box;padding:1.5px 8px;border:1px solid color-mix(in srgb,currentColor 38%,transparent);border-radius:999px;background:transparent;font-size:11.5px;font-weight:600;line-height:1.3;white-space:nowrap}" +
       "[data-acp-task-id] [data-acp-activity-details]>summary::-webkit-details-marker{display:none}" +
       "[data-acp-task-id] [data-acp-activity-details]>summary::before{content:'▸';display:inline-block;color:color-mix(in srgb,#60a5fa 65%,CanvasText)}" +
       "[data-acp-task-id] [data-acp-activity-details][open]>summary::before{content:'▾'}" +

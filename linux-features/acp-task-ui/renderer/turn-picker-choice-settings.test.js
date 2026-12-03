@@ -573,6 +573,10 @@ test("complete choices place the preview before the controls in one header row",
     "a leading preview shares its row and wraps only when the controls no longer fit");
   assert.match(style.textContent, /@container \(min-width:621px\)\{[^}]*\[data-acp-model-choice-header\]:has\(> \[data-acp-model-choice-summary\]:first-child\)\{display:grid;grid-template-columns:50% minmax\(0,1fr\)/,
     "at desktop widths the preview takes half of the card's content width");
+  assert.match(style.textContent, /\[data-acp-choice-settings-summary\]\{grid-area:2\/1\}/,
+    "settings sit directly below the preview in the same track");
+  assert.match(style.textContent, /\[data-acp-choice-access-workspace\] \+ \[data-acp-choice-settings-summary\]\{width:100%\}/,
+    "settings match the adjacent preview's width");
   assert.doesNotMatch(style.textContent, /\[data-acp-choice-access-workspace\]\{[^}]*max-width:\d/, "no fixed cap narrows the preview");
 });
 

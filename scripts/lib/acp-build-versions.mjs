@@ -7,12 +7,17 @@ import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
 const candidates = [
-  ['claude-code', 'host-claude-candidate.mjs', 'describeClaudeCandidate'],
-  ['codex-acp', 'host-codex-candidate.mjs', 'describeCodexCandidate'],
-  ['muse', 'host-muse-candidate.mjs', 'describeMuseCandidate'],
+  ['claude-code', 'host-claude-candidate.mjs', 'describeClaudeCandidate', ['claude', 'claude-agent-acp']],
+  ['codex-acp', 'host-codex-candidate.mjs', 'describeCodexCandidate', ['codex', 'codex-acp']],
+  ['muse', 'host-muse-candidate.mjs', 'describeMuseCandidate', ['muse']],
   ['opencode', 'host-opencode-candidate.mjs', 'describeOpenCodeCandidate'],
-  ['mcode', 'host-mcode-candidate.mjs', 'describeMcodeCandidate'],
-  ['deepseek', 'host-deepseek-candidate.mjs', 'describeDeepSeekCandidate'],
+  ['mcode', 'host-mcode-candidate.mjs', 'describeMcodeCandidate', ['mcode']],
+  ['deepseek', 'host-deepseek-candidate.mjs', 'describeDeepSeekCandidate', ['dsh']],
+  ['grok-build', 'host-grok-candidate.mjs', 'describeGrokCandidate', ['grok']],
+  ['mimo', 'host-mimo-candidate.mjs', 'describeMimoCandidate'],
+  ['pi', 'host-pi-candidate.mjs', 'describePiCandidate', ['pi', 'pi-acp']],
+  ['qwen-code', 'host-qwen-candidate.mjs', 'describeQwenCandidate', ['qwen']],
+  ['vibe', 'host-vibe-candidate.mjs', 'describeVibeCandidate', ['vibe', 'vibe-acp']],
 ];
 
 // CLIs whose candidate reports the npm wrapper manifest above the executable
@@ -31,12 +36,13 @@ const NPM_WRAPPED_CLIS = Object.freeze({
 });
 const SEMVER = /(?:^|[^\w.])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?![\w.])/;
 const SCAN_LIMIT = 512;
+const DESKTOP_PATH_FALLBACK = '/usr/local/bin:/usr/bin:/bin';
 
 // Runs only `--version`, with no input, a short timeout and a small output cap.
-async function probeVersion(file, pattern) {
+async function probeVersion(file, pattern, env) {
   try {
     const { stdout, stderr } = await execute(file, ['--version'],
-      { timeout: 5000, maxBuffer: 8192, killSignal: 'SIGKILL' });
+      { timeout: 5000, maxBuffer: 8192, killSignal: 'SIGKILL', env });
     const version = pattern.exec(stdout + stderr)?.[1];
     return version ? { version } : { failure: 'printed no version' };
   } catch (error) {
@@ -108,72 +114,110 @@ function repairHint(spec, version) {
 
 // A present wrapper is verified only after the command Desktop resolves runs
 // and reports the manifest's version. An absent CLI is not an error.
-async function checkWrappedCli(spec, manifestVersion, resolveSystemExecutable, home, env) {
+async function checkWrappedCli(spec, manifestVersion, resolveSystemExecutable, home, env, desktopEnv, desktopPathSource) {
+  const pathDescription = desktopPathSource === 'supplied' ? 'the supplied Desktop PATH' : 'the conservative Desktop PATH fallback';
   let executable = null;
   try {
-    executable = await resolveSystemExecutable(spec.command, { home, env });
+    executable = await resolveSystemExecutable(spec.command, { home, env: desktopEnv });
   } catch (error) {
     if (error?.code === 'SYSTEM_EXECUTABLE_AMBIGUOUS') return { installed: null, status: 'ambiguous',
-      diagnostic: 'Desktop found multiple OpenCode launchers behind a mise shim and cannot select one. ' +
-        'Put the directory containing your intended working OpenCode v2 launcher on PATH and rerun this check.' };
+      diagnostic: `Multiple OpenCode launchers match under ${pathDescription}. ` +
+        'Select the intended native executable with ~/.local/bin/opencode or on Desktop’s PATH, then rerun this check.' };
   }
   if (!executable) {
-    const wrappers = await orphanedWrappers(spec, home, env);
+    const shellExecutable = await resolveSystemExecutable(spec.command, { home, env }).catch(() => null);
+    if (shellExecutable) {
+      const supplied = desktopPathSource === 'supplied';
+      return { installed: manifestVersion, status: supplied ? 'shell-only' : 'desktop-path-unverified',
+        diagnostic: `${spec.command} discovery failed under ${pathDescription}. The invoking shell resolves ${shown(shellExecutable, home)}. ` +
+          (supplied
+            ? 'Expose the intended native executable through ~/.local/bin/opencode or Desktop’s PATH, then rerun this check.'
+            : 'Set CODEX_BUILD_DESKTOP_PATH to the effective Desktop PATH and rerun this check.') };
+    }
+    const wrappers = await orphanedWrappers(spec, home, desktopEnv);
     if (!wrappers.length) return null;
     const { dir, version } = wrappers[0];
     const more = wrappers.length > 1 ? ` (and ${wrappers.length - 1} more)` : '';
-    return { installed: version, diagnostic: `${spec.packageName} ${version} is installed at ${shown(dir, home)}${more}, ` +
-      `but Desktop cannot resolve its ${spec.command} command; the install script probably did not find ` +
-      `its native executable. ${repairHint(spec, version)}` };
+    return { installed: version, diagnostic: `${spec.packageName} ${version} is installed at ${shown(dir, home)}${more}. ` +
+      `The command lookup under ${pathDescription} cannot resolve its ${spec.command} command. ` +
+      `The install script may have failed to find its native executable. ${repairHint(spec, version)}` };
   }
-  const probe = await probeVersion(executable, SEMVER);
+  const probe = await probeVersion(executable, SEMVER, desktopEnv);
   const where = shown(executable, home);
   if (probe.failure) return { installed: manifestVersion, diagnostic: `${spec.command} at ${where} ${probe.failure} ` +
     `when run with --version, so the installation is incomplete. ${repairHint(spec, manifestVersion)}` };
   if (manifestVersion && probe.version !== manifestVersion) return { installed: manifestVersion,
-    diagnostic: `${spec.command} at ${where} reports ${probe.version}, but its ${spec.packageName} manifest is ` +
-      `${manifestVersion}; the native executable belongs to a different release. ${repairHint(spec, manifestVersion)}` };
+    diagnostic: `${spec.command} at ${where} reports ${probe.version}. The selected executable’s package manifest reports ` +
+      `${manifestVersion}. Reinstall that package or select a matching executable, then rerun this check.` };
   return { installed: probe.version };
 }
 
 export async function inspectAcpBuildVersions(featureDir) {
   const load = file => import(pathToFileURL(path.resolve(featureDir, file)).href);
-  const { TESTED_ACP_VERSIONS: tested, resolveSystemExecutable } = await load('host-system-runtime.mjs');
-  const observed = await Promise.all(candidates.map(async ([kind, file, describe]) => {
+  const { TESTED_ACP_VERSIONS, resolveSystemExecutable } = await load('host-system-runtime.mjs');
+  const { CLI_VERSION: grok } = await load('host-grok-runtime.mjs');
+  const { MIMO_CLI_VERSION: mimo } = await load('host-mimo-contract.mjs');
+  const { PI_TESTED_ADAPTER_VERSION: piAdapter, PI_TESTED_CLI_VERSION: pi } = await load('host-pi-system.mjs');
+  const { QWEN_CLI_VERSION: qwen } = await load('host-qwen-runtime.mjs');
+  const { VIBE_ACP_CLI_VERSION: vibe } = await load('host-vibe-catalog.mjs');
+  const tested = {
+    ...TESTED_ACP_VERSIONS,
+    'grok-build': { cli: grok },
+    mimo: { cli: mimo },
+    pi: { adapter: piAdapter, cli: pi },
+    'qwen-code': { cli: qwen },
+    vibe: { cli: vibe },
+  };
+  const desktopPath = process.env.CODEX_BUILD_DESKTOP_PATH;
+  const desktopPathSource = desktopPath === undefined ? 'fallback' : 'supplied';
+  const desktopEnv = { ...process.env, PATH: desktopPath ?? DESKTOP_PATH_FALLBACK };
+  const observed = await Promise.all(candidates.map(async ([kind, file, describe, commands = []]) => {
     const candidate = await load(file);
-    const inventory = await candidate[describe]();
-    return [kind, inventory.components];
+    const inventory = await candidate[describe](kind === 'opencode' ? { env: desktopEnv } : undefined);
+    const hasVersion = Object.values(inventory.components).some(row => row?.installedVersion != null);
+    const installed = hasVersion ? [] : await Promise.all(
+      commands.map(command => resolveSystemExecutable(command).catch(() => null)));
+    return [kind, inventory.components, inventory.status === 'runtime-invalid' || installed.some(Boolean)];
   }));
 
-  // AGY inventory discovers paths without running the CLI. The guarded build
-  // observes the primary CLI's version, or the standalone server on a CLI-less host.
+  // Check both optional Antigravity installations when they coexist.
   const { describeAgyCandidate, AGY_TESTED_CLI_VERSION } = await load('host-agy-candidate.mjs');
   const agy = await describeAgyCandidate();
-  const agyComponent = agy.serverPath && !agy.cliPath ? 'server' : 'cli';
-  const agyVersion = agyComponent === 'server'
-    ? await executableVersion(agy.serverPath, /^Build label: (\S+)\s*$/m)
-    : agy.cliPath
-      ? await executableVersion(agy.cliPath, /^(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\s*$/m)
-      : null;
+  const [agyCli, agyServer] = await Promise.all([
+    agy.cliPath && executableVersion(agy.cliPath, /^(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\s*$/m),
+    agy.serverPath && executableVersion(agy.serverPath, /^Build label: (\S+)\s*$/m),
+  ]);
   observed.push(['agy', {
-    [agyComponent]: {
-      expectedVersion: agyComponent === 'server' ? agy.components.server.expectedVersion : AGY_TESTED_CLI_VERSION,
-      installedVersion: agyVersion,
-    },
+    cli: { expectedVersion: AGY_TESTED_CLI_VERSION, installedVersion: agyCli },
+    server: { expectedVersion: agy.components.server.expectedVersion, installedVersion: agyServer },
   }]);
 
   const runtime = new Map();
+  if (agy.cliPath && !agyCli) runtime.set('agy\0cli', { diagnostic: 'Antigravity CLI did not report a version' });
+  if (agy.serverPath && !agyServer) runtime.set('agy\0server', { diagnostic: 'Antigravity server did not report a build label' });
+  const mimoEntry = observed.find(([kind]) => kind === 'mimo');
+  const mimoPath = await resolveSystemExecutable('mimo').catch(() => null);
+  if (mimoPath) {
+    const { readConfinedMimoVersion } = await load('host-mimo-runtime.mjs');
+    try {
+      const bwrap = await resolveSystemExecutable('bwrap');
+      mimoEntry[1].cli.installedVersion = await readConfinedMimoVersion(mimoPath, bwrap);
+    } catch {
+      // The build reports a broken installation below.
+    }
+    if (!mimoEntry[1].cli.installedVersion)
+      runtime.set('mimo\0cli', { diagnostic: 'MiMo CLI version probe did not complete in its sandbox' });
+  }
   for (const [kind, spec] of Object.entries(NPM_WRAPPED_CLIS)) {
     const inventory = observed.find(([name]) => name === kind)?.[1];
     if (!inventory || typeof resolveSystemExecutable !== 'function') continue;
     const result = await checkWrappedCli(spec, inventory[spec.component]?.installedVersion ?? null,
-      resolveSystemExecutable, os.homedir(), process.env);
+      resolveSystemExecutable, os.homedir(), process.env, desktopEnv, desktopPathSource);
     if (result) runtime.set(`${kind}\0${spec.component}`, result);
   }
 
-  const components = observed.flatMap(([kind, inventory]) => {
-    const required = Object.entries(tested[kind]).filter(([component]) =>
-      kind !== 'agy' || component === agyComponent);
+  const components = observed.flatMap(([kind, inventory, invalid]) => {
+    const required = Object.entries(tested[kind]);
     const installedOf = component => runtime.get(`${kind}\0${component}`)?.installed
       ?? inventory[component]?.installedVersion ?? null;
     const present = required.some(([component]) => installedOf(component) != null);
@@ -183,13 +227,16 @@ export async function inspectAcpBuildVersions(featureDir) {
       const observation = runtime.get(`${kind}\0${component}`);
       if (observation?.diagnostic) return { kind, component, expected, reported, installed,
         status: observation.status ?? 'broken', diagnostic: observation.diagnostic };
-      const status = reported !== expected || present && installed !== expected
-        ? 'mismatch' : present ? 'verified' : 'not-installed';
+      const needsVersion = installed != null || (kind !== 'agy' && present);
+      const mismatch = reported !== expected || (needsVersion && installed !== expected);
+      const status = invalid ? 'broken' : mismatch
+        ? 'mismatch' : installed ? 'verified' : 'not-installed';
       return { kind, component, expected, reported, installed, status };
     });
   });
   return {
     passed: components.every(entry => entry.status === 'verified' || entry.status === 'not-installed'),
+    desktopPathSource,
     components,
   };
 }

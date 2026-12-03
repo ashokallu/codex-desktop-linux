@@ -7,12 +7,12 @@ import path from 'node:path';
 // The maintainer build, council inventory and launch adapters share these
 // tested versions. A runtime may report drift without blocking admission.
 export const TESTED_ACP_VERSIONS = Object.freeze({
-  agy: Object.freeze({ cli: '1.5.22', server: '1.5.2' }),
+  agy: Object.freeze({ cli: '1.5.23', server: '1.5.2' }),
   'claude-code': Object.freeze({ adapter: '0.114.0', cli: '2.1.335' }),
   'codex-acp': Object.freeze({ adapter: '2.13.0', cli: '0.173.0' }),
   muse: Object.freeze({ adapter: '1.4.25', cli: '1.4.25' }),
   opencode: Object.freeze({ cli: '2.4.4' }),
-  mcode: Object.freeze({ cli: '0.8.1' }),
+  mcode: Object.freeze({ cli: '0.8.2' }),
   deepseek: Object.freeze({ cli: '0.2.2-rc.5' }),
 });
 
@@ -114,21 +114,44 @@ export function isTrustedSystemBubblewrapSync(file) {
 // Multiple installations require an explicit PATH entry rather than guessing
 // which project's mise configuration would be selected.
 const AMBIGUOUS_MISE_EXECUTABLE = Symbol('ambiguous mise executable');
+const OPEN_CODE_NATIVE_PACKAGES = ({
+  x64: ['@opencode/cli-linux-x64', '@opencode/cli-linux-x64-baseline'],
+  arm64: ['@opencode/cli-linux-arm64'],
+})[process.arch] ?? [];
 
-async function passiveMiseExecutable(name, home) {
+export async function observedOpenCodeCliVersion(file) {
+  const nativePackage = OPEN_CODE_NATIVE_PACKAGES.find(name =>
+    file.endsWith(`/node_modules/${name}/bin/opencode`));
+  return observedSystemPackageVersion(file, nativePackage ?? '@opencode/cli');
+}
+
+async function passiveMiseExecutable(name, home, { nativeOpenCodeOnly = false } = {}) {
   const installs = path.join(home, '.local/share/mise/installs');
+  let nodeRoot;
+  if (nativeOpenCodeOnly) {
+    try { nodeRoot = await realpath(path.join(installs, 'node')); } catch { return null; }
+  }
   let tools;
   try { tools = await readdir(installs, { withFileTypes: true }); } catch { return null; }
   if (tools.length > 512) return null;
   const candidates = new Set();
   for (const tool of tools) {
-    if (!tool.isDirectory()) continue;
+    if (!tool.isDirectory() || (nativeOpenCodeOnly && tool.name !== 'node')) continue;
     let versions;
     try { versions = await readdir(path.join(installs, tool.name)); } catch { continue; }
     if (versions.length > 512) return null;
     for (const version of versions) {
       try {
-        const file = await realpath(path.join(installs, tool.name, version, 'bin', name));
+        const prefix = path.join(installs, tool.name, version);
+        const file = await realpath(path.join(prefix, 'bin', name));
+        if (path.basename(file) === 'mise' || path.dirname(file) === path.join(home, '.local/share/mise/shims')) continue;
+        if (nativeOpenCodeOnly) {
+          const installedPrefix = await realpath(prefix);
+          if (path.dirname(installedPrefix) !== nodeRoot) continue;
+          const nativePackage = OPEN_CODE_NATIVE_PACKAGES.find(packageName =>
+            file === path.join(installedPrefix, 'lib/node_modules', packageName, 'bin/opencode'));
+          if (!nativePackage || !await observedSystemPackageVersion(file, nativePackage)) continue;
+        }
         const info = await stat(file);
         if (info.isFile() && (info.mode & 0o111)) candidates.add(file);
         if (candidates.size > 1) return AMBIGUOUS_MISE_EXECUTABLE;
@@ -169,11 +192,13 @@ export async function resolveSystemExecutable(name, { home = os.homedir(), env =
       typeof home !== 'string' || !path.isAbsolute(home)) throw Error('SYSTEM_EXECUTABLE_ARGUMENT_INVALID');
   trustedSystem ||= name === 'socat' || name === 'socat1';
   let ambiguousMise = false;
+  const miseShims = path.join(home, '.local/share/mise/shims');
   for (const directory of systemExecutableDirectories(home, env)) {
     try {
       const entry = path.join(directory, name);
       let resolved = await realpath(entry);
-      if (!trustedSystem && name !== 'bwrap' && resolved !== entry && path.basename(resolved) === 'mise') {
+      const openCodeShim = name === 'opencode' && (directory === miseShims || path.dirname(resolved) === miseShims);
+      if (!trustedSystem && name !== 'bwrap' && (openCodeShim || (resolved !== entry && path.basename(resolved) === 'mise'))) {
         // Inventory must not execute a user-writable shim with host authority.
         resolved = await passiveMiseExecutable(name, home);
         if (resolved === AMBIGUOUS_MISE_EXECUTABLE) {
@@ -187,6 +212,13 @@ export async function resolveSystemExecutable(name, { home = os.homedir(), env =
           (name === 'bwrap' ? await isTrustedSystemBubblewrap(resolved) :
             !trustedSystem || await isTrustedSystemExecutable(resolved))) return resolved;
     } catch { /* Search the next installed path. */ }
+  }
+  // A graphical launch may have neither the mise Node bin nor a shim on PATH.
+  // Infer an OpenCode launcher only from a supported, unambiguous npm install.
+  if (!trustedSystem && name === 'opencode' && !ambiguousMise) {
+    const resolved = await passiveMiseExecutable(name, home, { nativeOpenCodeOnly: true });
+    ambiguousMise = resolved === AMBIGUOUS_MISE_EXECUTABLE;
+    if (resolved && !ambiguousMise) return resolved;
   }
   if (ambiguousMise) throw Object.assign(Error(`System executable selection is ambiguous: ${name}`),
     { code: 'SYSTEM_EXECUTABLE_AMBIGUOUS' });

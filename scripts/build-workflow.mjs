@@ -11,6 +11,7 @@ import { sha256, fileHash, readJson, writeNew, sourcePin, assertSourcePin, git,
   privateDirectory, assertAbsent, assertPlanPaths, isManagedBuildRun } from './lib/build-workflow.mjs';
 import { assertDesktopClosed, selectBuildRuntime } from './lib/desktop-process-ownership.mjs';
 import { inspectAcpBuildVersions } from './lib/acp-build-versions.mjs';
+import { inspectAcpBuildReleases } from './lib/acp-build-releases.mjs';
 import { shellQuote } from './lib/build-workflow.mjs';
 
 const require = createRequire(import.meta.url);
@@ -274,6 +275,8 @@ export async function main(argv) {
   const command = argv.shift(), options = {};
   if (command === '--help' && !argv.length) {
     console.log('Usage: node scripts/build-workflow.mjs init --run DIR --upstream-deb DEB --signed-dir DIR --reference-app DIR --reference-deb DEB --prebuilt-root DIR --asar-bin FILE --updater FILE [--mode strict-final|rapid-alpha] [--running-app DIR] [--features FILE] [--package-version VERSION]\nThen: preflight | build-app | package | verify-package | finalize | handoff | installed-check --plan FILE\nSee .codex/skills/codex-desktop-custom-build/references/scripted-build-checkpoints.md');
+    console.log('For OpenCode preflight, set CODEX_BUILD_DESKTOP_PATH to the effective Desktop PATH for both source and package checks. ' +
+      'Without it, the report labels the PATH check as a fallback.');
     return;
   }
   for (let i = 0; i < argv.length; i += 2) {
@@ -355,7 +358,14 @@ export async function main(argv) {
     writeNew(path.join(plan.run, 'initial-inventory.json'), JSON.parse(run('bash', [path.join(skill, 'scripts/inventory-build-artifacts.sh')])));
     if (plan.mode === 'strict-final') guarded(plan, 'freshness', 'js-skill-validation', process.execPath, [self, '_worker', '--plan', file, '--stage', 'freshness']);
     upstreamVerifier({ repo: repository, ...plan, architecture: plan.upstream.architecture });
-    await verifyAcpVersions(plan, path.join(repository, 'linux-features/acp-task-ui'), 'acp-source-versions.json');
+    const acpSource = path.join(repository, 'linux-features/acp-task-ui');
+    const acpVersions = await verifyAcpVersions(plan, acpSource, 'acp-source-versions.json');
+    if (acpVersions) {
+      const releases = await inspectAcpBuildReleases(acpSource, acpVersions);
+      const releaseReport = path.join(plan.run, 'acp-release-versions.json');
+      writeNew(releaseReport, releases);
+      if (!releases.passed) throw Error('BUILD_ACP_REFRESH_REQUIRED: ' + releaseReport);
+    }
     guarded(plan, 'inspection', 'full-inspection', 'bash', ['install.sh', '--inspect', '--report-dir', path.join(plan.work, 'inspection'), plan.upstreamDeb]);
     const report = readJson(path.join(plan.work, 'inspection/patch-report.json'));
     if (!Array.isArray(report.patches) || report.patches.some(row => ['failed', 'error'].includes(row.status))) throw Error('BUILD_FEATURE_INSPECTION_FAILED');

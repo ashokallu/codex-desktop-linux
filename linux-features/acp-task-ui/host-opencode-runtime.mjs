@@ -1,7 +1,7 @@
 import { prepareSessionHome, sessionHomeIdentity, removeDisposableProbeHome } from "./host-session-home.mjs";
 import { createCredentialCleanupObligations } from "./host-credential-cleanup.mjs";
 import { validateProjectRoot, attestProjectMount, assignedReadOnlyMountProvider } from "./host-project-context.mjs";
-import { observedSystemPackageVersion, resolveSystemExecutable, systemFileDigest, TESTED_ACP_VERSIONS } from './host-system-runtime.mjs';
+import { observedOpenCodeCliVersion, resolveSystemExecutable, systemFileDigest, TESTED_ACP_VERSIONS } from './host-system-runtime.mjs';
 import { openCodeEffortControl, OPENCODE_DEFAULT_EFFORT_OPTION } from './host-opencode-adapter.mjs';
 // OpenCode runtimes for configured provider routes.
 
@@ -693,7 +693,7 @@ export function createOpenCode2012RouteRuntime({ featureDir, modelId,
       exactExecutable(bwrap, null).then(systemFileDigest),
       exactExecutable(socat, null).then(systemFileDigest),
     ]);
-    const cliVersion = await observedSystemPackageVersion(observedBinary.path, '@opencode/cli') ?? 'unknown';
+    const cliVersion = await observedOpenCodeCliVersion(observedBinary.path) ?? 'unknown';
     if (route.dynamic && typeof launcher.startOpenCode2012DynamicDirectKey !== "function") {
       throw new Error(`OpenCode provider ${route.provider} is configured, but this Desktop build has no source-bound dynamic launcher for it`);
     }

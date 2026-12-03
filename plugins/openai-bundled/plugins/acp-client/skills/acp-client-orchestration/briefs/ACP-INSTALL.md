@@ -66,7 +66,7 @@ Each heading gives the `agents.json` kind.
 
 - Uses the installed `agy` CLI when it supports ACP over stdio. Otherwise it
   uses `agy_acp_server.par` with `localharness_external` in the same directory.
-- Tested: server `1.5.2`, CLI `1.5.22`.
+- Tested: server `1.5.2`, CLI `1.5.23`.
 - Download server `1.5.2` for [Linux x86-64](https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-x86_64.zip)
   or [Linux arm64](https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-arm64.zip).
   Verify the published SHA-256 for your archive, extract both files into one
@@ -139,11 +139,11 @@ npm install --global @xai-official/grok@1.0.100
 
 - Needs `mcode`. ACP support is part of the CLI. The integration also needs
   Node.js when the CLI comes from the vendor script.
-- Tested: CLI `0.8.1`.
+- Tested: CLI `0.8.2`.
 - Vendor: [MiniMax Code](https://github.com/MiniMax-AI/minimax-code).
 
 ```bash
-npm install --global @minimax-ai/code@0.8.1
+npm install --global @minimax-ai/code@0.8.2
 ```
 
 If the vendor installer manages the existing CLI, rerun the vendor installer

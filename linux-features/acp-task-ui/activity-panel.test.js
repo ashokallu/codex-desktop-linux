@@ -56,6 +56,7 @@ class Element {
   // A real select exposes its option children through `options`; the direct
   // send panel reads that collection when it pre-fills the loaded identity.
   get options() { return this.children.filter((child) => child.tagName === "option"); }
+  get childElementCount() { return this.children.length; }
   appendChild(child) {
     child.remove?.();
     child.parentNode = this; child.isConnected = true;
@@ -704,17 +705,22 @@ test("a failed activity refresh keeps the last list visibly stale until a verifi
   assert.doesNotMatch(summary.textContent, /last known status|unavailable/);
 });
 
-test("the ACP activity Workbench action is wrapped in a right-aligned summary slot", async () => {
+test("the ACP activity Workbench action occupies an end-aligned slot in the lower row", async () => {
   const nodeAction = () => ({ tagName: "SPAN", children: [], style: { cssText: "" }, attributes: {},
     setAttribute(name, value) { this.attributes[name] = value; }, addEventListener() {}, remove() {} });
   const f = fixture({ childCount: 0, workbenchHelper: { action: () => nodeAction() } });
   await flush();
   const summary = find(f.mount, (node) => node.tagName === "summary" &&
     node.textContent.startsWith("ACP activity"));
-  const slot = find(summary, (node) => node.attributes?.["data-acp-summary-action"] !== undefined);
-  assert.ok(slot, "the Workbench action has its own summary slot");
-  assert.match(slot.style.cssText, /margin-left:auto/,
-    "the action slot claims the remaining inline space");
+  assert.equal(summary.children.length, 2);
+  const [title, lower] = summary.children;
+  assert.equal(title.getAttribute("data-acp-summary-kind"), "title");
+  assert.equal(lower.getAttribute("data-acp-summary-lower"), "");
+  assert.equal(lower.children.length, 1, "the action is the only lower-row item when there are no badges");
+  const [slot] = lower.children;
+  assert.equal(slot.getAttribute("data-acp-summary-action"), "");
+  assert.match(panelStyle(f.mount), /\[data-acp-summary-lower\]>\[data-acp-summary-action\]\{[^}]*margin-inline-start:auto/,
+    "the action slot aligns to the end of the lower row");
   assert.equal(slot.children[0].tagName, "SPAN");
 });
 
@@ -5002,8 +5008,15 @@ test("ACP activity disclosure header visually joins expanded body while preservi
   assert.ok(find(summary, (n) => n.getAttribute && n.getAttribute("data-acp-summary-kind") === "open"),
     "summary retains open count token");
   const filterRow = find(summary, (n) => n.getAttribute?.("data-acp-summary-row") === "filters");
-  const countTokens = find(summary, (n) => n.getAttribute?.("data-acp-summary-row") === "counts").children;
   assert.ok(!filterRow);
+  assert.equal(summary.children.length, 2);
+  const [title, lower] = summary.children;
+  assert.equal(title.getAttribute("data-acp-summary-kind"), "title");
+  assert.equal(lower.getAttribute("data-acp-summary-lower"), "");
+  assert.equal(lower.children.length, 1, "the lower row contains only badges when there is no action");
+  const [counts] = lower.children;
+  assert.equal(counts.getAttribute("data-acp-summary-row"), "counts");
+  const countTokens = counts.children;
   assert.deepEqual(countTokens.map((n) => [n.getAttribute("data-acp-summary-kind"), n.textContent]), [
     ["open", "2 open"],
   ]);
@@ -5011,19 +5024,24 @@ test("ACP activity disclosure header visually joins expanded body while preservi
     assert.equal(token.tagName, "span");
     assert.equal(token.getAttribute("tabindex"), null);
   }
-  assert.deepEqual(summary.children.map(n => n.getAttribute("data-acp-summary-row")), [null, "counts"]);
   assert.match(summary.getAttribute("aria-label"), /ACP activity, 2 open/);
   const css = panelStyle(f.mount);
+  assert.match(css, /\[data-acp-activity-details\]>summary\{[^}]*display:grid;grid-template-columns:auto minmax\(0,1fr\)/,
+    "the marker and title use separate columns on the first row");
+  assert.match(css, /\[data-acp-activity-details\]>summary>\[data-acp-summary-kind=title\]\{[^}]*white-space:nowrap/);
   assert.match(css, /\[data-acp-activity-details\]\[open\]\{border:1px solid/, "expanded activity details frames header and body together");
   assert.match(css, /\[data-acp-activity-details\]\[open\]>summary\{border-bottom:1px solid/, "expanded summary forms an attached header divider");
   assert.match(css, /\[data-acp-activity-details\]\[open\]>summary:focus-visible\{outline-offset:-2px\}/, "focus outline stays inside the attached header");
   assert.match(css, /\[data-acp-activity-details\]:not\(\[open\]\)>summary\{border:1px solid/, "collapsed state preserves pill border");
-  assert.match(css, /\[data-acp-activity-details\]>summary>\[data-acp-summary-row\]>\[data-acp-summary-kind\]\{[^}]*display:inline-flex;[^}]*border:1px solid [^}]*border-radius:999px;background:transparent/,
-    "activity summary filters and counts render as restrained outlined badges");
+  assert.match(css, /\[data-acp-summary-lower\]>\[data-acp-summary-row\]>\[data-acp-summary-kind\]\{[^}]*display:inline-flex;[^}]*border:1px solid [^}]*border-radius:999px;background:transparent/,
+    "activity counts render as outlined badges in the lower row");
   assert.match(css, /\[data-acp-summary-kind=turn\]\{color:color-mix\(in srgb,#60a5fa 70%,CanvasText\)\}/);
   assert.match(css, /\[data-acp-summary-kind=open\]\{color:color-mix\(in srgb,#4ade80 70%,CanvasText\)\}/);
   assert.match(css, /\[data-acp-summary-kind=problem\]\{color:color-mix\(in srgb,#fb7185 70%,CanvasText\)\}/);
-  assert.match(css, /\[data-acp-activity-details\]>summary>\[data-acp-summary-row\]\{[^}]*flex-wrap:wrap/);
+  assert.match(css, /\[data-acp-summary-lower\]\{[^}]*grid-column:2;[^}]*flex-wrap:wrap/,
+    "the lower row starts under the title and lets the action wrap");
+  assert.match(css, /\[data-acp-summary-lower\]>\[data-acp-summary-row\]\{[^}]*flex-wrap:wrap/,
+    "the badges can wrap within their group");
   assert.match(css, /\[data-acp-activity-body\]\{[^}]*margin-top:0[^}]*border:0/, "expanded body joins flush with zero top gap or second outer border");
 });
 

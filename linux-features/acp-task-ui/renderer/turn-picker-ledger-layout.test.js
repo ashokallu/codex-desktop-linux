@@ -425,7 +425,7 @@ function mountEnvironment(options = {}) {
     refreshEligibleAgents: async () => {},
     retryAgent: async (kind) => { calls.retryAgent.push(kind); return { ok: true }; },
     loadCouncilDefaults: async () => policy,
-    projectCouncilPresence: async () => ({ present: true }),
+    projectCouncilPresence: options.projectCouncilPresence || (async () => ({ present: true })),
     readTrustedHostRoutes: async () => ({ routes: [] }),
     readAcpCouncilLayout: options.readAcpCouncilLayout || (async () => {
       calls.readLayout += 1;
@@ -770,6 +770,48 @@ test("Classic Next Send keeps role controls with the status while reloading the 
   assert.equal(summary.children.indexOf(roles) + 1, summary.children.indexOf(status));
   await flushMicrotasks();
   assert.equal(load().disabled, false);
+});
+
+test("a first Send draft shows Check eligibility before project council discovery finishes", async () => {
+  for (const initialHostLayout of ["classic", "ledger"]) {
+    let resolvePresence;
+    const pendingPresence = new Promise(resolve => { resolvePresence = resolve; });
+    let presenceRequests = 0;
+    const agent = {
+      ...buildRichAgents()[0],
+      eligible: false,
+      status: "project-check-required",
+      reason: "Choose Check eligibility to verify this agent.",
+    };
+    const env = mountEnvironment({
+      taskId: null, acpEnabled: false, acpAppWideEnabled: false,
+      initialHostLayout, initialHostLayoutSource: "file", agents: [agent],
+      projectCouncilPresence: () => { presenceRequests += 1; return pendingPresence; },
+    });
+    await flushMicrotasks();
+    env.composerNode.querySelector("[data-acp-startup-switch]").click();
+    await flushMicrotasks();
+    const open = env.composerNode.querySelector("[data-acp-open-panel]") ||
+      env.composerNode.querySelector('[data-acp-ledger-toggle="expand"]');
+    open.click();
+
+    const check = () => env.composerNode.querySelector('[data-acp-agent-action="check-eligibility"]');
+    assert.ok(check(), "the existing action is visible before the project lookup settles");
+    assert.equal(check().disabled, true);
+    assert.match(check().textContent, /Check eligibility/);
+    assert.match(env.composerNode.textContent, /Preparing eligibility check/);
+    assert.equal(presenceRequests, 1, "enabling the draft starts one project lookup");
+    check().click();
+    await flushMicrotasks();
+    assert.deepEqual(env.calls.retryAgent, []);
+
+    resolvePresence({ present: true });
+    await flushMicrotasks();
+    assert.equal(check().disabled, false);
+    check().click();
+    await flushMicrotasks();
+    assert.deepEqual(env.calls.retryAgent.map(request => request.kind), [agent.kind]);
+  }
 });
 
 test("a prepared first Send draft can turn ACP off without writing a host setting", async () => {

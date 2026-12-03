@@ -5851,7 +5851,10 @@ function acpTurnPickerFactory() {
       Promise.resolve(request).then(function (result) {
         if (result && !result.error && result.enabled === true) {
           draft.draftAcpEnabled = true;
-          if (acpIsEnabled(key)) refresh(key);
+          if (acpIsEnabled(key)) {
+            checkProjectCouncilPresence(key, false);
+            refresh(key);
+          }
         }
         renderMountedCouncils();
       }, renderMountedCouncils);
@@ -7481,6 +7484,7 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] [data-acp-agent-card][data-acp-agent-selected=true][data-acp-expanded=false] [data-acp-agent-toggle]:not(:disabled)[aria-expanded=false]{border-color:var(--acp-accent);background:color-mix(in srgb,var(--acp-accent) 24%,var(--acp-control));font-weight:700;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--acp-accent) 45%,transparent)}" +
       "[data-codex-acp-turn-picker] [data-acp-agent-settings][hidden]{display:none}" +
       "[data-codex-acp-turn-picker] [data-acp-agent-header-actions]{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-inline-start:auto;max-width:100%}" +
+      "[data-codex-acp-turn-picker] [data-acp-agent-header-actions] button[data-acp-agent-action=check-eligibility]:disabled{opacity:.6;cursor:not-allowed}" +
       "[data-codex-acp-turn-picker] [data-acp-readiness-badges]{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:5px}" +
       "[data-codex-acp-turn-picker] [data-acp-readiness-badges] span{border:1px solid color-mix(in srgb,currentColor 38%,transparent);border-radius:999px;padding:2px 6px;font-size:.68rem;line-height:1.3}" +
       "[data-codex-acp-turn-picker] [data-acp-agent-actions]{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:8px}" +
@@ -9761,10 +9765,22 @@ function acpTurnPickerFactory() {
       // could only ever agree with that reading or contradict it, so it is
       // not asked for.
       var piTimeoutCanRetry = !pauseAll && agent.kind === "pi" && agent.status === "readiness-check-timed-out";
-      var isProjectlessCheckRequired = state.projectRoot === null && !state.projectContextPending && agent.status === "projectless-check-required";
-      var isEligibilityCheckRequired = isProjectlessCheckRequired || agent.status === "project-check-required";
-      var isProjectlessBlocked = state.projectRoot === null && !state.projectContextPending && (agent.projectlessBlocked === true || (agent.evaluated && agent.evaluated.blocked === true));
-      var projectlessNeedsCheck = state.projectRoot === null && !state.projectContextPending && (isProjectlessCheckRequired || isProjectlessBlocked || (agent.projectlessCheckRequired === true));
+      var isProjectlessChat = state.projectRoot === null && !state.projectContextPending;
+      var isEligibilityCheckRequired = agent.status === "projectless-check-required" || agent.status === "project-check-required";
+      var isProjectlessBlocked = agent.projectlessBlocked === true || (agent.evaluated && agent.evaluated.blocked === true);
+      var projectlessNeedsCheck = isProjectlessChat &&
+        (agent.status === "projectless-check-required" || isProjectlessBlocked || agent.projectlessCheckRequired === true);
+      var checkingEligibility = state.checkingEligibility?.has(agent.kind) === true;
+      var showProjectlessCheck = isProjectlessChat && !pauseAll && typeof list.host?.checkProjectlessAgent === "function" &&
+        (checkingEligibility || projectlessNeedsCheck ||
+          (!agent.eligible && agent.status !== "ready" && agent.status !== "model-discovery-required"));
+      var showProjectCheck = projectChecksEligibilityOnDemand(state) && !pauseAll && (!agent.eligible || checkingEligibility) &&
+        typeof list.host?.retryAgent === "function";
+      var waitingForEligibility = !pauseAll && isEligibilityCheckRequired && !showProjectlessCheck && !showProjectCheck;
+      var eligibilitySetupError = waitingForEligibility && state.councilPresenceError === true;
+      var eligibilitySetupMessage = eligibilitySetupError
+        ? "Could not prepare eligibility. Refresh the project council to retry."
+        : "Preparing eligibility check…";
       input.disabled = projectlessNeedsCheck || (!agent.eligible && !canDiscover && !input.checked && !piTimeoutCanRetry);
       if (projectlessNeedsCheck) {
         input.checked = false;
@@ -9867,6 +9883,7 @@ function acpTurnPickerFactory() {
       var meta = el("small");
       var parts = [];
       if (pauseAll) parts.push(pauseInvalid ? "Pause policy unavailable; ACP routes are held" : "Paused by owner");
+      else if (waitingForEligibility) parts.push(eligibilitySetupMessage);
       else if (agent.eligible) parts.push("Eligible");
       else if (agent.status === "model-discovery-required") parts.push("Check to load live model choices; no child task is sent");
       else parts.push(typeof agent.reason === "string" && agent.reason ? agent.reason : (agent.status || "Unavailable"));
@@ -9900,7 +9917,7 @@ function acpTurnPickerFactory() {
       }
       var hasEligibilityError = eligibilityErrors.some(function (error) { return error.kind === agent.kind; });
       text(meta, hasEligibilityError ? "Check the Errors section." : parts.join(" · "));
-      meta.setAttribute("data-acp-severity", pauseAll ? "warning" : agent.eligible ? "success" : checkingAgent || canDiscover ? "warning" : "error");
+      meta.setAttribute("data-acp-severity", pauseAll || eligibilitySetupError ? "warning" : waitingForEligibility ? "neutral" : agent.eligible ? "success" : checkingAgent || canDiscover ? "warning" : "error");
       (pauseAll || !agent.eligible || checkingAgent ? agentAlerts : agentBody).appendChild(meta);
       var versionDifferences = [];
       if (agent.expectedVersion && agent.installedVersion && agent.expectedVersion !== agent.installedVersion)
@@ -9953,13 +9970,7 @@ function acpTurnPickerFactory() {
       // to ACP-INSTALL.md; newer stays advisory and remains selectable.
       // The check is kept available after failed installs and is shared
       // to inline, Workbench, classic and New picker via this factory.
-      var isProjectlessChat = state.projectRoot === null && !state.projectContextPending;
-      var checkingEligibility = state.checkingEligibility?.has(agent.kind) === true;
-      var showProjectlessCheck = isProjectlessChat && !pauseAll && (checkingEligibility || projectlessNeedsCheck ||
-        (!agent.eligible && agent.status !== "ready" && agent.status !== "model-discovery-required"));
-      var showProjectCheck = projectChecksEligibilityOnDemand(state) && !pauseAll && (!agent.eligible || checkingEligibility) &&
-        typeof list.host?.retryAgent === "function";
-      if (showProjectlessCheck || showProjectCheck) {
+      if (waitingForEligibility || showProjectlessCheck || showProjectCheck) {
         var checkLabel = checkingEligibility ? "Checking eligibility…" : "Check eligibility";
         var checkButton = el("button", checkLabel);
         checkButton.type = "button";
@@ -9967,11 +9978,11 @@ function acpTurnPickerFactory() {
         if (showProjectlessCheck) checkButton.setAttribute("data-acp-projectless-check", "");
         checkButton.setAttribute("data-acp-focus", agent.kind + ":check-eligibility");
         checkButton.setAttribute("aria-label", checkLabel + " for " + agent.label);
-        checkButton.title = showProjectCheck
+        checkButton.title = waitingForEligibility ? eligibilitySetupMessage : showProjectCheck
           ? "Recheck " + agent.label + " readiness for this project."
           : "Verify the installed CLI and separate adapter for " + agent.label + " before it can be selected (projectless)";
-        checkButton.disabled = state.loadingModels.has(agent.kind);
-        checkButton.addEventListener("click", (function(kind, inProject) { return function() {
+        checkButton.disabled = waitingForEligibility || state.loadingModels.has(agent.kind);
+        if (!waitingForEligibility) checkButton.addEventListener("click", (function(kind, inProject) { return function() {
           if (inProject) void retryAgent(key, kind, true);
           else void checkProjectlessEligibility(key, kind);
         }; })(agent.kind, showProjectCheck));

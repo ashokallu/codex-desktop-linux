@@ -2853,20 +2853,25 @@ export async function createAcpChildTaskRouter(options = {}) {
   const firstActivityLoadConversations = new Set();
   function projectInventory(result, agentStates = null, revision = startupRevision, projectRoot = options.projectRoot, eligibilityOnDemand = false) {
     if (result?.ok !== true || !Array.isArray(result.json?.agents)) return result;
-    const pending = kind => pendingFamilies.has(kind) || pendingReadiness.has(readinessSlot(kind, projectRoot));
+    const pending = kind => (!eligibilityOnDemand && pendingFamilies.has(kind)) ||
+      ((!eligibilityOnDemand || agentStates[kind] === 'enabled') && pendingReadiness.has(readinessSlot(kind, projectRoot)));
     const agents = result.json.agents.map(agent => {
       if (agent.status === 'paused') return agent;
       if (eligibilityOnDemand && agentStates[agent.kind] === 'enabled' && !startedKinds.has(agent.kind) && !agent.eligible)
         return { ...agent, status: 'project-check-required', reason: 'Choose Check eligibility to verify this agent.' };
-      if (!eligibilityOnDemand && startupPacer && pending(agent.kind))
+      if (startupPacer && pending(agent.kind))
         return { ...agent, eligible: false, status: 'startup-pending', reason: 'Checking this agent before it can be used' };
       return agent;
     });
     for (const agent of agents) recordAgentReady(agent);
     return { ...result, json: { ...result.json,
       ...(agentStates === null ? {} : { agentStates }),
-      startupPending: !eligibilityOnDemand && (startupKinds.some(kind =>
-        (agentStates === null || agentStates[kind] === 'enabled') && pending(kind)) || revision !== startupRevision),
+      // Pending is scoped to this exact project through readinessSlot and to
+      // its enabled kinds; the revision clause catches a wave that settled
+      // while this snapshot was being read. Un-started kinds contribute
+      // nothing, so an idle on-demand council keeps startupPending false.
+      startupPending: startupKinds.some(kind =>
+        (agentStates === null || agentStates[kind] === 'enabled') && pending(kind)) || revision !== startupRevision,
       ...(startupPacer ? { startupReadinessManaged: true,
         eligibleAgents: result.json.eligibleAgents.filter(agent => !pending(agent.kind)) } : {}),
       trustedHostRoutesRevision,
@@ -2929,6 +2934,9 @@ export async function createAcpChildTaskRouter(options = {}) {
         ...(agentStates === null ? {} : { agentStates }) });
       const effectiveRoot = projectRoot !== undefined ? projectRoot :
         (Object.hasOwn(options, 'projectRoot') ? options.projectRoot : undefined);
+      // This explicit check ran the root's readiness; record it so linked-root
+      // scheduling does not immediately re-check what was just proven.
+      if (kind === 'opencode' && effectiveRoot !== undefined) checkedOpenCodeProjects.add(effectiveRoot);
       const eligibleResult = kind === 'opencode' && effectiveRoot !== undefined
         ? await openCodeProjectContextStorage.run({ hasProjectRoot: true, projectRoot: effectiveRoot }, runEligible)
         : await runEligible();
@@ -3202,9 +3210,18 @@ export async function createAcpChildTaskRouter(options = {}) {
           return retryAgent(params.kind, projectRoot, { eligibilityCheck: eligibilityOnDemand });
         }
         if (eligibilityOnDemand) {
+          // An existing OpenCode family still needs a readiness check for
+          // each linked project. Other on-demand agents wait for an explicit check.
+          if (params?.kind === undefined || params.kind === 'opencode')
+            scheduleReadinessChecks(projectRoot, agentStates, { ...params, kind: 'opencode' });
+          // Capture the revision before the snapshot read: a readiness wave
+          // that settles while the inventory is being computed must still
+          // report the refresh as pending instead of hiding it behind the
+          // already-settled revision.
+          const revision = startupRevision;
           const result = await runWithOpenCodeProjectContext(action, params, () => host.eligibleAgents({
             ...params, agentStates, snapshotOnly: true }));
-          return projectInventory(result, agentStates, startupRevision, projectRoot, true);
+          return projectInventory(result, agentStates, revision, projectRoot, true);
         }
         // A cold startup can settle with no OpenCode adapter: its initial root
         // had no usable route, and the family must not be re-run. The first

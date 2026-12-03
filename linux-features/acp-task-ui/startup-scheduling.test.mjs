@@ -1971,6 +1971,60 @@ test('Desktop council inventories stay idle until an exact agent is checked', as
   }
 });
 
+test('a projectless-to-project council link schedules OpenCode readiness for the exact linked root', async () => {
+  const { fixture, projectA } = await openCodeHostFixture();
+  let router;
+  let finishLinkedCatalog;
+  const linkedCatalog = new Promise(resolve => { finishLinkedCatalog = resolve; });
+  try {
+    // Both roots are configured Councils, so on-demand gating applies. The
+    // owner's explicit Check eligibility on the boot root starts the OpenCode
+    // family once (with no usable route there); the linked root stays
+    // unchecked while a projectless chat links it.
+    const linked = path.join(projectA, 'linked-project');
+    await mkdir(linked);
+    await writeAgentConfig(projectA, { opencode: 'enabled' });
+    await writeAgentConfig(linked, { opencode: 'enabled', 'claude-code': 'paused' });
+    router = await fixture.create({ projectRoot: projectA, paceDesktopStartup: true,
+      env: hostEnv(projectA),
+      loadOpenCodeModels: async ({ projectRoot }) => projectRoot === linked
+        ? linkedCatalog : [] });
+
+    const checked = await router.route('eligibleAgents',
+      { projectRoot: projectA, kind: 'opencode', retry: true });
+    assert.equal(checked.ok, true, checked.error);
+
+    await router.route('eligibleAgents', { projectRoot: null });
+    const launchedFamilies = fixture.state.started.length;
+    const deadline = Date.now() + 5_000;
+    let result = await router.route('eligibleAgents', { projectRoot: linked });
+    assert.equal(result.json.startupPending, true, 'the renderer keeps refreshing the linked inventory');
+    assert.equal(openCodeRow(result)?.status, 'startup-pending');
+    assert.equal(openCodeRow(result)?.eligible, false);
+    finishLinkedCatalog([{ id: 'provider-b/model-b', label: 'Model B' }]);
+    while (Date.now() < deadline && openCodeRow(result)?.eligible !== true) {
+      await settle(25);
+      result = await router.route('eligibleAgents', { projectRoot: linked });
+    }
+    const row = openCodeRow(result);
+    assert.ok(row, 'the linked inventory reports the OpenCode row');
+    assert.equal(row.eligible, true, row.reason);
+    assert.equal(result.json.startupPending, false);
+    assert.deepEqual(row.modelOptions.map(model => model.id), ['provider-b/model-b'],
+      'the linked root checks its own catalog instead of the already-checked root');
+    assert.ok(fixture.state.opencodeDiscoverCalls.length > 0,
+      'the linked root schedules its own model discovery');
+    assert.equal(result.json.agents.find(entry => entry.kind === 'claude-code')?.status, 'paused',
+      'a paused agent stays paused and unchecked');
+    assert.equal(fixture.state.started.length, launchedFamilies,
+      'linked-root readiness scheduling launches no new agent family');
+  } finally {
+    finishLinkedCatalog([]);
+    if (router) await router.shutdown().catch(() => {});
+    await fixture.close();
+  }
+});
+
 test('OpenCode boot-disabled project-enabled first inventory runs its startup family once', async () => {
   const { fixture, projectA } = await openCodeHostFixture();
   let router;

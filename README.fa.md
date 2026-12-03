@@ -13,8 +13,8 @@ Rosterloom توزیع مستقل جامعه برای برنامهٔ دسکتاپ
 پس از دریافت مخزن، [پیش‌نیازهای ساخت](docs/build-and-packaging.md#prerequisites) را بخوانید. پروفایل پیش‌فرض به Rust 1.99.1 نیاز دارد. اگر این ابزار را ندارید، پیش از اجرای اسکریپت وابستگی‌ها Rustup را نصب کنید.
 
 ```bash
-git clone https://github.com/ashokallu/codex-desktop-linux.git
-cd codex-desktop-linux
+git clone https://github.com/ashokallu/rosterloom.git
+cd rosterloom
 git switch --detach "<reviewed tag or full commit>"
 bash scripts/install-deps.sh
 ```

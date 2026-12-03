@@ -13,8 +13,8 @@ Rosterloom 是 OpenAI 官方 Linux ChatGPT 桌面应用的独立社区发行版�
 克隆仓库后，先阅读[构建依赖](docs/build-and-packaging.md#prerequisites)。默认配置需要 Rust 1.99.1。若尚无所需工具链，请先安装 Rustup，再运行依赖脚本。
 
 ```bash
-git clone https://github.com/ashokallu/codex-desktop-linux.git
-cd codex-desktop-linux
+git clone https://github.com/ashokallu/rosterloom.git
+cd rosterloom
 git switch --detach "<reviewed tag or full commit>"
 bash scripts/install-deps.sh
 ```

@@ -43,8 +43,8 @@ below covers the release profile.
 Start with Git installed (`sudo apt install git` if needed), then clone the fork.
 
 ```sh
-git clone https://github.com/ashokallu/codex-desktop-linux.git
-cd codex-desktop-linux
+git clone https://github.com/ashokallu/rosterloom.git
+cd rosterloom
 git switch --detach "<reviewed tag or full commit>"
 ```
 
@@ -203,7 +203,7 @@ For an installed package, run `rosterloom --diagnose`. For the checkout
 build, use `./codex-app/start.sh --diagnose`. If upstream verification fails,
 check the system clock and network access before retrying.
 [Troubleshooting guide](docs/troubleshooting.md) ·
-[Report an issue](https://github.com/ashokallu/codex-desktop-linux/issues)
+[Report an issue](https://github.com/ashokallu/rosterloom/issues)
 
 ## Project documentation
 

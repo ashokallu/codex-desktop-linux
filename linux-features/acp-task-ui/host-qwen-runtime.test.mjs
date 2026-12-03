@@ -100,7 +100,9 @@ test('system Qwen resolution follows the selected npm executable instead of a re
   await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({ name: '@qwen-code/qwen-code', version: '99.0.0' }));
   await fs.writeFile(path.join(pkg, 'cli.js'), '#!/usr/bin/env node\n', { mode: 0o755 });
   await fs.symlink(path.join(pkg, 'cli.js'), path.join(bin, 'qwen'));
+  await fs.writeFile(path.join(bin, 'node'), '#!/bin/sh\nprintf "v18.19.1\\n"\n', { mode: 0o700 });
   const files = await resolveQwenSystemInstall(root, { PATH: `${bin}:/usr/bin:/bin` });
+  assert.equal(files.node, realpathSync(process.execPath));
   assert.equal(files.cliRoot, path.join(root, 'lib/node_modules'));
   assert.equal(files.cliEntryRelative, '@qwen-code/qwen-code/cli.js');
   assert.equal(files.packageFile, path.join(pkg, 'package.json'));

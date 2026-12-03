@@ -7,7 +7,7 @@ import { MAX_UNIX_SOCKET_PATH_BYTES } from './host-assignment-launch.mjs';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startQwenBroker, isQwenEffortId, QWEN_MAX_OUTPUT_TOKENS, QWEN_CONTEXT_TOKENS } from './host-qwen-broker.mjs';
 import { createQwenPromptBudget } from './host-qwen-prompt-budget.mjs';
 import { readQwenCredential, readQwenModels, QWEN_AUTH_ENV, QWEN_BASE_URL } from './host-qwen-credentials.mjs';
@@ -105,6 +105,7 @@ export function qwenRuntimeFailureReason(error) {
     return 'This Qwen installation links outside its package; that layout is not supported.';
   const safeReasons = new Set([
     'Qwen Node or sandbox helper is unavailable', 'System Qwen package is invalid',
+    'Qwen requires Node.js 22 or later', 'Qwen bundled Node runtime is unavailable',
     'QWEN_CREDENTIAL_NOT_CONFIGURED', 'QWEN_CREDENTIAL_UNREADABLE',
     'QWEN_CREDENTIAL_STORE_UNSAFE', 'QWEN_CREDENTIAL_STORE_INVALID',
     'QWEN_CREDENTIAL_ROUTE_NOT_CONFIGURED', 'QWEN_CREDENTIAL_CHANGED_DURING_READ',
@@ -462,6 +463,22 @@ export function qwenInstallPaths(home = os.homedir()) {
 // Resolve the selected system CLI. The standalone installer writes a tiny
 // absolute wrapper; npm installs expose the package entry through PATH.
 // No retained Desktop-owned copy is consulted.
+async function resolveQwenNpmNode() {
+  const coreDir = fileURLToPath(new URL('./acp', import.meta.url));
+  if (coreDir.endsWith('/.codex-linux/features/acp-task-ui/acp') || process.versions.electron) {
+    try {
+      const { resolveDesktopProjectToolsNode } = await import(pathToFileURL(path.join(coreDir, 'project-tools.mjs')).href);
+      return resolveDesktopProjectToolsNode(coreDir).path;
+    } catch {
+      throw Error('Qwen bundled Node runtime is unavailable');
+    }
+  }
+  // Source commands already run under Node. Reuse that runtime so an older
+  // system executable found on PATH cannot take over the Qwen launch.
+  if (Number.parseInt(process.versions.node, 10) < 22) throw Error('Qwen requires Node.js 22 or later');
+  return realpath(process.execPath);
+}
+
 export async function resolveQwenSystemInstall(home = os.homedir(), env = process.env) {
   const command = await resolveSystemExecutable('qwen', { home, env });
   const standalone = qwenInstallPaths(home);
@@ -493,7 +510,7 @@ export async function resolveQwenSystemInstall(home = os.homedir(), env = proces
     cliRoot = await realpath(cliRoot);
     cliEntryRelative = path.relative(cliRoot, command);
     packageFile = path.join(packageRoot, 'package.json');
-    node = await resolveSystemExecutable('node', { home, env });
+    node = await resolveQwenNpmNode();
   }
   if (!/^[A-Za-z0-9@._/-]+$/.test(cliEntryRelative) || cliEntryRelative.split('/').includes('..'))
     throw Error('System Qwen entry path is unsupported');

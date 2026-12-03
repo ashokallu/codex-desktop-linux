@@ -109,6 +109,16 @@ description: Use before routing or editing a task when ACP grant tools are avail
   expected optional step is skipped. Name the step, why, and what happens
   next. Acknowledge the reminders read, report task-list update failures,
   and state grant and grant-change findings even when no delegation follows.
+- Use the current host's effective `acpEnabled` value to apply the ACP
+  reminders, including pinned and default reminders. A confirmed false value
+  is the owner's choice to work without ACP. Main handles authorized work
+  directly and does not ask the owner to enable ACP. If the owner turns ACP off
+  during a round, stop sending ACP prompts and follow the owner's directions
+  for the existing sessions.
+- With ACP enabled, act as orchestrator for the owner's selected roles or
+  unassigned choices. An empty, stale, or unavailable grant does not turn ACP
+  off. Verify exact grants before dispatch and report a blocked assignment
+  while continuing any authorized read-only work.
 - With a healthy current-turn ACP grant, **delegate only through the selected
   ACP agents**. Do not use `spawn_agent` (including internal explorers,
   workhorses and reviewers) or create a native task to do that work.
@@ -136,11 +146,9 @@ description: Use before routing or editing a task when ACP grant tools are avail
   [linked session decision](references/round-execution.md#linked-desktop-task-follow-ups)
   before continuing, reopening, or creating a session for that task. Automatic
   round-plan approval does not select a session for this decision.
-- When ACP is confirmed off or no usable ACP grant is available, Main may
-  choose native subagents within the active runtime's permissions and the
-  task's constraints. Confirm unavailability through the current host grant
-  or the absence of ACP capability in the active runtime. An unavailable
-  seat does not displace another eligible ACP route for the work.
+- An unavailable seat does not displace another eligible ACP route for the
+  work. When the runtime has no ACP capability, keep any explicit ACP
+  requirement in force and follow the task's native-tool permissions.
   Native child tasks stay native. Main may use a small subagent team for a
   substantial review when permitted and when distinct evidence justifies the
   token cost. Main owns the verdict.
@@ -175,9 +183,12 @@ an ACP dispatch.
 
 The four initial pins are:
 
-1. Act as orchestrator for this task. Coordinate the selected ACP sessions
-   for investigation, implementation, and review. Verify and integrate their
-   handoffs.
+1. ACP is the owner's choice. When ACP is enabled for this chat, act as
+   orchestrator for the selected ACP sessions and verify and integrate their
+   handoffs. When ACP is off, Main handles authorized work directly without
+   asking the owner to enable ACP. Apply ACP-specific reminders and defaults
+   only while ACP is enabled. Owner directions for settling existing
+   sessions still apply.
 2. At task pickup, say who owns the work and why Main acts directly if
    applicable. Name the agent and assignment before ACP dispatch. Promptly
    report each ACP action's verified outcome, including child created,
@@ -195,19 +206,19 @@ The owner can edit, unpin, or delete these reminders in the Desktop task list.
 
 The remaining defaults are:
 
-  1. Orchestrator implementation gate (P0). When Main is assigned to
-     orchestrate, verify the exact eligible Workhorse session, write scope,
-     source revision, and host-confirmed assignment delivery before
-     implementation. Main implements only when the owner explicitly assigns
-     it to Main. If blocked, report the exact reason and continue read-only
-     investigation. A grant or queued receipt alone is insufficient. Main
-     verifies and integrates the Workhorse handoff.
-  2. Act as orchestrator for this task. On each prompt, read the current ACP
-     grant and grant changes. Say whether project council roles are enabled
-     and whether this is a first, changed, unchanged, or unknown-baseline
-     grant. Use the request and current assigned roles or unassigned model
-     selections to decide who should act. Briefly give the reason for using
-     those agents or Main. Coordinate, verify, and integrate ACP handoffs.
+  1. Orchestrator implementation gate (P0). When ACP is enabled and Main is
+     assigned to orchestrate, verify the eligible Workhorse session, write
+     scope, source revision, and host-confirmed delivery before
+     implementing. A grant or queue receipt alone is insufficient. If
+     blocked, report the reason and continue read-only. Main implements
+     directly when ACP is off or the owner explicitly assigns the work to
+     Main. Main verifies and integrates ACP handoffs.
+  2. On each prompt, read the host's effective ACP state, grant, and grant
+     changes. If ACP is enabled, act as orchestrator, report which council
+     roles are enabled and whether the grant is first, changed, unchanged,
+     or lacks a baseline, and route through the current choices. If ACP is
+     off, Main handles authorized work directly. An empty or unavailable
+     grant does not mean ACP is off.
   3. Main owns changes to orchestration workflows and packaged orchestration
      skills. Apply the change yourself with the context that triggered it,
      verify it, and commit locally when requested.

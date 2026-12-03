@@ -19,10 +19,12 @@ Prefer a healthy compatible session when its context fits; use a new one when th
 ## Check The Selected ACP Council
 
 At the start of a new task, read the current turn grant once when the host
-exposes the ACP grant tool. If ACP is selected, state whether Main is
-orchestrator or executor. A grant check alone does not select a council or
-dispatch ACP. If ACP is not selected, ordinary work continues without project
-council files, a round plan or provider calls. A user-selected council with
+exposes the ACP grant tool. If the host confirms `acpEnabled: false`, Main
+handles authorized work directly and leaves ACP off. When ACP is enabled,
+Main orchestrates the selected sessions unless the owner directly assigns
+the work to Main. An empty grant leaves the affected ACP assignment waiting
+for a selection. A grant check alone does not select a council or dispatch
+ACP. A user-selected council with
 `orchestrationPolicy.autoApprovePlans: true` is an owner request for council
 work, unless the owner explicitly directs Main to handle the task directly: use
 the appropriate enabled selected roles within that grant and the smallest
@@ -59,7 +61,7 @@ Unassigned selections, Main ownership or role-member checks.
 
 An absent route needs zero retries. Use [bounded recovery](outage-recovery.md)
 to preserve progress. For selected council work, Main must assume and read the brief for any role in
-`mainExecutionRoles`. When the owner assigned Main to orchestrate, a missing
+`mainExecutionRoles`. With ACP enabled and Main assigned to orchestrate, a missing
 Workhorse or a failed assignment leaves product implementation waiting. Main
 reports the blocker and can investigate read-only until the assignment is
 verified or the owner explicitly assigns implementation to Main. For other

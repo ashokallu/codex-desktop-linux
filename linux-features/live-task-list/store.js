@@ -10,7 +10,13 @@ const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const DEFAULT_REMINDERS = require("./default-reminders.json")
   .map(entry => typeof entry === "string" ? { text: entry } : entry);
-const DEFAULT_REMINDER_TEXTS = new Set(DEFAULT_REMINDERS.map(({ text }) => text));
+const UPDATED_DEFAULT_TEXTS = new Map(DEFAULT_REMINDERS
+  .filter(({ previousText }) => previousText)
+  .map(({ previousText, text }) => [previousText, text]));
+const DEFAULT_REMINDER_TEXTS = new Set([
+  ...DEFAULT_REMINDERS.map(({ text }) => text),
+  ...UPDATED_DEFAULT_TEXTS.keys(),
+]);
 
 const STATUSES = new Set(["pending", "in_progress", "blocked", "completed", "cancelled"]);
 const WORK_LOCATIONS = new Set(["unknown", "isolated-worktree", "main-checkout", "committed"]);
@@ -296,7 +302,10 @@ function normalizeOperations(operations, limits, kind = "task-list") {
 // row: `source` always names the last authenticated writer, never the
 // original creator. Reminder priority is computed independently on read.
 function reminderSnapshotItem(item) {
-  return { ...item, priority: DEFAULT_REMINDER_TEXTS.has(item.text) ? "default" : "owner" };
+  // Present revisions of exact shipped defaults without restamping or moving
+  // saved reminders. Preserve custom text and archived history.
+  const text = item.archivedAt === undefined ? UPDATED_DEFAULT_TEXTS.get(item.text) ?? item.text : item.text;
+  return { ...item, text, priority: DEFAULT_REMINDER_TEXTS.has(item.text) ? "default" : "owner" };
 }
 
 function orderedReminders(items, manualOrder) {
@@ -325,7 +334,7 @@ function applyReminderOperations(items, operations, previouslyMinted, limits, ac
   }
   if (operations[0]?.type === "load-defaults") {
     if (actor !== "owner" && actor !== "bootstrap") fail("invalid_authority");
-    const existing = new Set(items.map(item => item.text));
+    const existing = new Set(items.map(({ text }) => UPDATED_DEFAULT_TEXTS.get(text) ?? text));
     const active = items.filter(item => item.archivedAt === undefined);
     let remaining = MAX_REMINDERS - active.length;
     let pins = active.filter(item => item.pinned === true).length;

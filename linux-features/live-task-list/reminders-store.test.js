@@ -378,6 +378,37 @@ test("packaged reminder checklist matches the preset and restores a missing Work
   assert.deepEqual(final.filter(item => item.id !== restored.addedIds[0]), kept);
 });
 
+test("revised ACP defaults preserve saved provenance, pins, and custom reminders", t => {
+  const { store, scope } = fixture(t);
+  const revised = require("./default-reminders.json").filter(entry => entry.previousText);
+  assert.ok(revised.length > 0);
+  const customText = revised[0].previousText + " Project preference.";
+  function update(operationId, operations, actor = "owner") {
+    const { generation, revision } = store.read(scope, live);
+    return store.update(scope, live, {
+      expectedGeneration: generation, expectedRevision: revision, operationId, operations,
+    }, actor);
+  }
+  const { addedIds } = update("save-previous-defaults", [
+    ...revised.map(entry => ({ type: "create", text: entry.previousText })),
+    { type: "create", text: customText },
+  ]);
+  update("keep-owner-pin", [{ type: "pin", itemId: addedIds[0], pinned: true }]);
+  update("load-revised-defaults", [{ type: "load-defaults" }]);
+  const { items } = store.read(scope, live);
+  for (const [index, entry] of revised.entries()) {
+    const matching = items.filter(item => item.text === entry.text);
+    assert.equal(matching.length, 1, "loading defaults does not duplicate a saved prior version");
+    assert.equal(matching[0].id, addedIds[index]);
+    assert.equal(matching[0].source, "owner");
+    assert.equal(matching[0].priority, "default");
+  }
+  assert.equal(items.find(item => item.id === addedIds[0]).pinned, true);
+  assert.equal(items.find(item => item.id === addedIds.at(-1)).text, customText);
+  update("unpin-revised-default", [{ type: "pin", itemId: addedIds[0], pinned: false }]);
+  assert.notEqual(store.read(scope, live).items.find(item => item.id === addedIds[0]).pinned, true);
+});
+
 test("default loaders fill 44 active rows to capacity without counting archive or repinning", t => {
   const { createDraftReminders } = require("./draft-reminders.js");
   const defaults = require("./default-reminders.json");

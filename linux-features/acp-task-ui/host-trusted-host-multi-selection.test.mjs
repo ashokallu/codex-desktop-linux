@@ -589,7 +589,7 @@ for (const scenario of ['disabled', 'disabled-after-commit', 'current-ordinary-g
       if (scenario === 'disabled-after-commit') { control.enabled = false; control.generation++; }
       const result = await service.send({ ...request, ownerDirectToken: committed.json.ownerDirectToken });
       assert.equal(result.ok, false);
-      assert.equal(result.code, 'trusted_host_selection_changed');
+      assert.equal(result.code, 'acp_chat_off');
     }
     assert.equal(sessions.length, 0, 'the provider must not be contacted');
   });

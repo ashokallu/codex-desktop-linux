@@ -5296,8 +5296,11 @@ export function createAcpChildTaskHost(options = {}) {
       request.originCallKey !== null && !codexCallAborted(request.originCallKey) &&
       !cancellingChildren.has(item.childId) && !reconciliationRequired.has(item.childId) &&
       liveChildren.get(item.childId) === live && live.sessionId === item.sessionId &&
-      authorization.writeScope === JSON.stringify(live.authorizedWriteScope ?? null) &&
-      (request.writeScope == null || authorization.writeScope === JSON.stringify(request.writeScope));
+      // The turn this item waited on may have published a new scope when it
+      // settled. An explicit request must equal that current host-owned scope;
+      // an inherited one must still find the scope captured at admission.
+      (request.writeScope == null ? authorization.writeScope : JSON.stringify(request.writeScope)) ===
+        JSON.stringify(live.authorizedWriteScope ?? null);
     if (!stillCurrent()) return false;
     const selected = fork?.kind === "prompt-fork" ? fork.config :
       currentGrant.agentConfigs.get(JSON.stringify([request.agentKind, request.agentConfig?.modelId, request.agentConfig?.effortId]));

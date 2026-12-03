@@ -181,6 +181,8 @@ test('queued Workhorse follow-up is not delivered after the turn grant is revoke
 });
 
 async function supersedeTurn(fx, selection, turnId) {
+  // Desktop announces the native turn; a queued lease only accepts turns it observed.
+  fx.notifyNative({ method: 'turn/started', params: { threadId: 'parent', turn: { id: turnId } } });
   const replacement = await fx.host.prepareGrant(selection);
   assert.equal(replacement.ok, true, replacement.error);
   const committed = await fx.host.grantCommit({ ...selection, threadId: 'parent', turnId,
@@ -587,4 +589,84 @@ test('a deselected tuple cannot edit a queued message, but panel can', async (t)
   assert.equal((await first).ok, true);
   fx.sessionHooks.museSend = null;
   await fx.host.shutdown();
+});
+
+// A direct follow-up may move the writer to a new declared scope. The host
+// publishes that scope only when the turn settles, so anything queued behind
+// it was accepted while the previous scope was still the live one.
+async function queueBehindScopeChange(t, { runningScope, queuedScope, beforeRelease }) {
+  const fx = await createReuseFixture(t);
+  let calls = 0;
+  let releaseRunning;
+  let enteredRunning;
+  const runningEntered = new Promise(resolve => { enteredRunning = resolve; });
+  fx.sessionHooks.museSend = async () => {
+    calls += 1;
+    if (calls === 2) {
+      enteredRunning();
+      await new Promise(resolve => { releaseRunning = resolve; });
+    }
+    return {
+      messages: [{ actor: 'agent', messageId: `reply-${calls}`, text: 'complete' }],
+      turnComplete: true, sessionClosed: false, cleanupComplete: false,
+      sessionRetained: true, nextJobId: `muse-job-${calls}`,
+    };
+  };
+  const started = await fx.invokeNativeSend({ writeScope: { prefixes: ['src'] }, message: 'initial work' });
+  assert.equal(started.ok, true);
+  const childId = (await fx.host.list({ conversationId: 'parent' })).json.children[0].childId;
+  const running = fx.invokeNativeSend({ childId, writeScope: runningScope, message: 'running work' });
+  await runningEntered;
+  const queued = await fx.invokeNativeSend({ childId, writeScope: queuedScope, message: 'queued work' });
+  assert.equal(queued.body.queued, true);
+  await beforeRelease?.(fx);
+  releaseRunning();
+  assert.equal((await running).ok, true);
+  const settled = async (state) => {
+    const item = await waitForFollowUp(fx, childId, queued.body.messageId, state);
+    const after = (await fx.host.read({ conversationId: 'parent', childId })).json;
+    fx.sessionHooks.museSend = null;
+    await fx.host.shutdown();
+    return { item, calls, copies: after.child.messages.filter(m => m.text === 'queued work').length };
+  };
+  return settled;
+}
+
+for (const rollover of [false, true]) {
+  test(`queued follow-up delivers once under the scope its running turn publishes${rollover ? ' across a turn supersede' : ''}`, async (t) => {
+    const settled = await queueBehindScopeChange(t, {
+      runningScope: { prefixes: ['docs'] }, queuedScope: { prefixes: ['docs'] },
+      beforeRelease: rollover ? fx => supersedeTurn(fx, fx.selection, 'next-turn') : null,
+    });
+    const { item, calls, copies } = await settled('delivered');
+    assert.equal(item.delivery, 'delivered');
+    assert.equal(calls, 3);
+    assert.equal(copies, 1);
+  });
+}
+
+for (const [name, runningScope, queuedScope] of [
+  ['a scope the running turn did not publish', { prefixes: ['src'] }, { prefixes: ['docs'] }],
+  ['the previous scope after the running turn published another', { prefixes: ['docs'] }, { prefixes: ['src'] }],
+]) {
+  test(`queued follow-up is not delivered with ${name}`, async (t) => {
+    const settled = await queueBehindScopeChange(t, { runningScope, queuedScope });
+    const { item, calls } = await settled('failed');
+    assert.equal(item.delivery, 'not-dispatched');
+    assert.equal(calls, 2);
+  });
+}
+
+test('queued follow-up matching the published scope is still denied after revocation', async (t) => {
+  const settled = await queueBehindScopeChange(t, {
+    runningScope: { prefixes: ['docs'] }, queuedScope: { prefixes: ['docs'] },
+    beforeRelease: async (fx) => {
+      await supersedeTurn(fx, fx.selection, 'next-turn');
+      const revoked = await fx.host.revokeGrant({ conversationId: 'parent', threadId: 'parent', turnId: 'next-turn' });
+      assert.equal(revoked.ok, true);
+    },
+  });
+  const { item, calls } = await settled('failed');
+  assert.equal(item.delivery, 'not-dispatched');
+  assert.equal(calls, 2);
 });

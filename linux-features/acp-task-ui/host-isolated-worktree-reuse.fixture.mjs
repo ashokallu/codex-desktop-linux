@@ -334,13 +334,17 @@ export async function createReuseFixture(t, hostOptions = {}, { includeDeepSeek 
   });
   assert.equal(committed.ok, true, committed.error);
 
+  const nativeHandlers = new Set();
   const connection = {
     hostId: 'local',
     connection: {},
     disposed: false,
     isLocalAppServerConnection: () => true,
     captureRequestLifetime: () => () => {},
-    registerInternalNotificationHandler: () => () => {},
+    registerInternalNotificationHandler: (handler) => {
+      nativeHandlers.add(handler);
+      return () => nativeHandlers.delete(handler);
+    },
     readThread: async () => ({ cwd: source })
   };
 
@@ -412,22 +416,23 @@ export async function createReuseFixture(t, hostOptions = {}, { includeDeepSeek 
           if (assertCheckoutHook) await assertCheckoutHook();
           assert.equal(git('rev-parse', 'HEAD'), originHead);
         },
-        retainFollowUpTurn: async () => {
+        retainFollowUpTurn: async (getCommittedTurnId) => {
           origin.assertCurrent();
           await origin.assertSource?.();
           if (typeof origin.acquireFollowUpTurnLease !== 'function')
             throw Error('native follow-up turn lease is unavailable');
-          const lease = origin.acquireFollowUpTurnLease();
-          return Object.freeze({
+          const lease = origin.acquireFollowUpTurnLease(getCommittedTurnId);
+          const bind = (view) => ({
             checkout: { checkoutRoot: source, head: originHead },
-            assertCurrent: lease.assertCurrent,
+            assertCurrent: view.assertCurrent,
             assertCheckout: async () => {
               if (assertCheckoutHook) await assertCheckoutHook();
               assert.equal(git('rev-parse', 'HEAD'), originHead);
-              lease.assertCurrent();
+              view.assertCurrent();
             },
-            release: lease.release,
           });
+          return Object.freeze({ ...bind(lease), release: lease.release,
+            forQueuedFollowUpTurn: (turnId) => Object.freeze(bind(lease.forQueuedFollowUpTurn(turnId))) });
         },
       })
     );
@@ -485,6 +490,7 @@ export async function createReuseFixture(t, hostOptions = {}, { includeDeepSeek 
     inventoryHooks,
     connection,
     invokeNativeSend,
+    notifyNative: (event) => { for (const handler of [...nativeHandlers]) handler(event); },
     invokeNativeTransfer,
     recordFixtureRelease
   };

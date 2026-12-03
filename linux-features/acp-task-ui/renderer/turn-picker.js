@@ -2381,6 +2381,44 @@ function acpTurnPickerFactory() {
       addCopyRow(section, "code", entry[1], "Copy command", "council-help-copy-" + index,
         "Copy command for " + entry[0].toLowerCase());
     });
+
+    var files = addTopic("council-files", "Council files");
+    files.appendChild(el("p", "These files live in .codex-council/ in the project folder. " +
+      "They steer which agents, models and instructions the council uses; they never install tools or grant access. " +
+      "Each entry names the Help topic that creates or refreshes the file."));
+    function addFileRow(file, description, focusSuffix) {
+      files.appendChild(el("p", description));
+      addCopyRow(files, "code", file, "Copy path", "council-help-copy-file-" + focusSuffix,
+        "Copy path for " + file);
+    }
+    addFileRow(".codex-council/config.jsonc",
+      "config.jsonc is the editable council configuration: each role\u2019s seats pick an agent, model and reasoning effort, " +
+      "and width, quorum and parallel-agents set capacity. \u201cSet up a project council\u201d creates it; " +
+      "\u201cValidate council settings\u201d checks edits.", "config");
+    addFileRow(".codex-council/config.jsonc.example",
+      "config.jsonc.example is the starter configuration kept for reference. " +
+      "\u201cRefresh the ACP install guide\u201d restores it when it is missing.", "example");
+    addFileRow(".codex-council/agents.json",
+      "agents.json enables agents for this project: enabled, disabled or paused. \u201cDetect installed agents\u201d " +
+      "fills entries you have not set and preserves saved choices; \u201cSet up ACP agents\u201d installs missing tools " +
+      "from the install guide.", "agents");
+    addFileRow(".codex-council/model-catalog.jsonc",
+      "model-catalog.jsonc is the generated snapshot of model IDs and reasoning options for the agents enabled in " +
+      "agents.json, and it stays gitignored. \u201cRefresh the model catalog\u201d replaces it; " +
+      "\u201cValidate seats against the catalog\u201d compares your seats to it.", "catalog");
+    addFileRow(".codex-council/orchestrator.md",
+      "orchestrator.md, the role briefs (investigator, planner, architect, workhorse, critic, code-reviewer), " +
+      "principles.md and references/ are the instructions each council seat follows; edit them freely. " +
+      "\u201cRefresh council role briefs\u201d updates unchanged copies, keeps project edits and reports conflicts.", "briefs");
+    addFileRow(".codex-council/ACP-INSTALL.md",
+      "ACP-INSTALL.md is the install guide for supported ACP tools and their tested versions. " +
+      "\u201cRefresh the ACP install guide\u201d replaces it with the copy shipped by this build.", "install");
+    addFileRow(".codex-council/.brief-baselines.json",
+      ".brief-baselines.json records the shipped brief versions so \u201cRefresh council role briefs\u201d can tell " +
+      "project edits from untouched files. The refresh tools maintain it.", "baselines");
+    files.appendChild(el("p", "Initialization also writes README.md, local.jsonc.example and a .gitignore that keeps " +
+      "local.jsonc and the model catalog out of version control. Put personal overrides in local.jsonc."));
+
     topicNav.select(state.activeHelpTopic || "setup");
     return content;
   }
@@ -6066,7 +6104,7 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-roster-label]{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:4px;padding-top:10px;border-top:1px solid var(--acp-v2-line);font-size:12px;font-weight:600;color:var(--acp-v2-muted)}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-roster-label]>strong{color:var(--acp-v2-ink)}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-role-detail-list]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:4px}" +
-      "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-member-role]{border:1.2px solid var(--acp-v2-overview-subborder);border-radius:9px;padding:10px 12px;background:var(--acp-v2-overview-subbg)}" +
+      "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-member-role]{border:1.2px solid var(--acp-v2-agent-card-border);border-radius:9px;padding:10px 12px;background:var(--acp-v2-overview-subbg)}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-clusters]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;min-width:0}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-cluster]{display:grid;align-content:start;gap:10px;min-width:0;padding:12px 14px;border:1.2px solid var(--acp-v2-overview-subborder);border-radius:10px;background:var(--acp-v2-overview-subbg)}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-cluster][data-acp-cluster-kind=danger]{border-color:color-mix(in srgb,var(--acp-v2-clay) 44%,var(--acp-v2-overview-subborder));background:color-mix(in srgb,var(--acp-v2-clay) 4%,var(--acp-v2-overview-subbg))}" +
@@ -7059,7 +7097,7 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] [data-acp-choice-list]:empty{display:none}" +
       "[data-codex-acp-turn-picker] [data-acp-role-intent=unassigned]{grid-column:1/-1;font-size:.75rem;line-height:1.4;color:var(--acp-muted);margin:0}" +
       "[data-codex-acp-turn-picker]{--acp-expand-border:var(--acp-overview-subborder);--acp-section-outline:1.2px solid var(--acp-overview-border);--acp-settings-outline:1.2px solid color-mix(in srgb,CanvasText 22%,transparent)}" +
-      "[data-codex-acp-turn-picker] [data-acp-member-role]{min-width:0;border:1px solid var(--acp-expand-border);border-radius:8px;padding:12px;background:var(--acp-surface)}" +
+      "[data-codex-acp-turn-picker] [data-acp-member-role]{min-width:0;border:1px solid var(--acp-agent-card-border);border-radius:8px;padding:12px;background:var(--acp-surface)}" +
       "[data-codex-acp-turn-picker] [data-acp-role-header]{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-height:24px;margin-bottom:5px}" +
       "[data-codex-acp-turn-picker] [data-acp-role-header] :is([data-acp-role-header-title],[data-acp-role-header-actions]){display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}" +
       "[data-codex-acp-turn-picker] [data-acp-role-header-actions]{justify-content:flex-end;margin-inline-start:auto}" +
@@ -7193,7 +7231,7 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] [data-acp-turn-status]>[data-acp-preview-part=selection]:empty{display:none}" +
       "[data-codex-acp-turn-picker] [data-acp-turn-details]{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 6px;min-width:0}" +
       "[data-codex-acp-turn-picker] [data-acp-turn-status] [data-acp-preview-part]{display:inline-flex;align-items:baseline;max-width:100%;box-sizing:border-box;min-width:0;padding:2px 8px;border:1px solid color-mix(in srgb,currentColor 34%,transparent);border-radius:999px;background:color-mix(in srgb,currentColor 8%,var(--acp-control));font-size:.72rem;font-weight:580;line-height:1.35;white-space:normal;overflow-wrap:anywhere}" +
-      "[data-codex-acp-turn-picker] [data-acp-next-role-list]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:5px 0 9px;padding:10px;min-width:0;max-width:820px;border:1px solid var(--acp-border);border-radius:10px;background:color-mix(in srgb,var(--acp-control) 58%,var(--acp-surface));box-sizing:border-box}" +
+      "[data-codex-acp-turn-picker] [data-acp-next-role-list]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:5px 0 9px;padding:10px;min-width:0;max-width:820px;border:1px solid var(--acp-agent-card-border);border-radius:10px;background:color-mix(in srgb,var(--acp-control) 58%,var(--acp-surface));box-sizing:border-box}" +
       "[data-codex-acp-turn-picker] [data-acp-next-role-list] label{width:100%;min-width:0;min-height:40px;display:flex;align-items:center;gap:5px 7px;box-sizing:border-box;margin:0;padding:7px 10px;border:1px solid var(--acp-border);border-radius:8px;background:var(--acp-control);cursor:pointer;overflow-wrap:anywhere}" +
       "[data-codex-acp-turn-picker] [data-acp-next-role-list] label>span:not([data-acp-preview-role-state]){flex:1;min-width:0}" +
       "[data-codex-acp-turn-picker] [data-acp-next-role-list] [data-acp-preview-role-state]{margin-inline-start:auto}" +
@@ -7389,6 +7427,9 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-summary] > span:not([data-acp-choice-access-workspace],[data-acp-choice-settings-summary]){box-sizing:border-box;width:100%;padding:5px 0}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-summary] > span:first-child:not([data-acp-choice-access-workspace],[data-acp-choice-settings-summary]){padding-top:2px}" +
       "[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]){box-sizing:border-box;width:50%;min-width:min(100%,15rem);padding:8px 12px;border:1px solid var(--acp-border);border-radius:8px}" +
+      // The owner marked the model choice preview box for the brighter Agent
+      // card border; the neighbouring checkout-meta box keeps its quiet border.
+      "[data-codex-acp-turn-picker] [data-acp-choice-access-workspace]{border-color:var(--acp-agent-card-border)}" +
       "@container (max-width:620px){[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]){width:100%}}" +
       "[data-codex-acp-turn-picker] [data-acp-model-choice-header] > [data-acp-model-choice-summary]:first-child{flex:1 1 15rem}" +
       "[data-codex-acp-turn-picker] [data-acp-model-choice-summary] > [data-acp-choice-access-workspace]{width:100%}" +
@@ -7400,7 +7441,7 @@ function acpTurnPickerFactory() {
         "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) [data-acp-choice-access-workspace]{grid-area:1/1}" +
         "[data-codex-acp-turn-picker] [data-acp-model-choice-header]:has(> [data-acp-model-choice-summary]:first-child) [data-acp-choice-settings-summary]{grid-area:2/1}" +
       "}" +
-      "[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-summary] > [data-acp-choice-settings-summary]{box-sizing:border-box;width:fit-content;max-width:100%;padding:9px 12px;border:1px solid var(--acp-border);border-radius:8px}" +
+      "[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-summary] > [data-acp-choice-settings-summary]{box-sizing:border-box;width:fit-content;max-width:100%;padding:9px 12px;border:1px solid var(--acp-agent-card-border);border-radius:8px}" +
       "[data-codex-acp-turn-picker] [data-acp-model-choice-summary] > [data-acp-choice-access-workspace] + [data-acp-choice-settings-summary]{width:100%}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-settings-label]{color:var(--acp-muted);margin-inline-end:3px}" +
       "[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]) > span{display:block;padding:3px 0}" +

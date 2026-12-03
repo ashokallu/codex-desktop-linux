@@ -26,7 +26,7 @@ Your main chat uses OpenAI's Codex harness in that desktop app. This independent
 fork distributes wrapper source and original artwork. [Upstream community
 wrapper](https://github.com/ilysenko/codex-desktop-linux) · [License](#license)
 
-[Get started on Ubuntu](#install) · [Step-by-step build guide](docs/build-ubuntu-24.04.md) · [What Rosterloom adds](docs/feature-overview.md) · [How Rosterloom works](docs/how-rosterloom-works.md) · [Explore the optional features](#what-you-can-add)
+[Get started on Ubuntu](#install) · [Step-by-step build guide](docs/build-ubuntu-24.04.md) · [What Rosterloom adds](docs/feature-overview.md) · [How Rosterloom works](docs/how-rosterloom-works.md) · [ACP Council files](docs/acp-council.md) · [Explore the optional features](#what-you-can-add)
 
 ## Install
 

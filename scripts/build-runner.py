@@ -103,7 +103,7 @@ def source_commit():
 def validate_targets(paths, spec):
     home = Path(spec["owner"]["home"])
     cargo_root = ROOT / "target"
-    managed = [home / ".cache/codex-desktop-dev", home / ".local/share/rosterloom/acp-agents", cargo_root]
+    managed = [home / ".cache/codex-desktop-dev", home / ".local/share/codex-desktop/acp-agents", cargo_root]
     protected = [ROOT / ".git", ROOT / "linux-features", Path("/opt/rosterloom"), Path("/opt/codex-desktop"),
                  home / ".config", home / ".codex", home / ".local/state", home / ".npm"]
     protected += [Path(p) for p in spec.get("protectedPaths", [])]

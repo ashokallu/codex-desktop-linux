@@ -12,8 +12,8 @@ test("Rosterloom CI runs only source checks with read-only repository access", (
   const jobs = workflow.split(/^jobs:\n/m)[1];
   assert.deepEqual([...jobs.matchAll(/^  ([\w-]+):/gm)].map((match) => match[1]), ["source"]);
   assert.deepEqual([...jobs.matchAll(/^\s*- uses: (.+)$/gm)].map((match) => match[1]), [
-    "actions/checkout@v4",
-    "actions/setup-node@v4",
+    "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7",
+    "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7",
   ]);
   assert.match(jobs, /persist-credentials: false/);
   assert.deepEqual([...jobs.matchAll(/^\s*(?:- )?run: (.+)$/gm)].map((match) => match[1]), [

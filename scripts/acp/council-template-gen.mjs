@@ -27,6 +27,9 @@ export function portablePrinciples(text) {
 }
 
 export function portableMain(text) {
+  text = replaceOnce(text,
+    "[workhorse reuse contract](../plugins/openai-bundled/plugins/acp-client/skills/acp-client-orchestration/references/workhorse-reuse-and-handoffs.md#workhorse-reuse-contract)",
+    "workhorse reuse contract in the ACP orchestration skill");
   // These owner-specific project preferences remain in the local brief; do
   // not silently apply them to every project initialized from the template.
   text=replaceOnce(text,
@@ -114,7 +117,7 @@ export function portableRecovery(text){
 
 export function portableTroubleshooting(text){
  return replaceOnce(text,
-   "agent commands, see the project's `.codex-council/README.md` or the\n[ACP feature guide](../../linux-features/acp-task-ui/README.md).",
+   "agent commands, see the [Ubuntu ACP setup guide](acp-host-checklist-ubuntu-24.md).",
    "agent commands, see [council setup](council-setup.md) and\n[installed diagnostics](installed-diagnostics.md). A product source checkout\nalso contains `linux-features/acp-task-ui/README.md`.");
 }
 

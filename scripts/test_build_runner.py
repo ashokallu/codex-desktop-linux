@@ -241,6 +241,18 @@ class BuildRunnerTests(unittest.TestCase):
                 artifacts.audit([target], processes=[os.getpid()])
         self.assertTrue(caught.exception.report['references'])
 
+    def test_release_cleanup_uses_the_runtime_owned_acp_agent_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            shared = home / ".local/share/codex-desktop/acp-agents/fixture"
+            branded = home / ".local/share/rosterloom/acp-agents/fixture"
+            for target in (shared, branded):
+                target.mkdir(parents=True)
+            spec = {"owner": {"home": str(home)}}
+            runner.validate_targets([str(shared)], spec)
+            with self.assertRaisesRegex(ValueError, "outside managed"):
+                runner.validate_targets([str(branded)], spec)
+
     def test_cleanup_plan_cannot_select_whole_npm_or_an_active_runtime(self):
         home = self.root/'home'; npm = home/'.npm'; npm.mkdir(parents=True)
         candidate = home/'.local/share/rosterloom/acp-agents/example/1'

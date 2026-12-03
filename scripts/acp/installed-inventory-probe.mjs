@@ -88,7 +88,7 @@ async function main() {
   const options = parseArgs(layout.argv);
   const { createAcpChildTaskRouter } = await import(pathToFileURL(`${options.featureDir}/host-runtime.mjs`).href);
   const startedAt = Date.now();
-  const router = await createAcpChildTaskRouter({ featureDir: options.featureDir, readOnlyDiagnostics: true });
+  const router = await createAcpChildTaskRouter({ featureDir: options.featureDir, coreDir: layout.coreDir, readOnlyDiagnostics: true });
   const report = { featureDir: options.featureDir, node: process.version,
     router: { available: router.available === true, reason: router.reason ?? null, ms: Date.now() - startedAt },
     before: [], discovery: [], after: [], shutdown: null };

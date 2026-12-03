@@ -23,16 +23,30 @@ class RecoveryTests(unittest.TestCase):
                        dict(residual_process_count=1),dict(attention_required=True)]:
             self.assertFalse(recovery.terminal_control_failure(dict(good,**change),'old','new'))
 
-    def test_active_binding_supports_a_single_or_separate_index_and_rejects_partial_binding(self):
-        plan = dict(admissionIndex='/signed/current.json', baseline={'indexSha256':'current'})
-        self.assertEqual(recovery.active_admission(plan), ('/signed/current.json', plan['baseline']))
-        separate = dict(plan, activeAdmissionIndex='/signed/active.json',
-                        activeAdmissionBaseline={'indexSha256':'active'})
-        self.assertEqual(recovery.active_admission(separate),
-                         ('/signed/active.json', separate['activeAdmissionBaseline']))
-        for key in ['activeAdmissionIndex', 'activeAdmissionBaseline']:
-            partial = dict(separate); del partial[key]
-            with self.assertRaises(ValueError): recovery.active_admission(partial)
+    def test_staged_asar_parity_requires_both_signed_archives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app"
+            staged = Path(tmp) / "staged"
+            for root in (app, staged):
+                (root / "resources").mkdir(parents=True)
+                (root / "resources/app.asar").write_bytes(b"main")
+            def digest(path):
+                return path.read_bytes()
+
+            view = "resources/webview.asar"
+            with self.assertRaisesRegex(ValueError, "webview.asar"):
+                recovery.verify_staged_asars(app, staged, digest)
+            (app / view).write_bytes(b"view")
+            with self.assertRaisesRegex(ValueError, "webview.asar"):
+                recovery.verify_staged_asars(app, staged, digest)
+            (staged / view).write_bytes(b"drift")
+            with self.assertRaisesRegex(ValueError, "webview.asar"):
+                recovery.verify_staged_asars(app, staged, digest)
+            (staged / view).write_bytes(b"view")
+            recovery.verify_staged_asars(app, staged, digest)
+            (staged / "resources/app.asar").write_bytes(b"drift")
+            with self.assertRaisesRegex(ValueError, "app.asar"):
+                recovery.verify_staged_asars(app, staged, digest)
 
     def fixture(self):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)

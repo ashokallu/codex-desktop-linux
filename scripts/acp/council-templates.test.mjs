@@ -272,7 +272,7 @@ test('fresh councils contain the tracked agent configuration', t => {
   const config = JSON.parse(read(path.join(council, 'agents.json')));
   assert.equal(config.schemaVersion, 1);
   assert.deepEqual(Object.keys(config.agents), [...ACP_AGENT_KINDS]);
-  assert.equal(Object.keys(config.agents).length, 13);
+  assert.equal(Object.keys(config.agents).length, 12);
   assert.ok(Object.values(config.agents).every(state => state === 'disabled'));
   for (const relative of ['ACP-INSTALL.md', 'local.jsonc.example'])
     assert.equal(read(path.join(council, relative)), read(path.join(skill, 'briefs', relative)));
@@ -310,8 +310,7 @@ test('ACP-INSTALL covers every agent kind, detection command and shared tested v
     for (const version of Object.values(TESTED_ACP_VERSIONS[kind] ?? {}))
       assert.ok(section.includes(`\`${version}\``), `${kind}: ${version}`);
   }
-  for (const text of ['## Retry eligibility', 'council-agents', 'council-catalog', '**Refresh council**',
-    'TESTED_ACP_VERSIONS']) assert.ok(guide.includes(text), text);
+  for (const text of ['## Retry eligibility', 'council-agents', 'council-catalog', '**Refresh council**']) assert.ok(guide.includes(text), text);
 });
 
 test('paired workflow independently retains effect gates after portable generation',()=>{

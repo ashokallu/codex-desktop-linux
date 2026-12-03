@@ -372,7 +372,9 @@ def execute(mode, spec):
         assert tree(verification) == pkg['packageTreeSha256']
         targets = [pathlib.Path(p['app']), pathlib.Path(p['packageRoot'])]
         targets.extend(pathlib.Path(p['tmp']).iterdir())
-        protected = [verification, pathlib.Path(p['deb']), pathlib.Path('/opt/rosterloom'), pathlib.Path(SPEC['owner']['home']) / '.local/state/rosterloom', REPO / 'linux-features/features.json']
+        protected = [verification, pathlib.Path(p['deb']), pathlib.Path('/opt/rosterloom'), pathlib.Path(SPEC['owner']['home']) / '.local/state/rosterloom',
+                     pathlib.Path(SPEC['owner']['home']) / '.local/state/codex-desktop',
+                     REPO / 'linux-features/features.json']
         protected.extend((pathlib.Path(p) for p in SPEC.get('protectedPaths', [])))
         for t in targets:
             assert not any((under(str(q), t) or under(str(t), q) for q in protected))

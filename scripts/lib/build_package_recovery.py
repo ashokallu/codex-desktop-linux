@@ -178,6 +178,14 @@ def terminal_control_failure(guard, prior_control, control):
             and guard.get('attention_required') is False and prior_control != control)
 
 
+def verify_staged_asars(app, staged_app, digest):
+    for name in ("app.asar", "webview.asar"):
+        clean = app / "resources" / name
+        staged = staged_app / "resources" / name
+        if not all(path.is_file() and not path.is_symlink() for path in (clean, staged)) or digest(clean) != digest(staged):
+            raise ValueError(f"Staged ASAR differs from clean build: {name}")
+
+
 def recover(runner, spec_file, request_file, approved, check_only=False):
     if not approved or os.geteuid() != 0:
         raise PermissionError('Package recovery cleanup requires sudo and --cleanup-approved')
@@ -270,8 +278,7 @@ def recover(runner, spec_file, request_file, approved, check_only=False):
         if check_only:
             if artifacts.tree(app) != runner.load(run/'app.json')['appTreeSha256']:
                 raise ValueError('Clean app differs from completed build')
-            if runner.digest(app/'resources/app.asar') != runner.digest(source/'opt/rosterloom/resources/app.asar'):
-                raise ValueError('Staged ASAR differs from clean build')
+            verify_staged_asars(app, source/'opt/rosterloom', runner.digest)
             if runner.digest(spec['rollback']['file']) != spec['rollback']['sha256']:
                 raise ValueError('Retained rollback package changed')
             proof=artifacts.audit(targets);artifacts.updater(targets)
@@ -282,8 +289,7 @@ def recover(runner, spec_file, request_file, approved, check_only=False):
         if not initial.exists():
             if artifacts.tree(app) != runner.load(run/'app.json')['appTreeSha256']:
                 raise ValueError('Clean app differs from completed build')
-            if runner.digest(app/'resources/app.asar') != runner.digest(source/'opt/rosterloom/resources/app.asar'):
-                raise ValueError('Staged ASAR differs from clean build')
+            verify_staged_asars(app, source/'opt/rosterloom', runner.digest)
             if runner.digest(spec['rollback']['file']) != spec['rollback']['sha256']:
                 raise ValueError('Retained rollback package changed')
             artifacts.save(initial, dict(**audit, appTreeSha256=runner.load(run/'app.json')['appTreeSha256'],

@@ -367,8 +367,7 @@ model, role, write route or provider call. Configuration permits a transition;
 Main must still decide whether the retained context helps this assignment.
 
 Before selecting a session, read the current grant and relevant owned session
-metadata. Check for a compatible retained session before opening a fresh one.
-Read earlier history only when needed to establish compatibility.
+metadata. Read earlier history only when needed to establish compatibility.
 Check exact agent/model/effort, destination membership and enabled role,
 project/target, session health, relevant source delta, access and independence.
 Apply the role/session compatibility table before considering rank or reuse
@@ -382,12 +381,8 @@ Start another session when genuine parallel work, independent judgment, a
 different target or access mode, stale or unsuitable context, or an unavailable
 incumbent makes that the better choice. Balance completion time and cost; do
 not duplicate a session solely because the assignment is new.
-An isolated workhorse workspace falling behind the current project revision is
-not, by itself, a reason to create a new session. Keep the same workhorse and
-refresh or replace its workspace through an available same-session route before
-the next assignment. Preserve unmerged work. If that route is unavailable or
-refuses, report and resolve the specific blocker instead of silently starting a
-replacement workhorse and losing the benefit of its conversation and cache.
+Follow the packaged workhorse reuse contract in the ACP orchestration skill
+for retained checkout readiness, follow-ups, and explicit refresh requests.
 On a follow-up, provide a short `purpose_label` describing the current
 assignment so the activity view reflects the work in progress.
 For a session already working on the assignment, send steering or queue a
@@ -420,18 +415,6 @@ requires a newly displayed plan and a fresh structured decision.
 
 ## Long-horizon execution and learning
 
-Check the current turn's ACP grant before choosing any worker. With a healthy
-grant, delegate through the selected ACP council only. When ACP is confirmed
-off or no usable ACP grant is available, Main may choose native subagents
-within task and runtime constraints. Resolve unknown grant state first and
-honor explicit ACP-only assignments and approval decisions.
-
-When the live task list is available, record the current owner, assignment,
-and observed state of each work item. Update it when dispatch, handoff,
-blocking, or completion changes that state. A dispatch alone does not
-establish completion. If the list cannot be updated, report that limitation
-and keep the current state visible in the conversation.
-
 Before a long run, align the finish line, non-goals, measurable acceptance,
 milestones and reserved decisions. Confirm the selected agents actually have
 the necessary tools, inputs, targets and feedback checks. Give each agent enough
@@ -440,18 +423,6 @@ specialists by the admitted capability needed, not a vendor's advertised model
 pairing; disjoint parallel work still requires the existing ownership and
 capacity checks. Use supported ready waits and meaningful milestone events,
 not repeated result reads or silence-based failure assumptions.
-
-An owner message during active work is steering. Answer questions in
-commentary, apply any authorized direction, and return to the outstanding
-sessions and verification in the same turn. Hand off orchestration ownership
-only when explicitly requested by the owner.
-
-Set a file or durable artifact checkpoint for Workhorses and Architects.
-At the first routine check, verify changes and timestamps in the exact
-assigned checkout, or verify the declared artifact for report-only work.
-When usage advances and evidence stays absent, steer once toward a concrete
-result, then use the authorized recovery path if the next checkpoint is still
-unchanged. Preserve single-writer ownership through any transfer.
 
 After difficult work, retain a short evidence-backed lesson: the failed
 assumption, decisive check, useful remedy and limits of reuse. Prefer the
@@ -630,11 +601,6 @@ claims. Preserve staging resources in the handoff inventory for later requested
 cleanup.
 
 ## Council review and ranking evidence
-
-When routing review findings for repair, pass the complete original reviewer
-report unchanged, including its findings, evidence, coverage, dissent, and
-limits. Add orchestration context separately. Link to the complete report
-when it cannot fit in the handoff, and confirm the receiving agent can read it.
 
 ### Control Panel turn settings
 

@@ -39,3 +39,35 @@ test('a hanging recheck is bounded and a late reply cannot change the returned i
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(result.agents[0], original);
 });
+
+test('inventory CLI forwards the selected feature and core in read-only mode', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'inventory-layout-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const feature = path.join(root, 'feature');
+  const core = path.join(root, 'selected-core');
+  fs.mkdirSync(feature);
+  fs.mkdirSync(core);
+  fs.writeFileSync(path.join(core, 'core.mjs'), '');
+  fs.writeFileSync(path.join(feature, 'host-runtime.mjs'), `
+    export function createAcpChildTaskRouter({ featureDir, coreDir, readOnlyDiagnostics }) {
+      if (featureDir !== ${JSON.stringify(feature)} || coreDir !== ${JSON.stringify(core)} || readOnlyDiagnostics !== true) {
+        throw Error('inventory router received the wrong layout or mode');
+      }
+      const agent = { kind: 'codex-acp', eligible: true, status: 'ready' };
+      return {
+        available: true,
+        async route(method) {
+          if (method === 'eligibleAgents') return { ok: true, json: { agents: [agent] } };
+          if (method === 'refreshAgentModels') return { ok: true, json: { modelOptions: [] } };
+          throw Error('unexpected inventory route');
+        },
+        async shutdown() { return { confirmedEmpty: true }; },
+      };
+    }
+  `);
+  const probe = fileURLToPath(new URL('./installed-inventory-probe.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [probe, '--feature-dir', feature,
+    '--core-dir', core, '--kinds', 'codex-acp', '--json'], { encoding: 'utf8' });
+  assert.equal(result.status, 0);
+  assert.equal(JSON.parse(result.stdout).shutdown.confirmedEmpty, true);
+});

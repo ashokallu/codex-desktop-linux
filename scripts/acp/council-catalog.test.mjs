@@ -98,7 +98,7 @@ test("discovery refreshes enabled agents independently of grants and emits only 
   assert.equal(new Date(result.generatedAt).toISOString(), "2026-09-22T00:00:00.000Z");
   assert.match(result.generatedAt, /[+-]\d{2}:\d{2}$/);
   assert.equal(result.agents.find((row) => row.agent === "deepseek").discovery, "unavailable");
-  assert.equal(result.agents.some((row) => row.agent === "cursor"), true);
+  assert.equal(result.agents.some((row) => row.agent === "cursor"), false);
   assert.equal(result.agents.some((row) => row.agent === "mimo"), true);
   assert.equal(JSON.stringify(result).includes("must-not-copy"), false);
   assert.equal(JSON.stringify(result).includes("hidden"), false);
@@ -218,12 +218,12 @@ test("inventory waits only for unfinished OpenCode proof and never promotes a fa
   }
 });
 
-test("Cursor is included in both host inventory and council discovery", () => {
+test("retired Cursor stays out of the host and council discovery registries", () => {
   const source = fs.readFileSync(new URL("../../linux-features/acp-task-ui/host-runtime.mjs", import.meta.url), "utf8");
   const candidates = source.match(/const DISABLED_CANDIDATES = Object\.freeze\(\[([\s\S]*?)\]\);/);
   assert.ok(candidates);
-  assert.match(candidates[1], /kind: "cursor"/);
-  assert.equal(CATALOG_AGENT_KINDS.includes("cursor"), true);
+  assert.doesNotMatch(candidates[1], /kind: "cursor"/);
+  assert.equal(CATALOG_AGENT_KINDS.includes("cursor"), false);
   const renderer = fs.readFileSync(new URL("../../linux-features/acp-task-ui/patch.js", import.meta.url), "utf8");
   assert.doesNotMatch(renderer, /function councilAgentVisible\(kind\)/);
   assert.match(candidates[1], /kind: "deepseek"/);

@@ -110,7 +110,13 @@ function repairHint(spec, version) {
 // and reports the manifest's version. An absent CLI is not an error.
 async function checkWrappedCli(spec, manifestVersion, resolveSystemExecutable, home, env) {
   let executable = null;
-  try { executable = await resolveSystemExecutable(spec.command, { home, env }); } catch { /* Absent. */ }
+  try {
+    executable = await resolveSystemExecutable(spec.command, { home, env });
+  } catch (error) {
+    if (error?.code === 'SYSTEM_EXECUTABLE_AMBIGUOUS') return { installed: null, status: 'ambiguous',
+      diagnostic: 'Desktop found multiple OpenCode launchers behind a mise shim and cannot select one. ' +
+        'Put the directory containing your intended working OpenCode v2 launcher on PATH and rerun this check.' };
+  }
   if (!executable) {
     const wrappers = await orphanedWrappers(spec, home, env);
     if (!wrappers.length) return null;
@@ -174,8 +180,9 @@ export async function inspectAcpBuildVersions(featureDir) {
     return required.map(([component, expected]) => {
       const reported = inventory[component]?.expectedVersion ?? null;
       const installed = installedOf(component);
-      const diagnostic = runtime.get(`${kind}\0${component}`)?.diagnostic;
-      if (diagnostic) return { kind, component, expected, reported, installed, status: 'broken', diagnostic };
+      const observation = runtime.get(`${kind}\0${component}`);
+      if (observation?.diagnostic) return { kind, component, expected, reported, installed,
+        status: observation.status ?? 'broken', diagnostic: observation.diagnostic };
       const status = reported !== expected || present && installed !== expected
         ? 'mismatch' : present ? 'verified' : 'not-installed';
       return { kind, component, expected, reported, installed, status };

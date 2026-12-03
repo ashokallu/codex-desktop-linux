@@ -113,6 +113,8 @@ export function isTrustedSystemBubblewrapSync(file) {
 // Resolve an unambiguous mise-installed executable without running the shim.
 // Multiple installations require an explicit PATH entry rather than guessing
 // which project's mise configuration would be selected.
+const AMBIGUOUS_MISE_EXECUTABLE = Symbol('ambiguous mise executable');
+
 async function passiveMiseExecutable(name, home) {
   const installs = path.join(home, '.local/share/mise/installs');
   let tools;
@@ -129,7 +131,7 @@ async function passiveMiseExecutable(name, home) {
         const file = await realpath(path.join(installs, tool.name, version, 'bin', name));
         const info = await stat(file);
         if (info.isFile() && (info.mode & 0o111)) candidates.add(file);
-        if (candidates.size > 1) return null;
+        if (candidates.size > 1) return AMBIGUOUS_MISE_EXECUTABLE;
       } catch { /* This installation does not contain the command. */ }
     }
   }
@@ -146,6 +148,7 @@ export async function resolveSystemExecutable(name, { home = os.homedir(), env =
   const directories = [...(env.PATH ?? '').split(path.delimiter), path.join(home, '.local/bin'),
     path.join(home, '.local/share/mise/shims'), path.join(home, '.mimocode/bin'),
     path.join(home, '.minimax-code/bin'), path.join(home, '.grok/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
+  let ambiguousMise = false;
   for (const directory of new Set(directories.filter(path.isAbsolute))) {
     try {
       const entry = path.join(directory, name);
@@ -153,6 +156,10 @@ export async function resolveSystemExecutable(name, { home = os.homedir(), env =
       if (!trustedSystem && name !== 'bwrap' && resolved !== entry && path.basename(resolved) === 'mise') {
         // Inventory must not execute a user-writable shim with host authority.
         resolved = await passiveMiseExecutable(name, home);
+        if (resolved === AMBIGUOUS_MISE_EXECUTABLE) {
+          ambiguousMise = true;
+          continue;
+        }
         if (!resolved) continue;
       }
       const info = await stat(resolved);
@@ -161,6 +168,8 @@ export async function resolveSystemExecutable(name, { home = os.homedir(), env =
             !trustedSystem || await isTrustedSystemExecutable(resolved))) return resolved;
     } catch { /* Search the next installed path. */ }
   }
+  if (ambiguousMise) throw Object.assign(Error(`System executable selection is ambiguous: ${name}`),
+    { code: 'SYSTEM_EXECUTABLE_AMBIGUOUS' });
   throw Error(`System executable not found: ${name}`);
 }
 

@@ -111,6 +111,32 @@ test('an orphaned wrapper in a mise Node installation fails', { skip: hostHasOpe
   assert.match(entry.diagnostic, /installed at ~\/\.local\/share\/mise\/installs\/node\/24\.18\.0\//);
 });
 
+test('two working OpenCode installations require explicit launcher selection', { skip: hostHasOpenCode }, t => {
+  const f = fixture(t);
+  const miseRoot = path.join(f.home, '.local/share/mise');
+  const shim = path.join(miseRoot, 'shims');
+  mkdirSync(shim, { recursive: true });
+  const mise = path.join(miseRoot, 'mise');
+  writeFileSync(mise, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  symlinkSync(mise, path.join(shim, 'opencode'));
+  const prefixes = ['22.12.0', '24.18.0'].map(version => path.join(miseRoot, 'installs/node', version));
+  for (const prefix of prefixes)
+    installWrapper(prefix, { native: `#!/bin/sh\nprintf '%s\\n' '${WRAPPER}'\n` });
+
+  const report = inspect(f, [shim]);
+  assert.equal(report.passed, false);
+  assert.equal(opencode(report).status, 'ambiguous');
+  assert.equal(opencode(report).installed, null);
+  assert.match(opencode(report).diagnostic, /intended working OpenCode v2 launcher on PATH/);
+  assert.doesNotMatch(opencode(report).diagnostic, /reinstall|remove the wrapper/i);
+
+  for (const prefix of prefixes) {
+    const selected = inspect(f, [path.join(prefix, 'bin'), shim]);
+    assert.equal(selected.passed, true);
+    assert.equal(opencode(selected).status, 'verified');
+  }
+});
+
 test('a resolved command whose native executable fails is not verified', { skip: hostHasOpenCode }, t => {
   const paths = fixture(t), prefix = path.join(paths.home, '.npm-global');
   installWrapper(prefix, { native: '#!/bin/sh\necho "failed to find the native executable" >&2\nexit 1\n' });

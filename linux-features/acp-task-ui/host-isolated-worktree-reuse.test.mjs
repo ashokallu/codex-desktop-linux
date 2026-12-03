@@ -41,7 +41,8 @@ test('a released isolated writer cannot receive a follow-up prompt', async (t) =
   const followUp = await fx.invokeNativeSend({ childId: first.body.childId,
     agentKind: 'muse', modelId: fx.museSeat.model, message: 'Attempt a follow-up after release' });
   assert.equal(followUp.ok, false);
-  assert.match(followUp.body.error, /released ownership and is fenced/u);
+  assert.equal(followUp.body.code, 'checkout_writer_released');
+  assert.equal(followUp.body.delivery, 'not-dispatched');
   assert.equal(fx.observedSessions.length, callsBefore, 'the released writer must not receive another prompt');
 });
 
@@ -221,8 +222,10 @@ test('an ordinary isolated writer binds provider identity and reports the exact 
 test('an ordinary Codex writer binds a real pre-exec scope generation before prompts', async (t) => {
   const fx = await createReuseFixture(t);
   let authority = null;
+  let currentAtLaunch = null;
   fx.sessionHooks.codexCreate = async req => {
     authority = req.writerScopeAuthority;
+    currentAtLaunch = authority.isCurrent();
     const generation = {
       schema: 1,
       scopeId: `scope_${'1'.repeat(32)}`,
@@ -276,7 +279,9 @@ test('an ordinary Codex writer binds a real pre-exec scope generation before pro
   assert.equal(sent.ok, true, sent.body.error);
   assert.equal(authority.schema, 1);
   assert.match(authority.generationId, /^grant_[a-f0-9]{32}$/u);
-  assert.equal(authority.isCurrent(), true);
+  // Current while the writer starts; retired once its authorizing call ends.
+  assert.equal(currentAtLaunch, true);
+  assert.equal(authority.isCurrent(), false);
   const child = (await fx.host.read({ conversationId: 'parent', childId: sent.body.childId,
     complete: true })).json.child;
   const lock = await createChildTransferLedger({ rootDir: fx.rootDir }).readCheckoutOwnership({
@@ -748,7 +753,7 @@ test('a closed failed Workhorse hands its retained checkout and missing-intent e
       sessionClosed: true,
       cleanupComplete: true,
       sessionRetained: false,
-      terminalSummary: { outcome: 'FAILED', completeness: 'INCOMPLETE', reason: 'EVIDENCE_BOUND_EXCEEDED' },
+      terminalSummary: { outcome: 'FAILED', completeness: 'INCOMPLETE', reason: 'MAX_TURN_REQUESTS' },
     };
   };
 
@@ -768,6 +773,10 @@ test('a closed failed Workhorse hands its retained checkout and missing-intent e
   assert.equal(failedRead.json.child.lastFailure.diagnostic.cleanupComplete, true);
   const worktreePath = failedRead.json.child.worktree.path;
 
+  // Stopping the pending automatic recovery leaves the closed writer failed.
+  const stopped = await fx.host.cancel({ conversationId: 'parent', childId: failedId });
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.json?.automaticResumeStopped, true);
   // There is no live job left to cancel. That refusal is terminal evidence,
   // not a reason to fence the already closed writer again.
   const noLiveJob = await fx.host.cancel({ conversationId: 'parent', childId: failedId });

@@ -845,7 +845,9 @@ test("a queue failure retains its text if the transcript write also fails", asyn
   const restarted = createAcpChildTaskHost({ rootDir: copyDir, storeFactory: createChildTaskStore });
   t.after(async () => { await restarted.shutdown().catch(() => {}); await fs.rm(copyDir, { recursive: true, force: true }); });
   const read = await restarted.read({ conversationId: f.threadId, childId });
-  assert.ok(read.json.child.messages.some(row => row.messageId === queued.json.messageId && row.text === "preserve failed message"));
+  // A refused prompt is recovered as a retained draft, never as a transcript prompt.
+  assert.equal(read.json.child.messages.some((row) => row.messageId === queued.json.messageId), false);
+  assert.equal(read.json.followUps.recent.find((row) => row.messageId === queued.json.messageId)?.text, "preserve failed message");
   assert.equal(read.json.followUps.recent.find(row => row.messageId === queued.json.messageId).delivery, "not-dispatched");
 });
 

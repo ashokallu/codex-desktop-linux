@@ -122,7 +122,11 @@ test('queued Workhorse follow-up is not delivered after readiness is revoked', a
   assert.equal(retired.delivery, 'not-dispatched');
   const refusedView = (await fx.host.read({ conversationId: 'parent', childId, includeHistory: true })).json;
   const refusedActivity = refusedView.child.activity?.findLast(entry => entry.messageId === queued.body.messageId);
-  assert.equal(refusedActivity?.prelaunchInterrupted, true, 'the pre-dispatch proof is durable');
+  // Nothing was sent, so the text stays an editable queue draft and never
+  // enters the transcript or its activity.
+  assert.equal(refusedActivity, undefined);
+  assert.equal(refusedView.child.messages.some(entry => entry.messageId === queued.body.messageId), false);
+  assert.equal(retired.text, 'follow-up workhouse work');
   fx.adapterEligible.muse = true;
   await fx.host.eligibleAgents({ kind: 'muse' });
   const retry = await fx.invokeNativeSend({
@@ -179,6 +183,12 @@ test('queued Workhorse follow-up is not delivered after the turn grant is revoke
   fx.sessionHooks.museSend = null;
   await fx.host.shutdown();
 });
+
+async function queuedRevision(fx, childId, messageId) {
+  const full = await fx.host.readQueuedFollowUpText({ conversationId: 'parent', childId, messageId });
+  assert.equal(full.ok, true);
+  return full.json.revision;
+}
 
 async function supersedeTurn(fx, selection, turnId) {
   // Desktop announces the native turn; a queued lease only accepts turns it observed.
@@ -486,12 +496,12 @@ test('a stale source turn cannot edit after supersede, but the current turn can'
   // Stale orchestrator identity (originating turn) must refuse even though
   // the current selection still authorizes the child.
   const stale = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
-    messageId: queued.body.messageId, message: 'stale turn words', sourceTurnId: 'turn' });
+    messageId: queued.body.messageId, expectedRevision: await queuedRevision(fx, childId, queued.body.messageId), message: 'stale turn words', sourceTurnId: 'turn' });
   assert.equal(stale.ok, false, 'a superseded source turn must not edit');
   assert.equal(stale.code, 'follow_up_authority_revoked');
   // Panel path (no source turn) still edits under the current selection.
   const fresh = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
-    messageId: queued.body.messageId, message: 'current turn words' });
+    messageId: queued.body.messageId, expectedRevision: await queuedRevision(fx, childId, queued.body.messageId), message: 'current turn words' });
   assert.equal(fresh.ok, true, fresh.error);
   releaseFirst();
   assert.equal((await first).ok, true);
@@ -527,10 +537,15 @@ test('a role-disabled grant cannot edit a workhorse queued message, but panel ca
   assert.equal(queued.ok, true, JSON.stringify(queued.body));
   const disabled = { ...fx.selection, councilPreferences: { ...fx.selection.councilPreferences,
     parallelAgents: { ...fx.selection.councilPreferences.parallelAgents, workhorse: 0 } } };
+  const revision = await queuedRevision(fx, childId, queued.body.messageId);
   await supersedeTurn(fx, disabled, 'next-turn');
+  const unreadable = await fx.host.readQueuedFollowUpText({ conversationId: 'parent', childId,
+    messageId: queued.body.messageId });
+  assert.equal(unreadable.ok, false);
+  assert.equal(unreadable.code, 'follow_up_authority_revoked');
   // Orchestrator path: current workhorse role is disabled for this turn.
   const codexEdit = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
-    messageId: queued.body.messageId, message: 'role-down words', sourceTurnId: 'next-turn' });
+    messageId: queued.body.messageId, expectedRevision: revision, message: 'role-down words', sourceTurnId: 'next-turn' });
   assert.equal(codexEdit.ok, false, 'a role-disabled turn must not edit the queued message');
   assert.equal(codexEdit.code, 'follow_up_authority_revoked');
   const codexDelete = await fx.host.deleteQueuedFollowUp({ conversationId: 'parent', childId,
@@ -539,7 +554,7 @@ test('a role-disabled grant cannot edit a workhorse queued message, but panel ca
   assert.equal(codexDelete.code, 'follow_up_authority_revoked');
   // Panel path has no source turn and stays permitted for the owner.
   const panelEdit = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
-    messageId: queued.body.messageId, message: 'panel words' });
+    messageId: queued.body.messageId, expectedRevision: revision, message: 'panel words' });
   assert.equal(panelEdit.ok, true, panelEdit.error);
   const panelDelete = await fx.host.deleteQueuedFollowUp({ conversationId: 'parent', childId,
     messageId: queued.body.messageId });
@@ -580,10 +595,11 @@ test('a deselected tuple cannot edit a queued message, but panel can', async (t)
     agentConfigs: [fx.piTuple, fx.codexTuple, fx.revTuple] };
   await supersedeTurn(fx, deselected, 'next-turn');
   const codexEdit = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
-    messageId: queued.body.messageId, message: 'deselected words', sourceTurnId: 'next-turn' });
+    messageId: queued.body.messageId, expectedRevision: await queuedRevision(fx, childId, queued.body.messageId), message: 'deselected words', sourceTurnId: 'next-turn' });
   assert.equal(codexEdit.ok, false, 'a deselected tuple must not edit the queued message');
+  assert.equal(codexEdit.code, 'follow_up_authority_revoked');
   const panelEdit = await fx.host.editQueuedFollowUp({ conversationId: 'parent', childId,
-    messageId: queued.body.messageId, message: 'panel words' });
+    messageId: queued.body.messageId, expectedRevision: await queuedRevision(fx, childId, queued.body.messageId), message: 'panel words' });
   assert.equal(panelEdit.ok, true, panelEdit.error);
   releaseFirst();
   assert.equal((await first).ok, true);

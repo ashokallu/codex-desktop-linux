@@ -3233,7 +3233,13 @@ function acpTurnPickerFactory() {
         outcome === "error" ? "error" : outcome === "delayed" ? "delayed" : callable ? null : "empty");
     });
   }
-  function openCodeProviderStatusNote(state, providerId) {
+  function savedOpenCodeProviderToCheck(agent, choice) {
+    if (agent.kind !== "opencode" || typeof choice?.modelId !== "string" || !choice.modelId.includes("/")) return "";
+    var providerId = choice.modelId.split("/")[0], prefix = providerId + "/";
+    if (agent.modelOptions.some(function (model) { return model.id.startsWith(prefix); })) return "";
+    return agent.availableModelCatalog.some(function (model) { return model.id.startsWith(prefix); }) ? providerId : "";
+  }
+  function openCodeProviderStatusNote(state, providerId, savedChoice) {
     var status = openCodeProviderStatus(state, providerId);
     var text, tone;
     if (status === "checking") {
@@ -3246,6 +3252,8 @@ function acpTurnPickerFactory() {
       text = "Provider model check failed. Refresh models to retry."; tone = "error";
     } else if (status === "empty") {
       text = "No callable ACP models for this provider. Choose another provider or refresh models."; tone = "warning";
+    } else if (savedChoice) {
+      text = "Checking the saved model with OpenCode."; tone = "warning";
     } else return null;
     var note = el("small", text);
     note.setAttribute("data-acp-provider-status", "");
@@ -3281,13 +3289,6 @@ function acpTurnPickerFactory() {
     var providerKey = openCodeProviderKey(state, providerId);
     state.openCodeCheckedProviders = state.openCodeCheckedProviders || new Set();
     if (state.loadingModels.has("opencode")) {
-      if (!state.openCodeProviderCheck) {
-        state.openCodeCheckedProviders.add(providerKey);
-        state.openCodeProvidersInFlight = state.openCodeProvidersInFlight || new Set();
-        state.openCodeProvidersInFlight.add(providerId);
-        if (setOpenCodeProviderCheck(state, providerId, "checking")) { render(key); signal(); }
-        return;
-      }
       if (state.openCodeProviderCheck === providerId) {
         if (setOpenCodeProviderCheck(state, providerId, "checking")) { render(key); signal(); }
         return;
@@ -3305,16 +3306,18 @@ function acpTurnPickerFactory() {
     setOpenCodeProviderCheck(state, providerId, "checking");
     loadModels(key, "opencode", false, false, model.id);
   }
-  function checkDisplayedOpenCodeProvider(key, agent, provider) {
-    var state = stateFor(key), providerId = provider.value;
+  function checkDisplayedOpenCodeProvider(key, agent, anchor, providerId = anchor.value) {
+    var state = stateFor(key), projectRoot = state.projectRoot, host = bridge();
     var providerKey = openCodeProviderKey(state, providerId);
     if (!providerId || openCodeProviderStatus(state, providerId) ||
-        typeof bridge()?.refreshAgentModels !== "function" ||
+        typeof host?.refreshAgentModels !== "function" ||
+        ('agentProjectRoot' in host && host.agentProjectRoot !== projectRoot) ||
         (!state.loadingModels.has("opencode") && state.openCodeCheckedProviders?.has(providerKey)) ||
         agent.modelOptions.some(function (model) { return typeof model.id === "string" && model.id.startsWith(providerId + "/"); })) return;
     // Restoring a provider does not fire a select change event.
     Promise.resolve().then(function () {
-      if (!provider.isConnected || provider.closest?.("[hidden]") || openCodeProviderStatus(state, providerId) ||
+      if (!anchor.isConnected || anchor.closest?.("[hidden]") || state.projectRoot !== projectRoot ||
+          ('agentProjectRoot' in host && host.agentProjectRoot !== projectRoot) || openCodeProviderStatus(state, providerId) ||
           (!state.loadingModels.has("opencode") && state.openCodeCheckedProviders?.has(providerKey))) return;
       checkMissingOpenCodeProvider(key, agent, providerId);
     });
@@ -3343,9 +3346,16 @@ function acpTurnPickerFactory() {
     var openCodeOutcome = "error";
     if (kind === "opencode") {
       state.openCodeProviderCheck = selectedModelId ? selectedModelId.split("/")[0] : null;
-      state.openCodeProvidersInFlight = new Set(state.openCodeProviderCheck
-        ? [state.openCodeProviderCheck] : selectedOpenCodeProviders(state));
+      // A broad refresh can return as soon as any provider is ready. Only
+      // a targeted refresh supplies an outcome for a particular provider.
+      state.openCodeProvidersInFlight = new Set(state.openCodeProviderCheck ? [state.openCodeProviderCheck] : []);
       state.openCodeCheckedProviders = state.openCodeCheckedProviders || new Set();
+      if (manual === true && !state.openCodeProviderCheck) {
+        selectedOpenCodeProviders(state).forEach(function (providerId) {
+          state.openCodeCheckedProviders.delete(openCodeProviderKey(state, providerId));
+          setOpenCodeProviderCheck(state, providerId, null);
+        });
+      }
       state.openCodeProvidersInFlight.forEach(function (providerId) {
         state.openCodeCheckedProviders.add(openCodeProviderKey(state, providerId));
         setOpenCodeProviderCheck(state, providerId, "checking");
@@ -4537,7 +4547,9 @@ function acpTurnPickerFactory() {
         option.value = model.id; option.disabled = !callable; modelSelect.appendChild(option);
       });
       if (entry.modelId && !agent.modelOptions.some(function (model) { return model.id === entry.modelId; })) {
-        var staleModel = el("option", entry.modelId + (agent.eligible ? " · No longer offered" : " · Saved; currently unavailable"));
+        var savedProvider = savedOpenCodeProviderToCheck(agent, entry);
+        var staleModel = el("option", entry.modelId + (savedProvider ? " · Saved; provider check required" :
+          agent.eligible ? " · No longer offered" : " · Saved; currently unavailable"));
         staleModel.value = entry.modelId; staleModel.disabled = true; modelSelect.appendChild(staleModel);
       }
       modelSelect.value = entry.modelId;
@@ -8193,7 +8205,10 @@ function acpTurnPickerFactory() {
           var missing = agent.kind === "opencode" && !primary.providerId ? "a provider, model, and reasoning effort" :
             primary.effortId ? "a model" : "a model and reasoning effort";
           addConcern(agent.label + ": Choose " + missing + ".", "warning");
-        } else if (!offered) addConcern(agent.label + ": Selected model is unavailable; choose another model.", "warning");
+        } else if (!offered) {
+          if (!savedOpenCodeProviderToCheck(agent, primary))
+            addConcern(agent.label + ": Selected model is unavailable; choose another model.", "warning");
+        }
         else if (!primary.effortId) addConcern(agent.label + ": Choose a reasoning effort.", "warning");
         else if (!offered.effortOptions.some(function (effort) { return effort.id === primary.effortId; }))
           addConcern(agent.label + ": Selected reasoning effort is unavailable; choose another effort.", "warning");
@@ -10410,6 +10425,17 @@ function acpTurnPickerFactory() {
       }
       if (agent.eligible && state.selected.has(agent.kind) && !noModelChoices) {
         var current = currentConfig(state, agent) || { modelId: "", effortId: "" };
+        var savedOpenCodeProvider = savedOpenCodeProviderToCheck(agent, current);
+        if (agent.kind === "opencode" && !pauseAll && !state.loadingModels.has(agent.kind)) {
+          // A collapsed saved choice has no visible provider select to trigger its check.
+          var uncheckedProvider = [current].concat(current.alternatives || []).map(function (choice) {
+            return savedOpenCodeProviderToCheck(agent, choice);
+          }).find(function (providerId) {
+            return providerId && !openCodeProviderStatus(state, providerId) &&
+              !state.openCodeCheckedProviders?.has(openCodeProviderKey(state, providerId));
+          });
+          if (uncheckedProvider) checkDisplayedOpenCodeProvider(key, agent, row, uncheckedProvider);
+        }
         var configRow = choices[0].fields;
         var selectedProvider = agent.kind === "opencode" ?
           current.providerId || (current.modelId ? current.modelId.split("/")[0] : "") : "";
@@ -10583,6 +10609,8 @@ function acpTurnPickerFactory() {
             signal();
           }; })(agent.kind, current, agent.catalogRevision, agent.runtimeRevision));
           choices[0].body.appendChild(confirmChoice);
+        } else if (savedOpenCodeProvider) {
+          agentAlerts.appendChild(openCodeProviderStatusNote(state, savedOpenCodeProvider, true));
         } else if (current.modelId && !selectedModel) {
           var invalidModel = el("small", "The selected model is no longer offered. Choose an available model before sending.");
           invalidModel.setAttribute("data-acp-severity", "error");

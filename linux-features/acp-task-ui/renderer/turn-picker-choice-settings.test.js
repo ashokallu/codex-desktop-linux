@@ -734,6 +734,66 @@ test("opening a saved CLI-listed OpenCode provider checks its route once", async
   assert.equal(requests[0]?.[0], saved.id);
 });
 
+for (const stillOffered of [true, false]) {
+  test(`a collapsed saved OpenCode choice checks its provider before reporting model availability (${stillOffered ? "offered" : "removed"})`, async () => {
+    const ready = { id: "available/model", label: "Available", effortOptions: [{ id: "default", label: "Default" }] };
+    const saved = { ...ready, id: "opencode-go/step-5", label: "Step-5" };
+    const replacement = { ...ready, id: "opencode-go/replacement" };
+    const agent = codexAgent({ kind: "opencode", label: "OpenCode", modelOptions: [ready, saved],
+      availableModelCatalog: [ready, saved] });
+    const f = fixture({ agents: [agent] });
+    await f.settle();
+    const checkbox = find(f.mount, node => node.tagName === "INPUT" && node.value === "opencode");
+    checkbox.checked = true;
+    checkbox.fire("change");
+    await f.settle();
+    setExpanded(cardsIn(f.mount)[0], true);
+    await f.settle();
+    const provider = f.byFocus("opencode:choice:0:provider") || f.byFocus("opencode:provider");
+    provider.value = "opencode-go";
+    provider.fire("change");
+    await f.settle();
+    const model = () => f.byFocus("opencode:choice:0:model") || f.byFocus("opencode:model");
+    model().value = saved.id;
+    model().fire("change");
+    await f.settle();
+    assert.equal(model().value, saved.id);
+
+    const requests = [];
+    let finish;
+    f.bridge.agents = [{ ...agent, modelOptions: [ready] }];
+    f.bridge.refreshAgentModels = request => new Promise(resolve => {
+      requests.push(request.modelIds);
+      finish = resolve;
+    });
+    if (stillOffered) {
+      f.byFocus("opencode:refresh-models").fire("click");
+      await f.settle();
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0], undefined, "the manual refresh starts with an aggregate catalog");
+      finish({ refreshed: true });
+    }
+    f.byFocus("opencode:settings-toggle").fire("click");
+    await f.settle();
+    const expectedRequests = stillOffered ? 2 : 1;
+    assert.equal(requests.length, expectedRequests);
+    assert.equal(requests.at(-1)?.length, 1);
+    assert.equal(requests.at(-1)?.[0], saved.id);
+    assert.doesNotMatch(f.mount.textContent, /selected model is (?:no longer offered|unavailable)/i);
+    assert.match(f.mount.textContent, /Checking provider models/);
+
+    f.bridge.agents = [{ ...agent, modelOptions: [ready, stillOffered ? saved : replacement] }];
+    finish({ refreshed: true });
+    await f.settle();
+    assert.equal(requests.length, expectedRequests, "settled provider checks should not restart");
+    if (stillOffered) assert.doesNotMatch(f.mount.textContent, /selected model is (?:no longer offered|unavailable)/i);
+    else assert.match(f.mount.textContent, /selected model is no longer offered/i);
+    f.byFocus("opencode:settings-toggle").fire("click");
+    await f.settle();
+    assert.equal(model().value, saved.id, "checking the provider preserves the saved model");
+  });
+}
+
 test("an already-selected unchecked OpenCode provider shows delayed progress once", async () => {
   const ready = { id: "other/ready", label: "Ready",
     effortOptions: [{ id: "default", label: "Default" }] };

@@ -1931,14 +1931,19 @@ mod tests {
     const SOURCE: &str = "00dc7289-3600-7000-8000-000000000001";
     const CHILD: &str = "00dc7289-3600-7000-8000-000000000002";
     const REQUEST: &str = "0123456789abcdef0123456789abcdef";
-    const NONCE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // One well-formed value per test process, shared by requests and expectations.
+    fn fixture_nonce() -> String {
+        static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        VALUE.get_or_init(|| random_lower_hex(32).unwrap()).clone()
+    }
 
     fn create_request() -> CreateRequest {
         CreateRequest {
             schema_version: SCHEMA_VERSION,
             message_type: CreateMessageType::Create,
             request_id: REQUEST.to_string(),
-            nonce: NONCE.to_string(),
+            nonce: fixture_nonce(),
             source_thread_id: SOURCE.to_string(),
             prompt: "secret sentinel prompt".to_string(),
             title: Some("secret sentinel title".to_string()),
@@ -1953,7 +1958,7 @@ mod tests {
                 schema_version: SCHEMA_VERSION,
                 message_type: ContinueMessageType::Continue,
                 request_id: REQUEST.to_string(),
-                nonce: NONCE.to_string(),
+                nonce: fixture_nonce(),
                 source_thread_id: SOURCE.to_string(),
                 prompt: "secret continuation prompt".to_string(),
             }),
@@ -1961,7 +1966,7 @@ mod tests {
                 schema_version: SCHEMA_VERSION,
                 message_type: ReadMessageType::Read,
                 request_id: REQUEST.to_string(),
-                nonce: NONCE.to_string(),
+                nonce: fixture_nonce(),
                 source_thread_id: SOURCE.to_string(),
                 cursor: Some("2:3".to_string()),
                 turn_limit: MAX_READ_TURNS,
@@ -1970,7 +1975,7 @@ mod tests {
                 schema_version: SCHEMA_VERSION,
                 message_type: WaitMessageType::Wait,
                 request_id: REQUEST.to_string(),
-                nonce: NONCE.to_string(),
+                nonce: fixture_nonce(),
                 source_thread_id: SOURCE.to_string(),
                 cursor: None,
                 timeout_ms: MAX_WAIT_TIMEOUT_MS,
@@ -2027,7 +2032,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             message_type: ContinueMessageType::Continue,
             request_id: REQUEST.to_string(),
-            nonce: NONCE.to_string(),
+            nonce: fixture_nonce(),
             source_thread_id: SOURCE.to_string(),
             prompt: "x".repeat(MAX_PROMPT_BYTES + 1),
         };
@@ -2037,7 +2042,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             message_type: ReadMessageType::Read,
             request_id: REQUEST.to_string(),
-            nonce: NONCE.to_string(),
+            nonce: fixture_nonce(),
             source_thread_id: SOURCE.to_string(),
             cursor: None,
             turn_limit: MAX_READ_TURNS + 1,
@@ -2048,7 +2053,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             message_type: WaitMessageType::Wait,
             request_id: REQUEST.to_string(),
-            nonce: NONCE.to_string(),
+            nonce: fixture_nonce(),
             source_thread_id: SOURCE.to_string(),
             cursor: Some("x".repeat(MAX_CURSOR_BYTES + 1)),
             timeout_ms: MAX_WAIT_TIMEOUT_MS + 1,

@@ -1,5 +1,23 @@
 /* Test-only source seam: the production binary pins /usr/bin/bwrap and never
    substitutes a resolver or an ancestor executable. */
+#define _GNU_SOURCE
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+
+/* Observes the socket exactly as bind() created it. A listener that needs a
+   later mode change to reach 0600 fails to start in the test build. */
+static int listen_after_mode_check(int fd, int backlog) {
+  struct sockaddr_un address = {0};
+  socklen_t length = sizeof(address);
+  struct stat info;
+  if (getsockname(fd, (struct sockaddr *)&address, &length) ||
+      lstat(address.sun_path, &info) || !S_ISSOCK(info.st_mode) ||
+      (info.st_mode & 07777) != 0600) return -1;
+  return listen(fd, backlog);
+}
+#define listen(fd, backlog) listen_after_mode_check(fd, backlog)
+
 #define AGY_PROXY_NO_NETWORK
 #define AGY_NATIVE_PROXY_TEST
 #include "native-proxy.c"

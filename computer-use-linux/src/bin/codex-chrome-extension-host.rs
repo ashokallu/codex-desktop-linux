@@ -1556,14 +1556,13 @@ mod tests {
 
     #[test]
     fn complete_socket_path_is_guarded_against_the_linux_limit() {
-        let short = socket_path_for(Path::new("/tmp/codex-browser-use-1000"), 42, 7).unwrap();
-        assert_eq!(
-            short,
-            PathBuf::from("/tmp/codex-browser-use-1000/extension-42-7.sock")
-        );
+        let socket_dir = Path::new("/tmp/codex-browser-use-1000");
+        let nonce = u128::from(getrandom::u64().unwrap());
+        let short = socket_path_for(socket_dir, 42, nonce).unwrap();
+        assert_eq!(short, socket_dir.join(format!("extension-42-{nonce}.sock")));
 
         let long_dir = PathBuf::from("/tmp").join("x".repeat(MAX_UNIX_SOCKET_PATH_BYTES));
-        let error = socket_path_for(&long_dir, 42, 7).unwrap_err();
+        let error = socket_path_for(&long_dir, 42, nonce).unwrap_err();
         assert!(error.to_string().contains("unix socket path exceeds"));
     }
 

@@ -100,55 +100,84 @@ static int allowed_authority(const char *authority, char **argv, int first, int 
   return -1;
 }
 
-static int private_root(const char *socket_path, char *root, size_t root_size) {
+#define SOCKET_NAME "agy-connect.sock"
+
+/* fd 3 is reserved for the already accepted stream checked by verify.c. */
+static int clear_of_peer_fd(int fd) {
+  if (fd != PEER_FD) return fd;
+  int relocated = fcntl(fd, F_DUPFD_CLOEXEC, PEER_FD + 1);
+  close(fd);
+  return relocated;
+}
+
+/* Returns a descriptor pinning the private socket directory. Its properties
+   are read from that descriptor, and later look-ups and removal of the socket
+   are relative to it. Only this account (or root) can change a 0700 root. */
+static int private_root(const char *socket_path) {
+  char root[PATH_MAX];
   const char *slash = strrchr(socket_path, '/');
-  if (!slash || strcmp(slash, "/agy-connect.sock") || slash == socket_path ||
-      (size_t)(slash - socket_path) >= root_size) return -1;
+  if (!slash || strcmp(slash, "/" SOCKET_NAME) || slash == socket_path ||
+      (size_t)(slash - socket_path) >= sizeof(root)) return -1;
   memcpy(root, socket_path, (size_t)(slash - socket_path));
   root[slash - socket_path] = '\0';
+  int fd = open(root, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return -1;
+  fd = clear_of_peer_fd(fd);
+  if (fd < 0) return -1;
   struct stat info;
   char resolved[PATH_MAX];
-  if (lstat(root, &info) || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() ||
+  if (fstat(fd, &info) || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() ||
       (info.st_mode & 0777) != 0700 || !realpath(root, resolved) ||
-      strcmp(root, resolved)) return -1;
-  if (lstat(socket_path, &info) == 0 || errno != ENOENT) return -1;
-  return 0;
+      strcmp(root, resolved)) {
+    close(fd);
+    return -1;
+  }
+  return fd;
 }
 
-static int owned_socket(const char *path, dev_t device, ino_t inode) {
+static int socket_entry(int root, struct stat *info) {
+  return fstatat(root, SOCKET_NAME, info, AT_SYMLINK_NOFOLLOW) == 0 &&
+    S_ISSOCK(info->st_mode) && info->st_uid == geteuid();
+}
+
+static int owned_socket(int root, dev_t device, ino_t inode) {
   struct stat info;
-  return lstat(path, &info) == 0 && S_ISSOCK(info.st_mode) &&
-    info.st_dev == device && info.st_ino == inode && info.st_uid == geteuid();
+  return socket_entry(root, &info) && info.st_dev == device && info.st_ino == inode;
 }
 
-static int listener(const char *path, dev_t *device, ino_t *inode) {
+/* Linux has no remove-by-inode call. The identity comparison keeps a different
+   entry in place; the private root excludes other accounts from the interval
+   between the comparison and the removal. */
+static int remove_owned_socket(int root, dev_t device, ino_t inode) {
+  return owned_socket(root, device, inode) && unlinkat(root, SOCKET_NAME, 0) == 0;
+}
+
+static int listener(int root, const char *path, dev_t *device, ino_t *inode) {
   struct sockaddr_un address = {.sun_family = AF_UNIX};
   if (strlen(path) >= sizeof(address.sun_path)) return -1;
   strcpy(address.sun_path, path);
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
   if (fd < 0) return -1;
-  /* fd 3 is reserved for the already accepted stream checked by verify.c. */
-  if (fd == PEER_FD) {
-    int relocated = fcntl(fd, F_DUPFD_CLOEXEC, 4);
-    close(fd);
-    fd = relocated;
-    if (fd < 0) return -1;
-  }
-  mode_t mask = umask(077);
+  fd = clear_of_peer_fd(fd);
+  if (fd < 0) return -1;
+  /* The socket is 0600 from creation. bind() never replaces or follows an
+     existing entry, so an occupied name fails here and is left alone. The
+     address stays the full pathname because verify.c compares it exactly. */
+  mode_t mask = umask(0177);
   int bound = bind(fd, (struct sockaddr *)&address,
                    (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(path) + 1));
   umask(mask);
   if (bound) { close(fd); return -1; }
   struct stat info;
-  if (lstat(path, &info) || !S_ISSOCK(info.st_mode) || info.st_uid != geteuid()) {
+  if (!socket_entry(root, &info)) {
     close(fd);
     return -1;
   }
   *device = info.st_dev;
   *inode = info.st_ino;
-  if (listen(fd, 1) || chmod(path, 0600) || !owned_socket(path, *device, *inode) ||
-      lstat(path, &info) || (info.st_mode & 0777) != 0600) {
-    if (owned_socket(path, *device, *inode)) (void)unlink(path);
+  if ((info.st_mode & 0777) != 0600 || listen(fd, 1) ||
+      !owned_socket(root, *device, *inode)) {
+    (void)remove_owned_socket(root, *device, *inode);
     close(fd);
     return -1;
   }
@@ -452,16 +481,22 @@ static int run_proxy(int argc, char **argv, int first_authority,
     for (int other = first_authority; other < index; ++other)
       if (!strcmp(argv[index], argv[other])) return 1;
   }
-  char root[PATH_MAX];
-  if (private_root(argv[1], root, sizeof(root))) return 1;
+  int root = private_root(argv[1]);
+  if (root < 0) return 1;
   struct sigaction action = {.sa_handler = stop_signal};
   sigemptyset(&action.sa_mask);
-  if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL)) return 1;
+  if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL)) {
+    close(root);
+    return 1;
+  }
   int64_t deadline = now_ms() + LIFETIME_MS;
   dev_t device = 0;
   ino_t inode = 0;
-  int server = listener(argv[1], &device, &inode);
-  if (server < 0) return 1;
+  int server = listener(root, argv[1], &device, &inode);
+  if (server < 0) {
+    close(root);
+    return 1;
+  }
   int attempts = 0;
   while (!stopping && attempts < MAX_ATTEMPTS && remaining(deadline) >= 0) {
     if (wait_fd(server, POLLIN, deadline, phase_timeout(deadline, LIFETIME_MS))) break;
@@ -510,8 +545,11 @@ static int run_proxy(int argc, char **argv, int first_authority,
     close(upstream);
     close(peer);
   }
+  /* Remove while the listener still holds the socket inode, so its identity
+     cannot have been reused by a later entry. */
+  int removed = remove_owned_socket(root, device, inode);
   close(server);
-  int removed = owned_socket(argv[1], device, inode) && unlink(argv[1]) == 0;
+  close(root);
   return removed ? 0 : 1;
 }
 

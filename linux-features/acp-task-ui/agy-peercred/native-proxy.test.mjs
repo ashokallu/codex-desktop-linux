@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, lstat, mkdtemp, readFile, readlink, rm } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readdir, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -141,4 +141,53 @@ test("native CONNECT listener owns the accepted fd and checks real Unix peer anc
   await stopProxy(proxy, socketPath);
   child.kill("SIGTERM");
   await once(child, "exit");
+});
+
+test("the private listener is 0600 from creation, tears down, and keeps an occupied name", { timeout: 60_000 }, async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "agy-life-"));
+  const children = [];
+  t.after(async () => {
+    for (const child of children) child.kill("SIGKILL");
+    await rm(dir, { recursive: true, force: true });
+  });
+  const binary = path.join(dir, "driver");
+  const built = spawnSync("cc", ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", DRIVER, "-o", binary],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+
+  async function privateRoot() {
+    const root = await mkdtemp(path.join(dir, "root-"));
+    await chmod(root, 0o700);
+    return { root, socketPath: path.join(root, "agy-connect.sock") };
+  }
+  // No peer connects, so placeholder process identities are sufficient.
+  function launch(socketPath) {
+    // The most permissive inherited mask, so the listener alone sets the mode.
+    const inherited = process.umask(0);
+    try {
+      const proxy = spawn(binary, [socketPath, "999999", "1", "1", "999998", "1", "/usr/bin/true",
+        "/usr/bin/true", "oauth2.googleapis.com:443"], { stdio: "ignore" });
+      children.push(proxy);
+      return { proxy, exited: once(proxy, "exit") };
+    } finally { process.umask(inherited); }
+  }
+
+  const fresh = await privateRoot();
+  const running = launch(fresh.socketPath);
+  await waitForSocket(fresh.socketPath);
+  assert.equal((await lstat(fresh.socketPath)).mode & 0o7777, 0o600);
+  // Descriptor 3 stays reserved for the accepted stream.
+  await assert.rejects(readlink(`/proc/${running.proxy.pid}/fd/3`), { code: "ENOENT" });
+  running.proxy.kill("SIGTERM");
+  assert.deepEqual(await running.exited, [0, null]);
+  await assert.rejects(lstat(fresh.socketPath), { code: "ENOENT" });
+  assert.deepEqual(await readdir(fresh.root), []);
+
+  const occupied = await privateRoot();
+  await writeFile(occupied.socketPath, "existing entry", { mode: 0o640 });
+  const before = await lstat(occupied.socketPath);
+  assert.deepEqual(await launch(occupied.socketPath).exited, [1, null]);
+  const after = await lstat(occupied.socketPath);
+  assert.deepEqual([after.ino, after.mode], [before.ino, before.mode]);
+  assert.equal(await readFile(occupied.socketPath, "utf8"), "existing entry");
 });

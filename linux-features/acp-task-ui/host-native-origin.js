@@ -227,6 +227,7 @@ function checkPlanApproval(params, codexHome, { autoApprove = false } = {}) {
     const profiles = fs.readdirSync(root).filter(name => /^[a-f0-9]{64}$/.test(name));
     if (profiles.length > 32) return false;
     let matches = 0;
+    let matchesPlan = false;
     for (const profile of profiles) {
       const dir = path.join(root, profile), file = path.join(dir, "journal.json");
       privateEntry(dir, true); privateEntry(file, false);
@@ -245,16 +246,21 @@ function checkPlanApproval(params, codexHome, { autoApprove = false } = {}) {
             binding?.turn_id !== turn.id || binding?.call_id !== turn.approval.callId) continue;
         if (binding.schema_version !== 1 || binding.namespace !== "codex_app" ||
             binding.tool !== "request_user_decision" || binding.mode !== "approval" ||
-            binding.profile_id !== profile || binding.artifact_digest !== turn.plan.digest ||
+            binding.profile_id !== profile || typeof binding.artifact_digest !== "string" ||
+            !/^sha256:[a-f0-9]{64}$/.test(binding.artifact_digest) ||
             !binding.host_id || !binding.auth_mode || !Number.isSafeInteger(binding.auth_revision) ||
             !/^[a-z0-9][a-z0-9_-]{0,79}$/.test(binding.decision_id) || !binding.version ||
             !/^sha256:[a-f0-9]{64}$/.test(binding.request_digest) ||
             resolution?.status !== "resolved" || resolution.disposition !== "approved" ||
             JSON.stringify(resolution.answers) !== '["Approve"]') return false;
         matches++;
+        matchesPlan = binding.artifact_digest === turn.plan.digest;
       }
     }
     if (matches !== 1) return false;
+    // A verified approval for a separate artifact cannot authorize this ACP
+    // plan, but it must not mask an independently current automatic grant.
+    if (!matchesPlan) return autoApprove === true && !turn.explicitRefusal;
     turn.approval.verified = true;
     turn.explicitRefusal = false;
     return true;

@@ -124,6 +124,30 @@ test("a prior unrelated approval does not become an ACP refusal", t => {
   f.publish();
   assert.equal(f.check(f.source, auto), true, "an approved prior artifact does not refuse this plan");
 });
+test("an approved unrelated artifact keeps the current automatic ACP grant usable", t => {
+  const f = fixture(t);
+  const automatic = { autoApprove: true };
+  f.publish();
+  f.ask();
+  f.answer();
+
+  assert.equal(f.check(f.source, automatic), false, "unverified native response still holds dispatch");
+  f.record.binding.artifact_digest = "not-an-artifact-digest";
+  f.journal();
+  assert.equal(f.check(f.source, automatic), false, "invalid journal binding still holds dispatch");
+
+  f.record.binding.artifact_digest = "sha256:" + createHash("sha256").update("Separate build approval").digest("hex");
+  f.journal();
+  assert.equal(f.check(), false, "a different artifact cannot approve the manual ACP plan");
+  assert.equal(f.check(f.source, automatic), true);
+  assert.equal(f.check(), false, "automatic dispatch does not verify the manual plan");
+
+  f.ask({}, 8);
+  assert.equal(f.check(f.source, automatic), false, "pending input still holds dispatch");
+  f.answer("Decline", 8);
+  assert.equal(f.check(f.source, automatic), false, "explicit refusal still holds dispatch");
+});
+
 test("a prior declined approval still holds automatic ACP dispatch", t => {
   const f = fixture(t), auto = { autoApprove: true };
   f.ask(); f.answer("Decline");

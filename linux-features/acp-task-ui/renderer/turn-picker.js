@@ -3740,6 +3740,10 @@ function acpTurnPickerFactory() {
         discardMissingCouncilSettings(state);
         if (state.startupRestore && state.startupRestore.saved)
           discardMissingCouncilSettings(state.startupRestore.saved);
+      } else if (acpIsEnabled(key)) {
+        // Reopened chats can already have models selected. Hydrate the role
+        // editor even if the owner never clicks an agent in this mount.
+        loadCustomRoleSettings(key);
       }
       render(key); signal();
     }).catch(function () {
@@ -3772,12 +3776,15 @@ function acpTurnPickerFactory() {
       if (!result || result.loaded !== true) throw new Error(result && result.error ? result.error :
         'The host did not confirm the project role policy');
       // Import authority limits, never the roster or its write consent. Model edits may continue while loading.
+      var previousPreferences = state.councilPreferences;
       setProjectRoleDefaults(state, result);
       if (!state.turnPolicy || !state.councilPreferences) throw new Error('The host returned no usable role policy');
-      COUNCIL_ROLES.forEach(function (role) {
-        state.councilPreferences.selectedMembers[role[0]] = [];
-        state.councilPreferences.parallelAgents[role[0]] = 0;
-      });
+      if (state.councilPreferences !== previousPreferences) {
+        COUNCIL_ROLES.forEach(function (role) {
+          state.councilPreferences.selectedMembers[role[0]] = [];
+          state.councilPreferences.parallelAgents[role[0]] = 0;
+        });
+      }
     }).catch(function (error) {
       if (state.presetSettingsSeq !== seq || state.projectRoot !== root) return;
       // Role controls are optional. Failure to load them must not prevent

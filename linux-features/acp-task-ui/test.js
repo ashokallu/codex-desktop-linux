@@ -418,6 +418,50 @@ test("linked project agent cards check one agent with or without a project counc
   }
 });
 
+for (const savedSelection of [false, true]) {
+  test(`a reopened project council shows all six roles with ${savedSelection ? "saved models" : "zero agents"}`, async () => {
+    const task = "reopen-linked-council";
+    const projectRoot = "/workspace/project";
+    const revision = "a".repeat(64);
+    const roles = ["investigator", "planner", "architect", "workhorse", "critic", "code-reviewer"];
+    const draft = savedSelection ? JSON.stringify({ [task]: { savedAt: 50_000_000, selected: ["muse"],
+      configs: [["muse", { modelId: "wonder", effortId: "max", catalogRevision: revision, runtimeRevision: revision }]] } }) : null;
+    const fixture = timedCouncilPicker("muse", "wonder", "max", null, null, {
+      getItem: key => key === "codex-linux-acp-turn-picker-drafts-v1" ? draft : null,
+      setItem() {},
+    });
+    fixture.detach();
+    let loads = 0;
+    fixture.bridge.projectCouncilPresence = async () => ({ present: true });
+    fixture.bridge.loadCouncilDefaults = async (request) => {
+      assert.equal(request.projectRoot, projectRoot);
+      loads++;
+      return { loaded: true, defaults: [{ kind: "muse", modelId: "wonder", effortId: "max", roles: ["workhorse"] }],
+        turnPolicy: { revision, roles: Object.fromEntries(roles.map(role => [role, { quorum: 1, width: 2, parallelAgents: 1 }])) } };
+    };
+    const mount = new fixture.Element("div");
+    fixture.picker.Entry({ jsx: (_, props) => props, taskId: task, projectRoot, submitKey: () => {} }).ref(mount);
+    await settlePicker();
+
+    assert.equal(loads, 1);
+    assert.deepEqual(Array.from(fixture.picker.getSelectedAgentKinds(task)), savedSelection ? ["muse"] : []);
+    for (const role of roles) {
+      const input = findNode(mount, node => node.attributes?.["data-acp-focus"] === `role-${role}`);
+      assert.ok(input, `shows ${role}`);
+      assert.equal(input.disabled, false);
+      assert.equal(input.checked, false, `does not assign ${role}`);
+    }
+    assert.equal(fixture.bridge.discoveryCalls, 0);
+    if (savedSelection) {
+      const workhorse = findNode(mount, node => node.attributes?.["data-acp-focus"] === "role-workhorse");
+      workhorse.checked = true;
+      workhorse.fire("change");
+      assert.ok(findNode(mount, node => node.attributes?.["data-acp-member-role"] === "workhorse"),
+        "enabling a role reveals its existing roster card");
+    }
+  });
+}
+
 test("missing project council warns without blocking unassigned Send; no project shows no warning", async () => {
   for (const projectRoot of ["/work/project", null]) {
     const fixture = timedCouncilPicker("muse", "wonder", "max");

@@ -131,6 +131,7 @@ description: Use before routing or editing a task when ACP grant tools are avail
 
   Check `orchestrationPolicy.autoApprovePlans` in the
   current turn's grant before posting a plan or asking for a decision.
+  An enabled ACP grant calls for orchestration in either approval mode.
 
   - If it is `true`, dispatch within the grant without posting an approval
     plan or requesting a decision, subject to any existing hold or refusal.
@@ -140,7 +141,7 @@ description: Use before routing or editing a task when ACP grant tools are avail
     or owner direction to Main transfers the assignment to Main.
 
   If the setting is unknown, refresh the grant before choosing either path.
-  In unassigned mode, use selected ACP access without assigning a role.
+  Apply the same approval rule in unassigned mode and omit role fields.
   Main can do work outside the selected role assignments within task authority.
 - For an owner's follow-up on a Desktop task, read the row and follow the
   [linked session decision](references/round-execution.md#linked-desktop-task-follow-ups)
@@ -459,8 +460,8 @@ tool receipt, or handoff record does not send the commentary.
   Use the appropriate enabled selected roles within that grant and the smallest
   sufficient team; a selected candidate or configured seat is eligibility, not
   a mandatory dispatch. The grant check alone selects no council and authorizes
-  no provider call. No-project and unassigned direct work keep their existing
-  routes and need no project council files.
+  no provider call. No-project and unassigned work use the granted routes
+  and the same plan approval policy without project council files.
 - A newly assigned role or model steers applicable ongoing work, including
   review before build, unless the user directs otherwise. Treat a missing
   baseline as unknown. Only the current grant authorizes dispatch.
@@ -480,10 +481,9 @@ read `acp_get_turn_grant`. Use the tool descriptions and returned grant to send,
 observe, read, resume or cancel the selected sessions. Do not search Desktop's
 implementation to learn how to call its tools; inspect source only when the
 owner asks to investigate the integration or a concrete failure requires it.
-When the grant reports `orchestrationPolicy.unassignedDirect: true`, a selected
-tuple outside all active roles can be sent directly with its selected access;
-omit the role fields and role brief. A council plan is not required for that
-send. Pending decisions, explicit refusals and the current grant still apply.
+For a selected tuple outside all active roles, use the same ACP round-plan
+approval rule as for role work. Use the selected access with a neutral
+assignment label and omit the role fields and role brief.
 For an entirely unassigned task, use the direct tool instructions; skip the
 role-routing and project-council sections below unless the user asks for them.
 A zero-seat council does not block Main's ordinary work.

@@ -157,8 +157,8 @@ immutable target and scope, input custody references and settlement state for
 each send. Never interpret an acknowledgement as completion or bypass pending
 or held ownership.
 For council writers, use `intent_id` to bind the host's baseline and output
-inventory. For unassigned writers, a host advertising `unassignedDirect` can
-mint the intent; preserve the returned intent for later inventory. A repeated send
+inventory. When the host mints an unassigned writer's intent, preserve the
+returned intent for later inventory. A repeated send
 must preserve all declared fields and current input bytes; changed bytes conflict.
 For a lost receipt when
 sources changed or disappeared, read by the original intent instead of resending.

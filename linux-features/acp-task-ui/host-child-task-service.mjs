@@ -7984,6 +7984,8 @@ export function createAcpChildTaskHost(options = {}) {
     if (trustedHostRequest.error) return fail(trustedHostRequest.error);
     const trustedHostRequests = normalizeTrustedHostRequests(params?.trustedHosts, trustedHostRequest.value);
     if (trustedHostRequests.error) return fail(trustedHostRequests.error);
+    if (params?.autoApprovePlans !== undefined && typeof params.autoApprovePlans !== "boolean")
+      return fail("automatic plan approval must be an explicit boolean");
     const councilSelectionScope = params?.councilSelectionScope ?? "turn";
     if (!TASK_COUNCIL_SCOPES.includes(councilSelectionScope)) {
       return fail("Invalid council selection scope");
@@ -8052,6 +8054,8 @@ export function createAcpChildTaskHost(options = {}) {
       intent.councilPolicyRevision = council?.turnPolicy?.revision ?? null;
       intent.councilPreferences = council && params?.councilPreferences != null ? validateCouncilPreferences(params.councilPreferences,
         council.roles, [...configs.values()]) : null;
+      intent.autoApprovePlansRequested = params?.autoApprovePlans ??
+        (intent.councilPreferences?.autoApprovePlans === true);
       // Legacy turn settings used the project seats as their membership. Bind
       // those exact seats to the grant rather than treating every selected
       // model as a member (or permitting real members to bypass their role).
@@ -8322,7 +8326,9 @@ export function createAcpChildTaskHost(options = {}) {
       creation.firstTurn.turnId === identity.turnId;
     if ((intent.autoApprovalRevoked || intent.threadId === null && !confirmedNewTask) && intent.councilPreferences)
       intent.councilPreferences = { ...intent.councilPreferences, autoApprovePlans: false };
-    let approvalSnapshot = intent.councilPreferences?.autoApprovePlans === true
+    const canRequestAutoApproval = intent.autoApprovePlansRequested &&
+      !intent.autoApprovalRevoked && (intent.threadId !== null || confirmedNewTask);
+    let approvalSnapshot = canRequestAutoApproval
       ? planApprovalStore?.snapshot(identity.threadId) ?? null : null;
     let autoApprovalGeneration = approvalSnapshot?.enabled === true ? approvalSnapshot.generation : null;
     if (intent.councilPreferences?.autoApprovePlans === true && autoApprovalGeneration === null && !confirmedNewTask)
@@ -8459,7 +8465,7 @@ export function createAcpChildTaskHost(options = {}) {
     // was rechecked before any grant replacement or approval persistence.
     if (intent.autoApprovalRevoked && intent.councilPreferences)
       intent.councilPreferences = { ...intent.councilPreferences, autoApprovePlans: false };
-    if (confirmedNewTask && intent.councilPreferences?.autoApprovePlans === true) {
+    if (confirmedNewTask && canRequestAutoApproval && !intent.autoApprovalRevoked) {
       approvalSnapshot = planApprovalStore?.snapshot(identity.threadId) ?? null;
       if (approvalSnapshot && !approvalSnapshot.enabled) {
         const operationId = randomUUID().replaceAll('-', '');
@@ -8468,7 +8474,7 @@ export function createAcpChildTaskHost(options = {}) {
         else approvalSnapshot = null;
       }
       autoApprovalGeneration = approvalSnapshot?.enabled === true ? approvalSnapshot.generation : null;
-      if (autoApprovalGeneration === null)
+      if (autoApprovalGeneration === null && intent.councilPreferences)
         intent.councilPreferences = { ...intent.councilPreferences, autoApprovePlans: false };
     } else if (intent.autoApprovalRevoked) autoApprovalGeneration = null;
     committedGrant.councilPreferences = intent.councilPreferences;
@@ -8565,6 +8571,7 @@ export function createAcpChildTaskHost(options = {}) {
     // automatic. Retire both the current grant and already-prepared intents.
     for (const intent of grantIntents.values()) if (intent.threadId === threadId) intent.autoApprovalRevoked = true;
     const grant = turnGrants.get(activeTurnByThread.get(threadId));
+    if (grant) grant.autoApprovalGeneration = null;
     if (grant?.councilPreferences)
       grant.councilPreferences = { ...grant.councilPreferences, autoApprovePlans: false };
     const snapshot = planApprovalStore.snapshot(threadId);
@@ -8595,6 +8602,7 @@ export function createAcpChildTaskHost(options = {}) {
         conversationId: threadId, intentId, revision: result.revision, enabled: result.enabled });
       for (const intent of grantIntents.values()) if (intent.threadId === threadId) intent.autoApprovalRevoked = true;
       const grant = turnGrants.get(activeTurnByThread.get(threadId));
+      if (grant) grant.autoApprovalGeneration = null;
       if (grant?.councilPreferences)
         grant.councilPreferences = { ...grant.councilPreferences, autoApprovePlans: false };
       if (!result || result.disabled !== true)
@@ -10044,12 +10052,12 @@ export function createAcpChildTaskHost(options = {}) {
   }
 
   function grantAutoApprovalCurrent(grant, threadId) {
-    if (grant?.councilPreferences?.autoApprovePlans !== true || grant.autoApprovalGeneration == null) return false;
+    if (grant?.autoApprovalGeneration == null) return false;
     const snapshot = planApprovalStore?.snapshot(threadId) ?? null;
     return snapshot?.enabled === true && snapshot.generation === grant.autoApprovalGeneration;
   }
 
-  function planApprovalCurrent(params, { directUnassigned = false } = {}) {
+  function planApprovalCurrent(params) {
     if (!options.checkPlanApproval) return true;
     const threadId = trimmed(params?.sourceThreadId ?? params?.threadId);
     const turnId = trimmed(params?.sourceTurnId ?? params?.turnId);
@@ -10061,14 +10069,9 @@ export function createAcpChildTaskHost(options = {}) {
     const currentGrant = () => grant?.revoked === false && turnGrants.get(key) === grant &&
       activeTurnByThread.get(threadId) === key && !pendingIntentByThread.has(threadId) && currentCouncilPolicy(grant);
     const automaticPlan = currentGrant() && grantAutoApprovalCurrent(grant, threadId);
-    // The owner-selected, role-free tuple is a direct assignment rather than
-    // a council round. The native observer still holds pending questions and
-    // explicit refusals; only the plan ceremony is omitted.
-    const direct = directUnassigned && currentGrant();
-    const autoApprove = automaticPlan || direct;
-    const approved = options.checkPlanApproval(params, { autoApprove }) === true;
-    return approved && currentCouncilPolicy(grant) && (!autoApprove || currentGrant()) &&
-      (!automaticPlan || direct || grantAutoApprovalCurrent(grant, threadId));
+    const approved = options.checkPlanApproval(params, { autoApprove: automaticPlan }) === true;
+    return approved && currentCouncilPolicy(grant) &&
+      (!automaticPlan || currentGrant() && grantAutoApprovalCurrent(grant, threadId));
   }
 
   function planApprovalReason(params) {
@@ -10245,8 +10248,7 @@ export function createAcpChildTaskHost(options = {}) {
       selectionMatchesGrant &&
       evaluateOwnerRoleIntent({ role: request.councilAssignment?.role,
         preferences: grant.councilPreferences, legacyRoleMembers: grant.legacyRoleMembers, config: selected }).ok &&
-      planApprovalCurrent({ sourceThreadId: request.parentTaskId, sourceTurnId: request.originTurnId },
-        { directUnassigned: request.councilAssignment == null }) &&
+      planApprovalCurrent({ sourceThreadId: request.parentTaskId, sourceTurnId: request.originTurnId }) &&
       request.originCallKey !== null && !codexCallAborted(request.originCallKey);
   }
 
@@ -23385,13 +23387,16 @@ export function createAcpChildTaskHost(options = {}) {
           params.refreshWorkspace === true || params.inputs?.length)
         return fail('ACP retained access can only follow up an existing live session', { delivery: 'not-dispatched' });
     }
-    // A role-free request must first resolve its exact selected tuple and any
-    // retained child before it can use the direct unassigned route.
-    const currentGrant = turnGrants.get(call.key);
-    const mayBeUnassigned = params?.councilRole == null && params?.phaseId == null &&
-      params?.sourceRevision == null && currentGrant?.revoked === false &&
-      activeTurnByThread.get(call.threadId) === call.key && !pendingIntentByThread.has(call.threadId);
-    if (!autopilot && !mayBeUnassigned && !planApprovalCurrent(params)) return planApprovalFailure(params);
+    if (!autopilot) {
+      // First Send can expose the native tool before the renderer's grant
+      // commits. Check the settled grant so automatic approval can apply.
+      const waitingForAutomaticGrant = !turnGrants.has(call.key) && [...grantIntents.values()].some(intent =>
+        intent.autoApprovePlansRequested && !intent.autoApprovalRevoked &&
+        (intent.threadId === null || intent.threadId === call.threadId) &&
+        (intent.committingKey === undefined || intent.committingKey === call.key));
+      if (waitingForAutomaticGrant) await awaitGrantCommitSettlement(params);
+      if (!planApprovalCurrent(params)) return planApprovalFailure(params);
+    }
     if (codexCallAborted(call.callKey)) {
       return fail("this Codex tool call was cancelled before ACP dispatch");
     }
@@ -23682,7 +23687,7 @@ export function createAcpChildTaskHost(options = {}) {
             ? { nextAction: "select_exact_council_member" } : {}),
         });
       }
-      if (!autopilot && !planApprovalCurrent(params, { directUnassigned: requestedRole === undefined }))
+      if (!autopilot && !planApprovalCurrent(params))
         return planApprovalFailure(params);
       if (requestedRole !== undefined) {
         if (linkedChild?.targetMode !== undefined && linkedChild.targetMode !== "read-only" && !nativeOrigin)
@@ -25416,7 +25421,7 @@ export function createAcpChildTaskHost(options = {}) {
         mainMayExecute: true, executionMode: 'orchestrator', turnPreferences: selected.councilPreferences ?? null,
         nextAction: directAction,
         dispatch: { state: 'host-check-required', readinessCheck: 'at-dispatch',
-          nextAction: directAction + ' Leave role fields empty and skip the role approval plan.' },
+          nextAction: directAction + ' Leave role fields empty and use the current ACP round-plan approval setting.' },
         roleIntent: { mode: 'unassigned', enabledRoles: [], candidateSeats: 'eligibility-only',
           instruction: 'Selected agents have no council roles. Omit council_role, phase_id and source_revision; use each tuple with its selected read-only, write-target or trusted-host access.' },
         seats: {}, capacity: {}, implicitStages: false };
@@ -25480,8 +25485,8 @@ export function createAcpChildTaskHost(options = {}) {
       return fail("ACP grant changed while reading; retry the grant query");
     const autoApprovePlans = grantAutoApprovalCurrent(finalGrant, params.conversationId) &&
       currentCouncilPolicy(finalGrant) && councilWorkflow.selection === "selected" && councilWorkflow.held !== true;
-    if (!autoApprovePlans && !councilWorkflow.held && councilWorkflow.roleIntent?.enabledRoles.length) {
-      councilWorkflow.dispatch.nextAction = "For work that fits an eligible selected role, scope and post the ACP round plan and request owner approval before starting the assignment. Pending approval keeps that work with ACP. Main may take it after an explicit Decline or owner direction to Main.";
+    if (!autoApprovePlans && !councilWorkflow.held && councilWorkflow.selection === "selected") {
+      councilWorkflow.dispatch.nextAction = "For work that fits the selected ACP agents, scope and post the ACP round plan and request owner approval before starting the assignment. Pending approval keeps that work with ACP. Main may take it after an explicit Decline or owner direction to Main.";
     }
     const currentReleaseRoute = [configuredWriterReleaseRoute, ...writerReleaseRoutes.values()]
       .filter(route => route !== null)
@@ -25509,11 +25514,11 @@ export function createAcpChildTaskHost(options = {}) {
         } : {}) },
       orchestrationPolicy: {
         autoApprovePlans,
-        unassignedDirect: true,
+        unassignedDirect: false,
         sessionSelection: "Before planning or dispatching a fresh session in either approval mode, use acp_list_child_tasks to check this chat's open sessions across turns. Reuse compatible sessions and retained findings. When the owning file is uncertain, use local evidence or a bounded diagnostic follow-up within existing access before opening a broader writer.",
         planApproval: autoApprovePlans
-          ? "The owner enabled automatic ACP plan approval for this turn. Dispatch eligible selected roles within the owner request and exact current grant without posting an approval plan or requesting a decision. Unassigned work also needs no council plan. A pending decision or explicit refusal still holds dispatch."
-          : "Automatic ACP plan approval is off for this turn. Use the owner's selected council for work that fits eligible enabled roles. Display the standalone ACP round plan and obtain request_user_decision approval for its exact trimmed SHA-256 before starting that assignment. Pending approval keeps the assignment with ACP. Explain that Approve uses the council and Decline means Main handles the task directly, within existing task authority and without ACP dispatch. Give feedback is Revise: use its input to update the plan and ask again. Silence and dismissal choose neither option. A pending decision or explicit refusal holds dispatch. Unassigned work may proceed within the owner request and selected access without a council plan.",
+          ? "The owner enabled automatic ACP plan approval for this turn. Dispatch eligible selected agents within the owner request and exact current grant without posting an approval plan or requesting a decision. A pending decision or explicit refusal still holds dispatch."
+          : "Automatic ACP plan approval is off for this turn. Continue as orchestrator for the owner's selected agents, including unassigned agents. Display the standalone ACP round plan and obtain request_user_decision approval for its exact trimmed SHA-256 before starting that assignment. Pending approval keeps the assignment with ACP. Explain that Approve uses the council and Decline means Main handles the task directly, within existing task authority and without ACP dispatch. Give feedback is Revise: use its input to update the plan and ask again. Silence and dismissal choose neither option. A pending decision or explicit refusal holds dispatch. Unassigned work may proceed within the owner request and selected access without a council plan.",
         waiting: "For several children, use one acp_observe_child_task call with child_ids and until_ready:true (maximum eight children). Omit wait_seconds to use the owner's model-specific wait policy; an explicit 5-3600 seconds overrides it. It returns as soon as any child is ready; read its complete result, following artifact pages if needed, and wait again on the remaining children. For one child use child_id. Do not poll with reads; a wait deadline is not a failed task.",
         customReadOnly: "For an unassigned tuple, omit council_role, phase_id and source_revision and use a neutral label. Use its selected read-only, write-target or trusted-host access. For writable targets the host binds an intent and whole-target scope if omitted; supply a narrower write_scope when the owner requests one. Non-council task labels such as [task:benchmark] are allowed. Never infer a council role from configured eligibility.",
         council: "Council dispatch requires the requested role to appear in councilWorkflow.roleIntent.enabledRoles, plus the exact configured tuple, phase_id, source_revision and [role] purpose label. Candidate seats are eligibility only. Isolated writes still require that configured writer role and the exact fresh write grant.",

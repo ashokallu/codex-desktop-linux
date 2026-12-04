@@ -275,7 +275,7 @@ function buildOpenBlock({ t, s, threadId: nativeThreadId, requireName, tabManage
     `let __codexAcpShared=__codexAcpPath=>{try{let __codexAcpRaw=globalThis.localStorage?.getItem(${JSON.stringify(SHARED_REQUEST_PREFIX)}+__codexAcpPath);return __codexAcpRaw?JSON.parse(__codexAcpRaw):null}catch{return null}},` +
     `__codexAcpRequest=__codexAcpSurface?(__codexAcpRequests?.get(${t}.path)??__codexAcpShared(${t}.path)):null;` +
     (draft
-      ? `let __codexAcpDraftScope=${draftScope},__codexAcpClosingStaleCouncil=!1;` +
+      ? `let __codexAcpDraftScope=${draftScope},__codexAcpClosingStaleDraft=!1;` +
         `if((__codexAcpSurface==="council"||__codexAcpSurface==="reminders")&&__codexAcpRequest?.draft===true){` +
         `if(typeof ${threadId}!=="string"||!${threadId}||!(${sameOwner})(${s}))throw Error("ACP workbench draft is unavailable.");`
       : `if(__codexAcpSurface){if(__codexAcpSurface==="reminders"||!__codexAcpRequest||__codexAcpRequest.draft===true||__codexAcpRequest.threadId!==${threadId})throw Error("ACP workbench request is unavailable.");`) +
@@ -300,10 +300,10 @@ function buildOpenBlock({ t, s, threadId: nativeThreadId, requireName, tabManage
     `props:{threadId:${threadId},surface:__codexAcpSurface,requestPath:${t}.path${draft
       ? `,draft:!0,closeStaleDraft:()=>{let __codexActiveDraft=globalThis.__codexLinuxAcpTurnPicker?.getDraftWorkbenchId?.();` +
         `if(!__codexActiveDraft||__codexActiveDraft===${threadId}||!${s}.get(__codexAcpRight.tabById$,__codexAcpId))return;` +
-        `try{__codexAcpClosingStaleCouncil=__codexAcpSurface==="council";__codexAcpRight.closeTab?.(${s},__codexAcpId,{recordCloseUndo:!1})}finally{__codexAcpClosingStaleCouncil=!1}}`
+        `try{__codexAcpClosingStaleDraft=!0;__codexAcpRight.closeTab?.(${s},__codexAcpId,{recordCloseUndo:!1})}finally{__codexAcpClosingStaleDraft=!1}}`
       : ""}},title:__codexAcpType.getTitle(),isClosable:!0,revealAndFocus:!0,` +
     // Stale cleanup must not fence the old draft's first-send handoff.
-    `onClose:()=>{${draft ? "if(__codexAcpClosingStaleCouncil)return;" : ""}try{globalThis.__codexLinuxAcpWorkbenchV1?.markClosed(${threadId},__codexAcpSurface)}catch{}}});` +
+    `onClose:()=>{${draft ? "if(__codexAcpClosingStaleDraft)return;" : ""}try{globalThis.__codexLinuxAcpWorkbenchV1?.markClosed(${threadId},__codexAcpSurface)}catch{}}});` +
     `if(!${s}.get(__codexAcpRight.tabById$,__codexAcpId))throw Error("ACP workbench could not be opened.");` +
     `__codexAcpRequests?.delete(${t}.path);` +
     `try{globalThis.localStorage?.removeItem(${JSON.stringify(SHARED_REQUEST_PREFIX)}+${t}.path)}catch{}` +

@@ -967,14 +967,17 @@ function acpTurnPickerFactory() {
       branch && copyFocusPrefix && copyFocusPrefix + "-branch"));
     summary.appendChild(branchRow);
   }
-  function appendWorkspacePaths(summary, workspacePath, outputPath) {
-    [["workspace", "Workspace folder", workspacePath],
-      ["report", "Separate report output", outputPath]].forEach(function (entry) {
+  function appendWorkspacePaths(summary, workspacePath, outputPath, copyFocusPrefix) {
+    [["workspace", "Workspace folder", workspacePath, "Copy workspace folder"],
+      ["report", "Separate report output", outputPath, "Copy separate report output folder"]].forEach(function (entry) {
       if (!entry[2]) return;
       var line = el("span");
       line.setAttribute("data-acp-choice-summary-path", entry[0]);
       line.appendChild(el("strong", entry[1]));
-      line.appendChild(el("span", entry[2]));
+      var value = el("span");
+      if (copyFocusPrefix) value.appendChild(checkoutDetailValue(entry[2], entry[3], copyFocusPrefix + "-" + entry[0]));
+      else value.textContent = entry[2];
+      line.appendChild(value);
       summary.appendChild(line);
     });
   }
@@ -7733,7 +7736,7 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker] :is([data-acp-checkout-meta],[data-acp-choice-access-workspace]) > :is(span,[data-acp-choice-heading]) + span{border-top:1px dotted var(--acp-border)}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-summary-path]{overflow-wrap:anywhere}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-summary-path] > span{display:block}" +
-      "[data-codex-acp-turn-picker] [data-acp-choice-summary-path='report'] > :is(strong,span){color:var(--acp-accent)}" +
+      "[data-codex-acp-turn-picker] [data-acp-choice-summary-path] > :is(strong,span){color:var(--acp-accent)}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-card][data-acp-expanded=true] [data-acp-model-choice-body]{margin-top:8px;padding-top:8px;border-top:1px dotted color-mix(in srgb,CanvasText 14%,transparent)}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-body] > [data-acp-config],[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-body] > [data-acp-incomplete-choice],[data-codex-acp-turn-picker] [data-acp-choice-card] [data-acp-model-choice-body] > [data-acp-workspace-accordion]{margin-top:8px;padding-top:8px;border-top:1px dotted color-mix(in srgb,CanvasText 12%,transparent)}" +
       "[data-codex-acp-turn-picker] [data-acp-choice-setting]{display:inline-flex;align-items:center;max-width:100%;min-width:0;padding:1px 8px;border:1px solid color-mix(in srgb,CanvasText 24%,transparent);border-radius:999px;font-size:.72rem;line-height:1.4;overflow-wrap:anywhere}" +
@@ -9037,13 +9040,14 @@ function acpTurnPickerFactory() {
       trustedHostBox.appendChild(trustedHostActions);
       return trustedHostBox;
     }
-    if (state.turnPolicy && state.councilPreferences || state.autoApproval.enabled === true ||
+    if (state.turnPolicy && state.councilPreferences || typeof list.host?.readPlanAutoApproval === "function" ||
+        state.autoApproval.enabled === true ||
         state.autoApproval.revocationUnconfirmed || state.autoApproval.recheckNotice) {
       var approvalBox = el("fieldset"), approvalLabel = el("label"), approvalToggle = el("input");
       approvalBox.setAttribute("data-acp-plan-approval", "");
       var approvalLegend = el("legend", "Plan approval for this task");
       approvalLegend.appendChild(createHelpButton("Plan approval for this task",
-        "Automatically approves council round plans when checked. Active holds, unconfirmed revocations, roles, and write boundaries stay enforced.",
+        "When ACP is enabled, the orchestrator plans and coordinates the selected agents. With auto-approval off, you approve each round before dispatch. Turning it on applies automatic approval within the current grant, including for unassigned agents.",
         "plan-approval-help"));
       approvalBox.appendChild(approvalLegend);
       approvalToggle.type = "checkbox";
@@ -9203,8 +9207,8 @@ function acpTurnPickerFactory() {
         unknownApprovalNotice.setAttribute("data-acp-severity", "warning"); approvalBox.appendChild(unknownApprovalNotice);
       }
       approvalBox.appendChild(el("small", typeof key === "string"
-        ? "Stays on for this task until unchecked. If the saved setting cannot be verified after an unclean shutdown, check it again. Checking applies on the next Send; unchecking stops new automatic approvals in the active turn. Plans, roles, access and write permissions still apply."
-        : "After the first Send, check this again in the task to enable automatic approval for council round plans. Unassigned agents need no council plan. Roles, access and write permissions still apply."));
+        ? "With this off, the orchestrator asks you to approve each round before dispatch. Turning it on applies on the next Send and stays on for this task. Turning it off stops new automatic approvals in the active turn. If the saved setting cannot be verified after an unclean shutdown, check it again."
+        : "With this off, the orchestrator asks you to approve each round before dispatch. Turn it on to apply automatic approval on the first Send for the new chat. The selected roles, access, and write permissions still apply."));
       details.appendChild(approvalBox);
     }
     var attentionAlertsBox = taskAttentionAlertsFieldset(key, state);
@@ -9275,7 +9279,7 @@ function acpTurnPickerFactory() {
           !state.councilPreferences.selectedMembers || state.councilPreferences.selectedMembers[role[0]].length > 0);
       }).length : 0;
       if (members.length && enabledRoleCount === 0) {
-        var roleIntent = el("p", "Unassigned agents can work directly on your request with their selected read-only, write-target, or trusted-host access. No council role or round plan is needed.");
+        var roleIntent = el("p", "Unassigned agents can work directly on your request with their selected read-only, write-target, or trusted-host access. They use the same round-plan approval setting as agents with roles.");
         roleIntent.setAttribute("data-acp-role-intent", "unassigned");
         choiceList.appendChild(roleIntent);
       }
@@ -10736,7 +10740,7 @@ function acpTurnPickerFactory() {
             appendProjectCheckoutDetails(renderedChoice.workspaceSummary, state, "Source branch",
               "checkout-copy-" + writeKey);
             appendWorkspacePaths(renderedChoice.workspaceSummary, assignedWriteFolder?.path,
-              separateOutputAvailable ? savedOutputPath : null);
+              separateOutputAvailable ? savedOutputPath : null, "checkout-copy-" + writeKey);
           }
           var editBox = el("fieldset");
           editBox.setAttribute("data-acp-file-edits", "");
@@ -11801,6 +11805,7 @@ function acpTurnPickerFactory() {
         throw new Error(state.note);
       }
       var submittedSettings = savedTurnSettings(state);
+      var submittedAutoApproval = state.autoApproval.enabled === true;
       var submittedGrantSettings = hasActiveRoleSettings ? submittedSettings : null;
       // Older role preferences omit selectedMembers: the host binds the
       // project seats in that case. Capture the same seats before awaiting
@@ -11833,6 +11838,7 @@ function acpTurnPickerFactory() {
           agentKinds: chosen, agentConfigs: agentConfigs, diagnostics: submittedDiagnostics,
           trustedHosts: submittedTrustedHosts, projectRoot: state.projectRoot,
           councilPreferences: hasCouncilSelection && submittedGrantSettings ? submittedGrantSettings.preferences : null,
+          autoApprovePlans: hasCouncilSelection && submittedAutoApproval,
           councilSelectionScope: submittedCouncilSelectionScope }); });
         // The council path is bounded too: a stalled host must never
         // leave Send unsettled. A timeout settles with no submit; the
@@ -11927,6 +11933,7 @@ function acpTurnPickerFactory() {
                 agentKinds: chosen, agentConfigs: agentConfigs, diagnostics: submittedDiagnostics,
                 trustedHosts: submittedTrustedHosts, projectRoot: state.projectRoot,
                 councilPreferences: hasCouncilSelection && submittedGrantSettings ? submittedGrantSettings.preferences : null,
+                autoApprovePlans: hasCouncilSelection && submittedAutoApproval,
                 councilSelectionScope: submittedCouncilSelectionScope }); });
               try { prepared = await boundedPlanApproval(function () { return retryPreparation; }, "ACP host preparation timed out", chosen.length ? 120000 : 10000); }
               catch (error) {
@@ -11962,7 +11969,7 @@ function acpTurnPickerFactory() {
         intentId = prepared.intentId;
         state.autoApproval.intentId = intentId;
         state.autoApproval.generation = submissionGeneration;
-        if (submittedSettings && submittedSettings.preferences.autoApprovePlans === true &&
+        if (submittedAutoApproval &&
             (state.autoApproval.epoch || 0) !== autoApprovalEpoch) {
           if (typeof list.host.disablePlanAutoApproval !== "function") throw new Error("Could not disable automatic approval for the pending ACP selection");
           var retired = await boundedPlanApproval(function () { return list.host.disablePlanAutoApproval({ conversationId: null, intentId: intentId }); });
@@ -12048,7 +12055,7 @@ function acpTurnPickerFactory() {
           }
           render(result.threadId); signal();
         }
-        if (confirmedNewTask && submittedSettings?.preferences?.autoApprovePlans === true && targetState.autoApproval.loadPromise)
+        if (confirmedNewTask && submittedAutoApproval && targetState.autoApproval.loadPromise)
           await targetState.autoApproval.loadPromise;
         if (adoptNewChatDraft(state.autoApproval.threadId, targetState, false, state)) { render(state.autoApproval.threadId); signal(); }
         // The submitted home draft is consumed even if the target already has
@@ -12060,7 +12067,7 @@ function acpTurnPickerFactory() {
           // The submit result does not prove this is a newly created task.
           // Retire only the unbound intent; never save or change the returned
           // task's preference as a side effect of an older home draft.
-          if (submittedSettings && submittedSettings.preferences.autoApprovePlans === true && intentId) {
+          if (submittedAutoApproval && intentId) {
             if (!list.host || typeof list.host.disablePlanAutoApproval !== "function")
               throw new Error("Could not disable automatic approval for the pending ACP selection");
             var retiredHome = await boundedPlanApproval(function () {
@@ -12072,7 +12079,7 @@ function acpTurnPickerFactory() {
           // The home Send and task-local controls have independent lifetimes.
           // Never let cleanup or a late status read for this Send mutate a
           // newer task operation just because their numeric counters match.
-          if (submittedSettings && submittedSettings.preferences.autoApprovePlans === true && !taskControl.enabled)
+          if (submittedAutoApproval && !taskControl.enabled)
             taskControl.recheckNotice = true;
           render(state.pendingFirstSendTask); signal();
         }
@@ -12204,7 +12211,7 @@ function acpTurnPickerFactory() {
           state.autoApproval.recheckNotice = false;
         }
         if ((typeof key === "string" || confirmedNewTask && state.pendingFirstSendTarget?.autoApproval === state.autoApproval) &&
-            grant.autoApprovePlans === false && submittedSettings?.preferences?.autoApprovePlans === true &&
+            grant.autoApprovePlans === false && submittedAutoApproval &&
             (state.autoApproval.epoch || 0) === autoApprovalEpoch && state.autoApproval.enabled) {
           var committedControl = state.autoApproval, committedEpoch = committedControl.epoch || 0;
           try {

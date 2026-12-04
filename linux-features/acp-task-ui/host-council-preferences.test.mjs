@@ -626,3 +626,73 @@ test('workhorse grant validation blocks a read-only Haiku selection and honors v
   prepared = await host.prepareGrant(investigateSelection);
   assert.equal(prepared.ok, true, 'read-only investigator must still validate');
 });
+
+test("unassigned agents use the host round-plan gate without a council file", async t => {
+  const root = await mkdtemp(join(tmpdir(), "unassigned-approval-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  const revision = "a".repeat(64);
+  const modelOptions = [{ id: "model", label: "Model", effortOptions: [{ id: "high", label: "High" }] }];
+  const catalogRevision = createHash("sha256").update(JSON.stringify(modelOptions)).digest("hex");
+  const seen = [];
+  let launches = 0;
+  const planApprovalStore = createPlanApprovalStore({ rootDir: join(root, "preferences") });
+  const host = createAcpChildTaskHost({
+    rootDir: join(root, "children"), storeFactory: createChildTaskStore, planApprovalStore,
+    checkPlanApproval: (_params, options) => { seen.push(options.autoApprove); return false; },
+  });
+  t.after(() => host.shutdown());
+  host.registerAgentAdapter({ kind: 'muse', label: 'Muse',
+    admission: { admittedBy: 'test', roleId: 'test', evidence: 'mock' },
+    readOnlyRole: { admittedBy: 'test', roleId: 'test', evidence: 'mock' },
+    worktreeRole: { admittedBy: 'test', roleId: 'test', evidence: 'mock' },
+    nativeCurrentBranchRole: { admittedBy: 'test', roleId: 'test', evidence: 'mock' },
+    readinessCheck: async () => { return { eligible: true, status: 'ready',
+      expectedVersion: '1', installedVersion: '1', expectedCliVersion: '1', installedCliVersion: '1',
+      runtimeIdentityVerified: true, confinementVerified: true, runtimeRevision: revision, catalogRevision,
+      modelOptions,
+      modelDiscovery: { source: 'acp-session-config', observedAt: new Date().toISOString() } }; },
+    discoverModelOptions: async () => ({ refreshed: false }), resolveTarget: async () => ({ target: '/workspace' }),
+    createSession: async () => { launches++; throw new Error("Unexpected launch"); },
+    sendMessage: async () => { throw new Error("Unexpected send"); },
+    cancel: async () => ({ cancelled: true, reconciled: true }),
+    shutdown: async () => ({ confirmedEmpty: true }),
+  });
+
+  const conversationId = "unassigned-chat";
+  const choice = { kind: "muse", modelId: "model", effortId: "high", catalogRevision,
+    runtimeRevision: revision, targetMode: "read-only" };
+  const request = { conversationId, projectRoot: root, agentKinds: ["muse"], agentConfigs: [choice] };
+
+  async function submit(turnId, autoApprovePlans, newThreadId = null) {
+    const threadId = newThreadId ?? conversationId;
+    const prepared = await host.prepareGrant({
+      ...request, conversationId: newThreadId ? null : conversationId, autoApprovePlans,
+    });
+    assert.ok(prepared.ok, prepared.error);
+    const source = { conversationId: threadId, sourceThreadId: threadId, sourceTurnId: turnId,
+      sourceHostId: "local", sourceCallId: "send-" + turnId, agentKind: "muse", message: "Fixture" };
+    const earlySend = newThreadId ? host.codexSend(source) : null;
+    const committed = await host.grantCommit({
+      ...request, conversationId: threadId, threadId, turnId, intentId: prepared.json.intentId,
+      ...(newThreadId && { newTaskCreation: { status: "created", conversationId: newThreadId,
+        firstTurn: { status: "accepted", turnId } } }),
+    });
+    assert.ok(committed.ok, committed.error);
+    const grant = await host.codexGrant(source);
+    assert.ok(grant.ok, grant.error);
+    assert.equal(grant.json.councilWorkflow.roleIntent.mode, "unassigned");
+    assert.equal(grant.json.orchestrationPolicy.autoApprovePlans, autoApprovePlans);
+    const response = await (earlySend ?? host.codexSend(source));
+    assert.equal(response.ok, false);
+    assert.equal(seen.at(-1), autoApprovePlans);
+  }
+
+  await submit("manual-turn", false);
+  assert.equal(host.setPlanAutoApproval({ conversationId, enabled: true,
+    expectedRevision: host.readPlanAutoApproval({ conversationId }).json.revision,
+    operationId: "1".repeat(32) }).ok, true);
+  await submit("automatic-turn", true);
+  await submit("first-turn", true, "unassigned-new-chat");
+  assert.equal(launches, 0);
+});

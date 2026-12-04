@@ -530,7 +530,7 @@ function acpWorkbenchComponentFactory(jsxRuntime, React) {
     if (activeDraft !== threadId) return { error: "This reminders tab belongs to an earlier draft.", stale: true };
     var mount = globalThis.__codexLinuxLiveTaskListDraftV1?.mountWorkbench;
     if (typeof mount !== "function") return { error: "Draft reminders are unavailable." };
-    var release = mount(node);
+    var release = mount(node, threadId);
     return { release: release };
   }
 
@@ -543,8 +543,8 @@ function acpWorkbenchComponentFactory(jsxRuntime, React) {
     var surface = source.surface || nested.surface || tabProps.surface || null;
     var requestPath = source.requestPath || nested.requestPath || tabProps.requestPath || null;
     var draft = source.draft === true || nested.draft === true || tabProps.draft === true;
-    var draftCouncil = draft && surface === "council";
-    var closeStaleDraft = draftCouncil
+    var draftTab = draft && (surface === "council" || surface === "reminders");
+    var closeStaleDraft = draftTab
       ? source.closeStaleDraft || nested.closeStaleDraft || tabProps.closeStaleDraft
       : source.closeStaleDraft;
     var hostRef = React.useRef(null);
@@ -585,7 +585,7 @@ function acpWorkbenchComponentFactory(jsxRuntime, React) {
           return;
         }
         if (mounted.stale) {
-          if (draftCouncil) {
+          if (draftTab) {
             // The composer can change again before the native close runs.
             // Keep listening, and let the tab owner recheck before removal.
             composerEvents.addEventListener?.("codex-acp-draft-change", onComposerReady);
@@ -612,7 +612,7 @@ function acpWorkbenchComponentFactory(jsxRuntime, React) {
       function onComposerReady() {
         if (!releaseRef.current) { mountNow(pendingPath); return; }
         var activeDraft = globalThis.__codexLinuxAcpTurnPicker?.getDraftWorkbenchId?.();
-        if (activeDraft === threadId || (!activeDraft && !draftCouncil)) return;
+        if (activeDraft === threadId || (!activeDraft && !draftTab)) return;
         releaseRef.current();
         releaseRef.current = null;
         openRef.current = null;

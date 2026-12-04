@@ -5,6 +5,7 @@ function taskListToolbarFactory({ draftOnly = false, draftReminders, createViewM
   // The editable element focused before the trigger took focus. The panel returns
   // focus there, so opening it does not take the composer's caret.
   let returnEditor = null;
+  let dockedDraft = null;
   // Each window keeps its own in-memory request map, so the request and its completion
   // also travel through shared storage that the primary window reads and writes.
   function sharedStorage() {
@@ -119,6 +120,62 @@ function taskListToolbarFactory({ draftOnly = false, draftReminders, createViewM
   // Mirrors the primary window's injected open action; both sides must use the same keys.
   const SHARED_REQUEST_PREFIX = "__codexLinuxLiveTaskListWorkbenchSharedRequestV1:";
   const DONE_PREFIX = "__codexLinuxLiveTaskListWorkbenchDoneV1:";
+
+  function prepareWorkbenchOpen(threadId) {
+    let appActions;
+    for (const service of [globalThis.__codexLinuxLiveTaskListWorkbenchServicesV1, globalThis.__codexLinuxAcpWorkbenchServices]) {
+      const actions = service?.appServices?.appActions ?? service?.appActions;
+      if (typeof actions?.runInPrimaryWindow === "function") { appActions = actions; break; }
+    }
+    const crypto = globalThis.crypto;
+    if (!appActions ||
+        (typeof crypto?.randomUUID !== "function" && typeof crypto?.getRandomValues !== "function")) return null;
+    const nonce = typeof crypto.randomUUID === "function" ? crypto.randomUUID() :
+      [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+    const path = ":codex-live-tasks:" + nonce;
+    const requests = (globalThis[REQUESTS_KEY] ||= new Map());
+    requests.set(path, { threadId });
+    writeShared(SHARED_REQUEST_PREFIX + path, JSON.stringify({ threadId }));
+    return { appActions, path, requests, open: () => appActions.runInPrimaryWindow({
+      action: { type: "windows.tabs.open", windowId: "current", threadId,
+        target: { type: "file", path }, placement: "right" },
+      sourceHostId: "local", sourceThreadId: threadId,
+    }) };
+  }
+
+  async function reopenDraftTasks(draftId, threadId) {
+    const closed = () => globalThis.__codexLinuxAcpWorkbenchV1?.readClosed?.(draftId, "reminders");
+    if (closed()) return;
+    const request = prepareWorkbenchOpen(threadId);
+    if (!request) return;
+    const { requests, path, open } = request;
+    const expires = setTimeout(() => forgetHandoff(requests, path),
+      (PRIMARY_ROUTE_RETRY_LIMIT + 1) * PRIMARY_ROUTE_RETRY_MS);
+    let queued = false;
+    try {
+      for (let attempt = 0; attempt <= PRIMARY_ROUTE_RETRY_LIMIT && !closed(); attempt++) {
+        if (handoffCompleted(requests, path)) return;
+        if (!queued) {
+          try {
+            const response = await open();
+            const outcome = response?.status === undefined ? response?.result : response;
+            if (outcome?.threadId && outcome.threadId !== threadId) return;
+            queued = outcome?.status === "queued";
+            if (!queued) return;
+          } catch (error) {
+            // Wait for native navigation to the confirmed chat. This handoff
+            // never navigates the user back if they have already left it.
+            if (!primaryRoutePending(error)) return;
+          }
+        }
+        if (attempt < PRIMARY_ROUTE_RETRY_LIMIT)
+          await new Promise(resolve => setTimeout(resolve, PRIMARY_ROUTE_RETRY_MS));
+      }
+    } finally {
+      clearTimeout(expires);
+      forgetHandoff(requests, path);
+    }
+  }
 
   // A workbench tab renders in the primary window, which can be another renderer than the chat's panel. It acquires
   // the chat's host-backed live controller in the renderer that shows it, and keeps its own scroll and group state.
@@ -703,23 +760,12 @@ function taskListToolbarFactory({ draftOnly = false, draftReminders, createViewM
         }
         return;
       }
-      let appActions;
-      for (const service of [globalThis.__codexLinuxLiveTaskListWorkbenchServicesV1, globalThis.__codexLinuxAcpWorkbenchServices]) {
-        const actions = service?.appServices?.appActions ?? service?.appActions;
-        if (typeof actions?.runInPrimaryWindow === "function") { appActions = actions; break; }
-      }
-      const crypto = globalThis.crypto;
-      if (!appActions ||
-          (typeof crypto?.randomUUID !== "function" && typeof crypto?.getRandomValues !== "function")) {
+      const request = prepareWorkbenchOpen(threadId);
+      if (!request) {
         status.textContent = "Tasks could not open in Workbench. Try again when the chat is ready.";
         return;
       }
-      const requests = (globalThis[REQUESTS_KEY] ||= new Map());
-      const nonce = typeof crypto.randomUUID === "function" ? crypto.randomUUID() :
-        [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, "0")).join("");
-      const path = ":codex-live-tasks:" + nonce;
-      requests.set(path, { threadId });
-      writeShared(SHARED_REQUEST_PREFIX + path, JSON.stringify({ threadId }));
+      const { appActions, requests, path, open: openTasks } = request;
       workbench.disabled = true;
       status.textContent = "Opening Tasks in Workbench…";
 
@@ -795,11 +841,6 @@ function taskListToolbarFactory({ draftOnly = false, draftReminders, createViewM
       };
 
       try {
-        const openTasks = () => appActions.runInPrimaryWindow({
-          action: { type: "windows.tabs.open", windowId: "current", threadId,
-            target: { type: "file", path }, placement: "right" },
-          sourceHostId: "local", sourceThreadId: threadId,
-        });
         const outcomeOf = result => result && typeof result === "object" && result.result &&
           typeof result.result === "object" && result.status === undefined ? result.result : result;
         const assertSameChat = outcome => {
@@ -923,11 +964,30 @@ function taskListToolbarFactory({ draftOnly = false, draftReminders, createViewM
     if (globalThis[PANEL_KEY]?.threadId === null) closePanel();
     draftReminders?.clear();
   }
+  function captureDraft() {
+    const save = draftReminders.capture();
+    const draft = dockedDraft;
+    if (!save && !draft) return null;
+    let handedOff = false;
+    return async (threadId, mutate) => {
+      if (save) await save(threadId, mutate);
+      if (draft && !handedOff) {
+        handedOff = true;
+        void reopenDraftTasks(draft.id, threadId).catch(() => {});
+      }
+    };
+  }
   return Object.freeze({
-    Entry, openPanel, closePanel, closeDraftPanel, capture: draftReminders?.capture,
-    mountWorkbench: draftReminders && (mount => {
+    Entry, openPanel, closePanel, closeDraftPanel, capture: draftReminders && captureDraft,
+    mountWorkbench: draftReminders && ((mount, draftId) => {
       mount.setAttribute("data-codex-task-list-workbench", "");
-      return mountDraftReminders(mount, "workbench");
+      const binding = { id: draftId };
+      const release = mountDraftReminders(mount, "workbench");
+      dockedDraft = binding;
+      return () => {
+        if (dockedDraft === binding) dockedDraft = null;
+        release();
+      };
     }),
   });
 }

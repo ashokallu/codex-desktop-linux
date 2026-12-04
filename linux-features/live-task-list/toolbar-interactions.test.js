@@ -1320,3 +1320,51 @@ test("realistic DOM: the panel lands under the pointer that was released", () =>
   const cur = panel.getBoundingClientRect();
   assert.equal(Math.round(cur.left), Math.round(before.left - 130), "the panel lands under the released pointer");
 });
+
+test("first Send moves an open draft Tasks tab to the confirmed chat and honors close", async () => {
+  let closed = false;
+  const opened = [];
+  const localStorage = new Map();
+  const toolbar = vm.runInNewContext("(" + taskListToolbarFactory + ")", {
+    crypto: { randomUUID: () => "tasks-handoff" },
+    localStorage: {
+      getItem: key => localStorage.get(key) ?? null,
+      setItem: (key, value) => localStorage.set(key, value),
+      removeItem: key => localStorage.delete(key),
+    },
+    __codexLinuxAcpWorkbenchV1: { readClosed: () => closed },
+    __codexLinuxLiveTaskListWorkbenchServicesV1: {
+      appActions: { async runInPrimaryWindow({ action }) {
+        opened.push(action.threadId);
+        if (opened.length === 1) throw Error("The chat requires a visible thread");
+        return { status: "opened", threadId: action.threadId };
+      } },
+    },
+    setTimeout: (tick, delay) => {
+      if (delay === 250) queueMicrotask(tick);
+      return 1;
+    },
+    clearTimeout() {},
+  })({
+    draftOnly: true,
+    draftReminders: { snapshot: () => [], subscribe: () => () => {}, capture: () => null },
+    createViewModule: () => ({ taskListViewFactory: () => () => {} }),
+  });
+  const mount = { ownerDocument: {}, setAttribute() {} };
+  const release = toolbar.mountWorkbench(mount, "draft");
+  const handoff = toolbar.capture();
+  release();
+  await handoff("new-chat");
+  await handoff("new-chat");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(opened, ["new-chat", "new-chat"]);
+  assert.equal(localStorage.size, 0);
+  assert.equal(toolbar.capture(), null);
+
+  const releaseNext = toolbar.mountWorkbench(mount, "other-draft");
+  const cancelled = toolbar.capture();
+  closed = true;
+  releaseNext();
+  await cancelled("another-chat");
+  assert.equal(opened.length, 2);
+});

@@ -239,6 +239,23 @@ function fixture(options = {}) {
   };
 }
 
+test("round-plan approval is visible without project council roles", async () => {
+  for (const projectRoot of [null, "/proj"]) {
+    const f = fixture({
+      projectRoot,
+      approvalBridge: {
+        readPlanAutoApproval: async () => ({ available: false, enabled: false }),
+      },
+    });
+    f.summaryOf(f.disclosure()).click();
+    f.flushToggles();
+    await f.settle();
+    const toggle = find(f.disclosure(), item => item.getAttribute?.("aria-label") === "Auto-approve ACP round plans");
+    assert.ok(toggle);
+    assert.equal(toggle.checked, false);
+  }
+});
+
 test("eligibility rechecks replace cached warnings only for the agent being checked", async () => {
   for (const projectless of [false, true]) {
     const stale = {

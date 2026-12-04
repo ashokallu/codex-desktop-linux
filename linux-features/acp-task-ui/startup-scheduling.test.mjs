@@ -764,6 +764,65 @@ test('shutdown waits for an agent enabled after the initial startup', async () =
   } finally { await fixture.close(); }
 });
 
+test('desktop inventory in projects without a council checks only the requested agent', async () => {
+  const fixture = await startupFixture({ deepseekReady: true });
+  let router;
+  try {
+    const linkedRoot = path.join(fixture.dir, 'linked');
+    await mkdir(linkedRoot);
+    router = await fixture.create({ projectRoot: fixture.dir, paceDesktopStartup: true });
+
+    for (const projectRoot of [fixture.dir, linkedRoot]) {
+      const inventory = await router.route('eligibleAgents', { projectRoot, preferCached: true });
+      assert.equal(inventory.ok, true);
+      assert.equal(inventory.json.startupPending, false);
+      assert.equal(inventory.json.agents.find(row => row.kind === 'deepseek').status, 'project-check-required');
+      assert.deepEqual(inventory.json.eligibleAgents, []);
+    }
+    assert.equal(fixture.state.deepseekChecks ?? 0, 0);
+    assert.deepEqual(fixture.state.started, []);
+
+    const checked = await router.route('eligibleAgents', { projectRoot: linkedRoot, kind: 'deepseek', retry: true });
+    assert.equal(checked.ok, true);
+    assert.equal(fixture.state.deepseekChecks, 1);
+    assert.deepEqual(fixture.state.registrations, ['deepseek']);
+    const inventory = await router.route('eligibleAgents', { projectRoot: linkedRoot, preferCached: true });
+    assert.equal(inventory.json.startupPending, false);
+    assert.equal(inventory.json.agents.find(row => row.kind === 'claude-code').status, 'project-check-required');
+    assert.deepEqual(fixture.state.started, []);
+  } finally {
+    if (router) {
+      await fixture.finish(router);
+      await router.shutdown();
+    }
+    await fixture.close();
+  }
+});
+
+test('projectless inventory stays idle while a linked project warms a saved agent', async () => {
+  const fixture = await startupFixture();
+  let router;
+  try {
+    router = await fixture.create({ projectRoot: fixture.dir, paceDesktopStartup: true,
+      startupPriorityKinds: ['claude-code'] });
+    await fixture.waitStarted(1);
+
+    const linked = await router.route('eligibleAgents', { projectRoot: fixture.dir });
+    assert.equal(linked.json.startupPending, true);
+    assert.equal(linked.json.agents.find(row => row.kind === 'claude-code').status, 'startup-pending');
+    const projectless = await router.route('eligibleAgents', { projectRoot: null });
+    assert.equal(projectless.json.startupPending, false);
+    assert.equal(projectless.json.agents.some(row => row.status === 'startup-pending'), false);
+    assert.deepEqual(fixture.state.started, ['claude-code']);
+  } finally {
+    if (router) {
+      await fixture.finish(router);
+      await router.shutdown();
+    }
+    await fixture.close();
+  }
+});
+
 test('project agent states avoid disabled startup, show paused rows and start an agent after enabling it', async () => {
   const fixture = await startupFixture();
   try {

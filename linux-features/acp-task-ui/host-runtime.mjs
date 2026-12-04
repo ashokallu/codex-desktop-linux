@@ -1063,7 +1063,8 @@ export async function createAcpChildTaskRouter(options = {}) {
   const readOwnerRoutePausePolicy = () => readRoutePausePolicy({ env: runtimeEnv });
   const readAgentSettings = root => readProjectAgentSettings(root, { requireFile: options.requireProjectAgentConfig === true });
   const readProjectAgentConfig = async root => (await readAgentSettings(root)).agentStates;
-  let initialAgentStates = null, initialEligibilityOnDemand = false;
+  let initialAgentStates = null, initialCouncilPresent = false;
+  const initialEligibilityOnDemand = startupPacer !== null && typeof options.projectRoot === 'string';
   if (Object.hasOwn(options, 'projectRoot')) {
     try {
       if (options.projectRoot === null) {
@@ -1071,7 +1072,7 @@ export async function createAcpChildTaskRouter(options = {}) {
       } else {
         const settings = await readAgentSettings(options.projectRoot);
         initialAgentStates = settings.agentStates;
-        initialEligibilityOnDemand = startupPacer !== null && settings.councilPresent;
+        initialCouncilPresent = settings.councilPresent;
       }
     }
     catch {
@@ -1620,8 +1621,12 @@ export async function createAcpChildTaskRouter(options = {}) {
     startupTiming('inventory-begin', kind);
     return (phase, outcome) => startupTiming(phase, kind, outcome);
   }
-  pendingFamilies = new Set(initialEligibilityOnDemand ? [] :
-    startupKinds.filter(kind => initialAgentStates === null || initialAgentStates[kind] === 'enabled'));
+  const order = Array.isArray(options.startupPriorityKinds) ? options.startupPriorityKinds : [];
+  // Default-enabled agents are available to check, not selected for startup.
+  // Only an existing selection in a project without a council can warm here.
+  pendingFamilies = new Set(initialEligibilityOnDemand && initialCouncilPresent ? [] :
+    startupKinds.filter(kind => (initialAgentStates === null || initialAgentStates[kind] === 'enabled') &&
+      (!initialEligibilityOnDemand || order.includes(kind))));
   let startupRevision = 0, startupDraining = false;
   let trustedHostRoutesRevision = 0;
   let trustedHostCheckCount = 0;
@@ -2752,7 +2757,6 @@ export async function createAcpChildTaskRouter(options = {}) {
   }
 
   startupJobs.push(registerVibeAdapter);
-  const order = Array.isArray(options.startupPriorityKinds) ? options.startupPriorityKinds : [];
   const selectedKinds = new Set(order.filter(kind => startupKinds.includes(kind)));
   const startupReadyKinds = new Set();
   let councilReadyRecorded = false;
@@ -2853,8 +2857,11 @@ export async function createAcpChildTaskRouter(options = {}) {
   const firstActivityLoadConversations = new Set();
   function projectInventory(result, agentStates = null, revision = startupRevision, projectRoot = options.projectRoot, eligibilityOnDemand = false) {
     if (result?.ok !== true || !Array.isArray(result.json?.agents)) return result;
-    const pending = kind => (!eligibilityOnDemand && pendingFamilies.has(kind)) ||
-      ((!eligibilityOnDemand || agentStates[kind] === 'enabled') && pendingReadiness.has(readinessSlot(kind, projectRoot)));
+    // Projectless checks report progress on the explicit request's own row.
+    const pending = kind => projectRoot !== null && (
+      (pendingFamilies.has(kind) && (!eligibilityOnDemand ||
+        projectRoot === options.projectRoot && selectedKinds.has(kind))) ||
+      ((!eligibilityOnDemand || agentStates[kind] === 'enabled') && pendingReadiness.has(readinessSlot(kind, projectRoot))));
     const agents = result.json.agents.map(agent => {
       if (agent.status === 'paused') return agent;
       if (eligibilityOnDemand && agentStates[agent.kind] === 'enabled' && !startedKinds.has(agent.kind) && !agent.eligible)
@@ -2871,7 +2878,8 @@ export async function createAcpChildTaskRouter(options = {}) {
       // while this snapshot was being read. Un-started kinds contribute
       // nothing, so an idle on-demand council keeps startupPending false.
       startupPending: startupKinds.some(kind =>
-        (agentStates === null || agentStates[kind] === 'enabled') && pending(kind)) || revision !== startupRevision,
+        (agentStates === null || agentStates[kind] === 'enabled') && pending(kind)) ||
+        (projectRoot !== null && revision !== startupRevision),
       ...(startupPacer ? { startupReadinessManaged: true,
         eligibleAgents: result.json.eligibleAgents.filter(agent => !pending(agent.kind)) } : {}),
       trustedHostRoutesRevision,
@@ -2940,7 +2948,7 @@ export async function createAcpChildTaskRouter(options = {}) {
       const eligibleResult = kind === 'opencode' && effectiveRoot !== undefined
         ? await openCodeProjectContextStorage.run({ hasProjectRoot: true, projectRoot: effectiveRoot }, runEligible)
         : await runEligible();
-      return projectInventory(eligibleResult, agentStates, revision);
+      return projectInventory(eligibleResult, agentStates, revision, effectiveRoot, eligibilityCheck);
     })().catch(error => ({ ok: false, error: describe(error) }))
       .finally(() => agentRetries.delete(retryKey));
     agentRetries.set(retryKey, work);
@@ -3183,8 +3191,7 @@ export async function createAcpChildTaskRouter(options = {}) {
         // Projectless (null) does not carry agents.json enablement; its
         // eligibility is governed by explicit per-agent Check eligibility
         // (installed CLI + separate adapter version gating) and must not
-        // auto-launch all adapters or fetch model catalogs. Legacy projects
-        // that lack agents.json still use the available defaults.
+        // auto-launch all adapters or fetch model catalogs.
         if (projectRoot === null) {
           projectAgentStates.set(projectRoot, null);
           observedScopedAgentConfig = true;
@@ -3203,16 +3210,18 @@ export async function createAcpChildTaskRouter(options = {}) {
           return { ok: false, error: 'ACP agent config: ' + describe(error) };
         }
         const { agentStates, councilPresent } = settings;
-        const eligibilityOnDemand = startupPacer !== null && councilPresent;
+        const eligibilityOnDemand = startupPacer !== null;
         projectAgentStates.set(projectRoot, { agentStates, eligibilityOnDemand });
         if (params?.retry === true) {
           if (agentStates[params.kind] !== 'enabled') return { ok: false, error: 'This agent is disabled or paused in the project configuration' };
           return retryAgent(params.kind, projectRoot, { eligibilityCheck: eligibilityOnDemand });
         }
         if (eligibilityOnDemand) {
-          // An existing OpenCode family still needs a readiness check for
-          // each linked project. Other on-demand agents wait for an explicit check.
-          if (params?.kind === undefined || params.kind === 'opencode')
+          // An existing OpenCode family still needs a scoped catalog when
+          // linking a configured council. Plain folders keep passive inventory.
+          if (params?.refreshReadiness === true && !councilPresent)
+            scheduleReadinessChecks(projectRoot, agentStates, params);
+          else if (councilPresent && (params?.kind === undefined || params.kind === 'opencode'))
             scheduleReadinessChecks(projectRoot, agentStates, { ...params, kind: 'opencode' });
           // Capture the revision before the snapshot read: a readiness wave
           // that settles while the inventory is being computed must still
@@ -3232,7 +3241,7 @@ export async function createAcpChildTaskRouter(options = {}) {
         // boot configuration disabled OpenCode never started the family, so the
         // standard newlyEnabled wave below is its single first-enable path;
         // materializing here first would make that wave re-prove every route.
-        if (!startupPacer && openCodeAdapter === null && agentStates.opencode === 'enabled' &&
+        if (openCodeAdapter === null && agentStates.opencode === 'enabled' &&
             startedKinds.has('opencode') &&
             !pendingFamilies.has('opencode') && !startupDraining &&
             projectRoot !== null &&
@@ -3277,14 +3286,13 @@ export async function createAcpChildTaskRouter(options = {}) {
         }
         if (newlyEnabled.length) {
           let wave;
-          wave = launchStartup(newlyEnabled.map(item => () => startAgentFamily(item, projectRoot, true, startupPacer !== null)))
+          wave = launchStartup(newlyEnabled.map(item => () => startAgentFamily(item, projectRoot, true)))
             .catch(error => console.warn('ACP enabled-agent startup failed: ' + describe(error)))
             .finally(() => enabledStartupWaves.delete(wave));
           enabledStartupWaves.add(wave);
         }
-        if (startupPacer) scheduleReadinessChecks(projectRoot, agentStates, params);
         const result = await runWithOpenCodeProjectContext(action, params, () => host.eligibleAgents({
-          ...params, agentStates, snapshotOnly: startupPacer !== null }));
+          ...params, agentStates, snapshotOnly: false }));
         if (result?.ok !== true) return result;
         return projectInventory(result, agentStates, startupRevision, projectRoot);
       }

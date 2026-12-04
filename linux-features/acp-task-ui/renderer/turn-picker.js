@@ -3472,7 +3472,7 @@ function acpTurnPickerFactory() {
     if (state.loadingModels.has(kind) || !host || typeof host.retryAgent !== 'function') return Promise.resolve(false);
     var projectRoot = state.projectRoot;
     if (checkEligibility) {
-      if (!projectChecksEligibilityOnDemand(state)) return Promise.resolve(false);
+      if (!state.projectRoot || state.projectContextPending) return Promise.resolve(false);
       state.checkingEligibility ||= new Set();
       state.checkingEligibility.add(kind);
     }
@@ -3576,11 +3576,6 @@ function acpTurnPickerFactory() {
   }
   function pumpAutoDiscovery() {
     while (autoDiscoveryQueue.length) {
-      // A saved selection can become discoverable after an earlier snapshot
-      // queued unchecked agents. Re-rank the live queue, not only each batch.
-      autoDiscoveryQueue.sort(function (left, right) {
-        return Number(stateFor(right.key).selected.has(right.kind)) - Number(stateFor(left.key).selected.has(left.kind));
-      });
       var next = autoDiscoveryQueue.shift();
       var state = stateFor(next.key);
       var mounted = Array.from(state.nodes).some(function (node) { return node.isConnected; });
@@ -3589,7 +3584,8 @@ function acpTurnPickerFactory() {
       // Drop stale queue entries: unmounted drafts, manually covered kinds,
       // and rows that no longer wait on discovery. A failed attempt re-arms
       // itself for a later panel refresh instead of requeueing here.
-      if (!mounted || projectChecksEligibilityOnDemand(state) || state.loadingModels.has(next.kind) ||
+      if (!mounted || projectChecksEligibilityOnDemand(state) ||
+          !state.selected.has(next.kind) || state.loadingModels.has(next.kind) ||
           state.autoModelRefreshAttempted.has(next.kind) ||
           !agent || agent.status !== "model-discovery-required" ||
           !list.host || typeof list.host.refreshAgentModels !== "function") continue;
@@ -3620,22 +3616,14 @@ function acpTurnPickerFactory() {
     if (projectChecksEligibilityOnDemand(state)) return;
     var list = catalog(state);
     if (!list.host || typeof list.host.refreshAgentModels !== "function") return;
-    // Eager owner-facing discovery: every visible row still waiting on its
-    // catalog loads it at panel open, selected or not, so admitted agents
-    // never sit at "Read setup needed" until the owner checks a box. This
-    // starts no child task and grants nothing; each kind attempts once per
-    // draft until it fails (failures re-arm for a later refresh) and honors
-    // the per-kind cooldown, so an unadmitted row cannot spin. Entries queue
-    // through a small concurrency cap instead of storming the host, which
-    // starves the heavy multi-route adapters past their readiness deadlines.
+    // Warm catalogs for restored selections. Unselected agents wait for owner
+    // interaction, even before the active project's context resolves.
     var pending = list.rows.filter(function (agent) {
-      return agent.status === "model-discovery-required" &&
+      return state.selected.has(agent.kind) &&
+        agent.status === "model-discovery-required" &&
         !state.loadingModels.has(agent.kind) && !state.autoModelRefreshAttempted.has(agent.kind) &&
         !modelAutoRefreshCoolingDown(agent.kind, state) &&
         !autoDiscoveryQueue.some(function (entry) { return entry.key === key && entry.kind === agent.kind; });
-    }).sort(function (left, right) {
-      // Restore the owner's selected council before filling unselected rows.
-      return Number(state.selected.has(right.kind)) - Number(state.selected.has(left.kind));
     });
     for (var i = 0; i < pending.length; i++) {
       autoDiscoveryQueue.push({ key: key, kind: pending[i].kind });
@@ -10112,7 +10100,9 @@ function acpTurnPickerFactory() {
       var showProjectlessCheck = isProjectlessChat && !pauseAll && typeof list.host?.checkProjectlessAgent === "function" &&
         (checkingEligibility || projectlessNeedsCheck ||
           (!agent.eligible && agent.status !== "ready" && agent.status !== "model-discovery-required"));
-      var showProjectCheck = projectChecksEligibilityOnDemand(state) && !pauseAll && (!agent.eligible || checkingEligibility) &&
+      var showProjectCheck = (projectChecksEligibilityOnDemand(state) ||
+        (state.projectRoot && !state.projectContextPending && (isEligibilityCheckRequired || checkingEligibility))) &&
+        !pauseAll && (!agent.eligible || checkingEligibility) &&
         typeof list.host?.retryAgent === "function";
       var waitingForEligibility = !pauseAll && isEligibilityCheckRequired && !showProjectlessCheck && !showProjectCheck;
       var eligibilitySetupError = waitingForEligibility && state.councilPresenceError === true;
@@ -11367,12 +11357,8 @@ function acpTurnPickerFactory() {
       render(key);
       if (retryProject && retryProject === councilDraftSignature(state) && !state.loadingCouncil)
         loadProjectCouncil(key);
-      // Panel opens eagerly discover every row still waiting on its catalog,
-      // whether checked or not; a background inventory event alone still
-      // never starts discovery. Without a snapshot the flight is still
-      // starting: leave initial discovery pending so the late
-      // inventory-change event runs it once instead of stranding admitted
-      // agents undiscovered.
+      // If the initial snapshot is late, its inventory-change event can
+      // schedule discovery for rows that need it after the panel opens.
       if (force !== true && !inventoryError && host.agentInventoryReady !== false) {
         state.initialDiscoveryPending = false;
         refreshPendingModels(key);
@@ -12883,7 +12869,7 @@ function acpTurnPickerFactory() {
         // by an initial refresh and cleared here or when that refresh lands
         // on a snapshot, so ordinary background inventory events (which never
         // set it) still cannot start model discovery on their own. The
-        // deferred run covers every undiscovered row, not just checked ones.
+        // deferred run uses the same scope and selection as panel open.
         if (acpIsEnabled(key) && (state.initialDiscoveryPending || host && host.agentInventoryInitializing === true)) {
           state.initialDiscoveryPending = host && host.agentInventoryInitializing === true;
           refreshPendingModels(key);

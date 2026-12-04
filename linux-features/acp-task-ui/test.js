@@ -374,7 +374,7 @@ function timedCouncilPicker(kind = "opencode", modelId = "openrouter/deepseek", 
   };
 }
 
-test("project council agent cards check one agent and hide the button when ready", async () => {
+test("linked project agent cards check one agent with or without a project council", async () => {
   for (const present of [true, false]) {
     const fixture = timedCouncilPicker();
     fixture.agent.eligible = false;
@@ -393,8 +393,8 @@ test("project council agent cards check one agent and hide the button when ready
     fixture.picker.Entry({ jsx: (_, props) => props, taskId: "project-eligibility", projectRoot, submitKey: () => {} }).ref(mount);
     await settlePicker();
     const check = () => findNode(mount, node => node.attributes?.["data-acp-agent-action"] === "check-eligibility");
-    assert.equal(Boolean(check()), present);
-    if (!present) continue;
+    assert.equal(check().textContent, "Check eligibility");
+    assert.deepEqual(calls, []);
 
     check().fire("click");
     await settlePicker();
@@ -15181,7 +15181,7 @@ test("Pi candidate row keeps Refresh enabled while other candidates stay gated",
   fixture.detach();
 });
 
-test("Council open eagerly discovers every undiscovered row without any selection", async () => {
+test("opening the council with no selection leaves model discovery idle", async () => {
   const previousDocument = globalThis.document;
   const previousBridge = globalThis.__codexLinuxAcpTaskUiBridge;
   const { document, Element } = fakePickerDocument();
@@ -15197,13 +15197,12 @@ test("Council open eagerly discovers every undiscovered row without any selectio
       reason: "not admitted", modelOptions: [] },
   ];
   const discovered = [];
-  const release = new Map();
   globalThis.__codexLinuxAcpTaskUiBridge = {
     agents, eligibleAgents: [],
     refreshEligibleAgents: async () => {},
-    refreshAgentModels: ({ kind }) => {
+    refreshAgentModels: async ({ kind }) => {
       discovered.push(kind);
-      return new Promise((resolve) => release.set(kind, () => resolve({ refreshed: true })));
+      return { refreshed: true };
     },
   };
   try {
@@ -15211,17 +15210,8 @@ test("Council open eagerly discovers every undiscovered row without any selectio
     const mount = new Element("div");
     picker.Entry({ jsx: (_, props) => props, taskId: "task-eager", submitKey: () => {} }).ref(mount);
     await settlePicker();
-    // Only two automatic discoveries run at once; the third queues instead
-    // of storming the host, and nothing unadmitted is touched.
-    assert.deepEqual(discovered.sort(), ["grok-build", "muse"]);
+    assert.deepEqual(discovered, []);
     assert.deepEqual(picker.getSelectedAgentKinds("task-eager"), []);
-    release.get("grok-build")();
-    await settlePicker();
-    assert.deepEqual(discovered.sort(), ["grok-build", "muse", "pi"], "queued discovery starts as a slot frees");
-    await settlePicker();
-    assert.equal(discovered.length, 3, "eager discovery fires once per draft");
-    for (const finish of release.values()) finish();
-    await settlePicker();
   } finally {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
@@ -15230,7 +15220,7 @@ test("Council open eagerly discovers every undiscovered row without any selectio
   }
 });
 
-test("restored council models enter the discovery queue before unselected rows", async () => {
+test("a linked council warms restored models without probing unselected agents", async () => {
   const saved = [globalThis.document, globalThis.__codexLinuxAcpTaskUiBridge, globalThis.localStorage];
   const { document, Element } = fakePickerDocument(); globalThis.document = document;
   const revision = "a".repeat(64), taskId = "restore-priority", started = [], release = new Map();
@@ -15246,10 +15236,10 @@ test("restored council models enter the discovery queue before unselected rows",
     const picker = acpTurnPickerFactory(), mount = new Element("div");
     picker.Entry({ jsx: (_, props) => props, taskId, submitKey: () => {} }).ref(mount);
     await settlePicker();
-    assert.deepEqual(started, ["pi", "grok-build"]);
+    assert.deepEqual(started, ["pi"]);
     release.get("pi")({ refreshed: true });
     await settlePicker();
-    assert.deepEqual(started, ["pi", "grok-build", "muse"]);
+    assert.deepEqual(started, ["pi"]);
   } finally {
     for (const resolve of release.values()) resolve({ refreshed: true });
     await settlePicker();
@@ -15257,7 +15247,7 @@ test("restored council models enter the discovery queue before unselected rows",
   }
 });
 
-test("a saved agent appearing later can use a discovery slot ahead of unchecked agents", async () => {
+test("a linked council warms a saved agent when its runtime becomes discoverable", async () => {
   const saved = [globalThis.document, globalThis.__codexLinuxAcpTaskUiBridge, globalThis.localStorage];
   const { document, Element } = fakePickerDocument(); globalThis.document = document;
   const listeners = new Map();
@@ -15280,11 +15270,11 @@ test("a saved agent appearing later can use a discovery slot ahead of unchecked 
     const picker = acpTurnPickerFactory(), mount = new Element('div');
     picker.Entry({ jsx: (_, props) => props, taskId, submitKey: () => {} }).ref(mount);
     await settlePicker();
-    assert.deepEqual(started, ['grok-build'], 'one slot remains for the pending saved selection');
+    assert.deepEqual(started, []);
     selected.status = 'model-discovery-required';
     document.dispatchEvent({ type: 'codex-acp-inventory-change' });
     await settlePicker();
-    assert.deepEqual(started, ['grok-build', 'deepseek']);
+    assert.deepEqual(started, ['deepseek']);
   } finally {
     globalThis.__codexLinuxAcpTaskUiBridge.agentInventoryInitializing = false;
     for (let i = 0; i < 3; i++) { for (const resolve of release.values()) resolve({ refreshed: true }); await settlePicker(); }

@@ -89,13 +89,13 @@ full host. For the standalone ACP server on Trusted full host, add
 ### Claude Code: `claude-code`
 
 - Needs both `claude` and the `claude-agent-acp` adapter.
-- Tested: CLI `2.1.337`, adapter `0.114.0`.
+- Tested: CLI `2.1.337`, adapter `0.115.0`.
 - Vendors: [Claude Code](https://code.claude.com/docs/en/setup),
   [adapter](https://github.com/agentclientprotocol/claude-agent-acp).
 
 ```bash
 curl -fsSL https://claude.ai/install.sh | bash -s 2.1.337
-npm install --global @agentclientprotocol/claude-agent-acp@0.114.0
+npm install --global @agentclientprotocol/claude-agent-acp@0.115.0
 ```
 
 ### Codex CLI: `codex-acp`

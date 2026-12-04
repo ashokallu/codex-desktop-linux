@@ -41,6 +41,8 @@ make install
 ## پیکربندی و مستندات
 
 - [راهنمای گام‌به‌گام ساخت در Ubuntu 24.04 (انگلیسی)](docs/build-ubuntu-24.04.md)
+- [فضای دیسک و مصرف پردازنده هنگام ساخت (انگلیسی)](docs/build-ubuntu-24.04.md#build-storage-and-cpu-use)
+- [حذف برنامه و پاک‌سازی داده‌های محلی (انگلیسی)](docs/uninstall.md)
 - [مرور قابلیت‌های افزودهٔ Rosterloom (انگلیسی)](docs/feature-overview.md) · [PDF اصلی](https://drive.google.com/file/d/12Ts6Hza8m-fdKcZRn5_NVoEPlI7ZP6F6/view)
 - [معماری (انگلیسی)](docs/architecture.md)
 - [ساخت و بسته‌بندی](docs/build-and-packaging.md)

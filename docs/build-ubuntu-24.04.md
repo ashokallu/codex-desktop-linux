@@ -58,6 +58,29 @@ and build cache on a disk-backed filesystem. `/tmp` can be held in memory on
 some systems, and extracted apps and Rust output are large. A wrong clock can
 make signature checks fail.
 
+### Build storage and CPU use
+
+Plan for **at least 30 GiB free** for a first build and **50 GiB free** for a
+fresh release-profile build that compiles the pinned Rust helpers. These are
+planning allowances. The build needs room for the verified download, extracted
+app, package staging, and a second extraction for package verification. The
+release profile also creates Rust build output and dependency caches. Old
+builds and retained installers use additional space.
+
+One measured Ubuntu 24.04 amd64 release build with the helpers already built
+required **20.9 GiB free** at its largest strict preflight stage and took
+about **13 minutes** from preflight through package verification. A first
+build that downloads dependencies and compiles the pinned Codex CLI can take
+considerably longer. Rust compilation and Debian package compression use
+several CPU cores and sustained disk I/O. Expect desktop lag on smaller
+machines or VMs, especially while another build is running.
+
+After setting `TMPDIR` in [step 4](#4-use-a-disk-backed-work-directory), run
+`df -h . "$TMPDIR"` to check the filesystems that will hold the outputs and
+scratch. Leave extra room if those filesystems also hold other projects or
+package caches. For a space error, see [where build output lives](filesystem-storage.md#builds-updater-and-recovery)
+and the [disk reclamation guide](disk-reclamation.md).
+
 **Signed input requirements.** Every build stops unless all of these hold:
 
 - the repository key in the checkout has the pinned fingerprint
@@ -466,14 +489,9 @@ This also blocks the rejected candidate from being reinstalled immediately. A
 first installation has no earlier package to return to. If no rollback package
 is available, use the manual command. [Promotion and rollback](updater.md#promotion-and-rollback)
 
-**Remove Rosterloom.** This keeps your user data:
-
-```bash
-sudo apt remove rosterloom
-```
-
-Do not delete `~/.codex` to undo an installation. Other Codex apps share it.
-[Where local data lives](local-data-and-first-install.md)
+For package removal, a clean uninstall, or reclaiming a source build's output,
+follow the [uninstall guide](uninstall.md). It explains how to handle the
+shared ChatGPT and Codex profiles before removing local files.
 
 **Checkout build.** A failed build does not replace `codex-app/`. After a
 successful build that you do not want, check out the earlier commit and run

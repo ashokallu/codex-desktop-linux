@@ -26,6 +26,9 @@ Adapter installation, sign-in and a live session are separate checks. See the
 
 ## Install and enable agents
 
+For a request a coding agent can execute on your machine, use the
+[agent-led ACP setup guide](agent-led-acp-setup.md).
+
 Install the vendor CLI and its ACP adapter if distributed separately. Put both
 on the desktop session’s PATH. The [ACP feature guide](../../linux-features/acp-task-ui/README.md)
 explains agent selection and access. In Rosterloom, enable ACP, select the

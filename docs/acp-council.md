@@ -13,6 +13,10 @@ log in, or grant access. Installing ACP agents is a separate workflow; see
 `ACP-INSTALL.md` guide. For role and fallback details, see the
 [council setup reference](../plugins/openai-bundled/plugins/acp-client/skills/acp-client-orchestration/references/council-setup.md).
 
+To have a coding agent install or update selected tools, refresh the model
+catalog, and configure your project, give it the
+[agent-led ACP setup guide](agents/agent-led-acp-setup.md).
+
 ## Commands at a glance
 
 Run the commands from the project folder in a terminal. They use the Node.js

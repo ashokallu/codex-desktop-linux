@@ -41,6 +41,7 @@ make install
 ## پیکربندی و مستندات
 
 - [راهنمای گام‌به‌گام ساخت در Ubuntu 24.04 (انگلیسی)](docs/build-ubuntu-24.04.md)
+- [نصب ابزارهای ACP و راه‌اندازی شورای پروژه با عامل کدنویسی (انگلیسی)](docs/agents/agent-led-acp-setup.md)
 - [فضای دیسک و مصرف پردازنده هنگام ساخت (انگلیسی)](docs/build-ubuntu-24.04.md#build-storage-and-cpu-use)
 - [حذف برنامه و پاک‌سازی داده‌های محلی (انگلیسی)](docs/uninstall.md)
 - [مرور قابلیت‌های افزودهٔ Rosterloom (انگلیسی)](docs/feature-overview.md) · [PDF اصلی](https://drive.google.com/file/d/12Ts6Hza8m-fdKcZRn5_NVoEPlI7ZP6F6/view)

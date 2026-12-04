@@ -49,13 +49,10 @@ function ingressFixture(t, authenticateMcp = null, remindersOverride = null) {
   return { root, remindersRoot, ingress, connection, start, request };
 }
 
-const pinnedDefaults = [
-  "Act as orchestrator for this task. Coordinate the selected ACP sessions for investigation, implementation, and review. Verify and integrate their handoffs.",
-  "At task pickup, say who owns the work and why Main acts directly if applicable. Name the agent and assignment before ACP dispatch. Promptly report each ACP action's verified outcome, including child created, queued, waiting, refused, resumed, cancelled or completed. Confirm delivery and work separately from exact prompt evidence. Say when ownership changes.",
-  "At meaningful milestones or changes in direction, share a casual Quick vibe check: how the work is going, what verified progress or blocker is shaping that read, and what happens next. Keep it brief, flag uncertainty plainly, and skip unchanged updates.",
-  "When the owner asks a question during active work, answer it promptly and then continue the task. Pause or stop only when the owner asks you to.",
-];
-const defaultTexts = require("./default-reminders.json").map(entry => typeof entry === "string" ? entry : entry.text);
+const defaultEntries = require("./default-reminders.json").map(entry =>
+  typeof entry === "string" ? { text: entry } : entry);
+const pinnedDefaults = defaultEntries.filter(({ pinned }) => pinned).map(({ text }) => text);
+const defaultTexts = defaultEntries.map(({ text }) => text);
 const pinnedTexts = items => items.filter(({ pinned }) => pinned === true).map(({ text }) => text);
 
 test("first agent read initializes packaged reminders and respects an intentional reset", async t => {

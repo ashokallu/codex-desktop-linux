@@ -24,6 +24,53 @@ function fixture(t) {
 const live = () => {};
 const code = expected => error => error?.code === expected;
 
+test("reopens a saved oversized packaged default and preserves its archive", t => {
+  const { root, store, scope } = fixture(t);
+  const defaults = require("./default-reminders.json");
+  const revised = defaults.find(entry => entry.previousTexts?.some(text => Buffer.byteLength(text) > 512));
+  const legacyText = revised.previousTexts.find(text => Buffer.byteLength(text) > 512);
+  let { generation, revision } = store.update(scope, live, {
+    expectedGeneration: null, expectedRevision: 0, operationId: "load-defaults",
+    operations: [{ type: "load-defaults" }],
+  }, "owner");
+  const saved = store.read(scope, live).items.find(item => item.text === revised.text);
+  const recordPath = path.join(root, fs.readdirSync(root).find(name => name.endsWith(".json")));
+  const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+  record.items.find(item => item.id === saved.id).text = legacyText;
+  fs.writeFileSync(recordPath, JSON.stringify(record));
+
+  assert.deepEqual(store.read(scope, live).items.find(item => item.id === saved.id), saved);
+  ({ generation, revision } = store.update(scope, live, {
+    expectedGeneration: generation, expectedRevision: revision, operationId: "archive-defaults",
+    operations: [{ type: "archive-all" }],
+  }, "owner"));
+  const snapshot = store.read(scope, live, { includeArchived: true });
+  assert.equal(snapshot.generation, generation);
+  assert.equal(snapshot.revision, revision);
+  assert.equal(snapshot.archivedItems.find(item => item.id === saved.id)?.text, revised.text);
+});
+
+test("active reminders reopen when the archive already holds 256 rows", t => {
+  const { store, scope } = fixture(t);
+  let generation = null;
+  let revision = 0;
+  function update(operationId, operations) {
+    ({ generation, revision } = store.update(scope, live, {
+      expectedGeneration: generation, expectedRevision: revision, operationId, operations,
+    }, "owner"));
+  }
+  const batch = Array.from({ length: 64 }, (_, index) => ({ type: "create", text: `Reminder ${index + 1}` }));
+  for (let index = 0; index < 4; index++) {
+    update(`create-batch-${index}`, batch);
+    update(`archive-batch-${index}`, [{ type: "archive-all" }]);
+  }
+  update("create-active", batch);
+
+  const snapshot = store.read(scope, live, { includeArchived: true });
+  assert.equal(snapshot.items.length, 64);
+  assert.equal(snapshot.archivedItems.length, 256);
+});
+
 test("an intentionally empty draft is initialized once by the owner", t => {
   const { store, scope } = fixture(t);
   const input = {

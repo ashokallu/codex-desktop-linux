@@ -11,8 +11,9 @@ const { spawnSync } = require("node:child_process");
 const DEFAULT_REMINDERS = require("./default-reminders.json")
   .map(entry => typeof entry === "string" ? { text: entry } : entry);
 const UPDATED_DEFAULT_TEXTS = new Map(DEFAULT_REMINDERS
-  .filter(({ previousText }) => previousText)
-  .map(({ previousText, text }) => [previousText, text]));
+  .flatMap(({ previousText, previousTexts = [], text }) =>
+    (previousText ? [previousText, ...previousTexts] : previousTexts)
+      .map(previous => [previous, text])));
 const DEFAULT_REMINDER_TEXTS = new Set([
   ...DEFAULT_REMINDERS.map(({ text }) => text),
   ...UPDATED_DEFAULT_TEXTS.keys(),
@@ -164,7 +165,7 @@ function validRecord(record, limits, archivedReceipts = [], kind = "task-list") 
         !/^[a-f0-9]{64}$/.test(record.receiptArchive.digest) ||
         !Number.isSafeInteger(record.receiptArchive.lastRevision) || record.receiptArchive.lastRevision < 1)) ||
       !isId(record.generation) || !Number.isSafeInteger(record.revision) || record.revision < 1 ||
-      !Array.isArray(record.items) || record.items.length > MAX_ITEMS || typeof record.key !== "string" || !/^[a-f0-9]{64}$/.test(record.key) ||
+      !Array.isArray(record.items) || typeof record.key !== "string" || !/^[a-f0-9]{64}$/.test(record.key) ||
       !Array.isArray(record.receipts) || record.receipts.length < 1 || record.receipts.length > MAX_RECEIPTS) return false;
   const ids = new Set(), operations = new Set(), minted = new Set();
   const maxItems = kind === "reminders" ? MAX_REMINDERS + MAX_ARCHIVED_REMINDERS : MAX_ITEMS;
@@ -174,7 +175,7 @@ function validRecord(record, limits, archivedReceipts = [], kind = "task-list") 
       if (!keysOnly(item, ["id", "text", "source", "archivedAt", "pinned"]) || !isId(item.id) || ids.has(item.id) ||
           (item.pinned !== undefined && (item.pinned !== true || item.archivedAt !== undefined)) ||
           (item.archivedAt !== undefined && (typeof item.archivedAt !== "string" || !Number.isFinite(Date.parse(item.archivedAt)))) ||
-          !validText(item.text, limits.text) || !REMINDER_SOURCES.has(item.source)) return false;
+          !validText(reminderSnapshotText(item), limits.text) || !REMINDER_SOURCES.has(item.source)) return false;
     } else if (!keysOnly(item, ["id", "text", "status", "owner", "workLocation", "commit", "completionOrigin", "handoffs", ...ACP_TASK_FIELDS, ...TASK_TIME_FIELDS]) || !isId(item.id) || ids.has(item.id) ||
         !validText(item.text, limits.text) || !STATUSES.has(item.status) || !validTaskMetadata(item)) return false;
     ids.add(item.id);
@@ -301,11 +302,16 @@ function normalizeOperations(operations, limits, kind = "task-list") {
 // text itself is inert data and can never change it. An edit restamps the
 // row: `source` always names the last authenticated writer, never the
 // original creator. Reminder priority is computed independently on read.
+function reminderSnapshotText(item) {
+  // An older build saved an oversized packaged default. Return its current
+  // text so even an archived copy fits the renderer's existing limit.
+  if (item.archivedAt === undefined || !validText(item.text, REMINDER_TEXT_BYTES))
+    return UPDATED_DEFAULT_TEXTS.get(item.text) ?? item.text;
+  return item.text;
+}
+
 function reminderSnapshotItem(item) {
-  // Present revisions of exact shipped defaults without restamping or moving
-  // saved reminders. Preserve custom text and archived history.
-  const text = item.archivedAt === undefined ? UPDATED_DEFAULT_TEXTS.get(item.text) ?? item.text : item.text;
-  return { ...item, text, priority: DEFAULT_REMINDER_TEXTS.has(item.text) ? "default" : "owner" };
+  return { ...item, text: reminderSnapshotText(item), priority: DEFAULT_REMINDER_TEXTS.has(item.text) ? "default" : "owner" };
 }
 
 function orderedReminders(items, manualOrder) {

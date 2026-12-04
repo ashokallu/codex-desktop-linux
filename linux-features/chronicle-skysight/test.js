@@ -239,6 +239,7 @@ test("chronicle-skysight owns the activity-memory bridge", () => {
   assert.deepEqual(descriptors.map(({ id }) => id), [
     "linux-chronicle-skysight-plugin-gate",
     "linux-chronicle-skysight-main-bridge",
+    "linux-chronicle-skysight-tray-controls",
   ]);
   assert.equal(chronicleControllerContract(source), "current");
   assert.notEqual(patched, source);

@@ -212,6 +212,7 @@ test("record-and-replay patch descriptor loads only when feature is enabled", ()
     assert.deepEqual(loaded.map((descriptor) => descriptor.id), [
       "feature:chronicle-skysight:linux-chronicle-skysight-plugin-gate",
       "feature:chronicle-skysight:linux-chronicle-skysight-main-bridge",
+      "feature:chronicle-skysight:linux-chronicle-skysight-tray-controls",
       "feature:record-and-replay:record-and-replay-plugin-gate",
       "feature:record-and-replay:linux-record-replay-main-bridge",
       "feature:record-and-replay:record-replay-hud",

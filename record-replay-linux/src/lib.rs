@@ -127,11 +127,11 @@ pub enum SkysightCommand {
     /// Print current Linux Skysight status and resource paths.
     Status,
     /// Stop the Linux Skysight background daemon.
-    Stop,
+    Stop(SkysightManualOwnerArgs),
     /// Pause the Linux Skysight background daemon without deleting memory resources.
     Pause(SkysightPauseArgs),
     /// Resume the Linux Skysight background daemon after a pause.
-    Resume,
+    Resume(SkysightManualOwnerArgs),
     /// Capture one Skysight snapshot without starting a daemon.
     Snapshot(SkysightSnapshotArgs),
     /// Run the foreground Skysight daemon loop.
@@ -216,9 +216,19 @@ pub struct SkysightSnapshotArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct SkysightManualOwnerArgs {
+    /// Recheck under the lifecycle lock and refuse unless the owner is
+    /// manual-continuous and the source is cli, chronicle-desktop, or chronicle-tray.
+    #[arg(long)]
+    pub require_manual_owner: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct SkysightPauseArgs {
     #[arg(long)]
     pub reason: Option<String>,
+    #[command(flatten)]
+    pub manual_owner: SkysightManualOwnerArgs,
 }
 
 #[derive(Debug, Args)]
@@ -365,6 +375,34 @@ impl From<ImportModeArg> for ImportMode {
     }
 }
 
+fn skysight_pause(
+    paths: &SkysightPaths,
+    reason: Option<String>,
+    require_manual_owner: bool,
+) -> Result<SkysightStatus> {
+    if require_manual_owner {
+        skysight::pause_skysight_requiring_manual_owner(paths, reason)
+    } else {
+        pause_skysight(paths, reason)
+    }
+}
+
+fn skysight_resume(paths: &SkysightPaths, require_manual_owner: bool) -> Result<SkysightStatus> {
+    if require_manual_owner {
+        skysight::resume_skysight_requiring_manual_owner(paths)
+    } else {
+        resume_skysight(paths)
+    }
+}
+
+fn skysight_stop(paths: &SkysightPaths, require_manual_owner: bool) -> Result<SkysightStatus> {
+    if require_manual_owner {
+        skysight::stop_skysight_requiring_manual_owner(paths)
+    } else {
+        stop_skysight(paths)
+    }
+}
+
 pub async fn command_json(command: Commands) -> Result<Value> {
     match command {
         Commands::Mcp => Ok(serde_json::json!({
@@ -397,11 +435,19 @@ pub async fn command_json(command: Commands) -> Result<Value> {
                     },
                 )?)?),
                 SkysightCommand::Status => Ok(serde_json::to_value(skysight_status(&paths)?)?),
-                SkysightCommand::Stop => Ok(serde_json::to_value(stop_skysight(&paths)?)?),
-                SkysightCommand::Pause(args) => {
-                    Ok(serde_json::to_value(pause_skysight(&paths, args.reason)?)?)
-                }
-                SkysightCommand::Resume => Ok(serde_json::to_value(resume_skysight(&paths)?)?),
+                SkysightCommand::Stop(args) => Ok(serde_json::to_value(skysight_stop(
+                    &paths,
+                    args.require_manual_owner,
+                )?)?),
+                SkysightCommand::Pause(args) => Ok(serde_json::to_value(skysight_pause(
+                    &paths,
+                    args.reason,
+                    args.manual_owner.require_manual_owner,
+                )?)?),
+                SkysightCommand::Resume(args) => Ok(serde_json::to_value(skysight_resume(
+                    &paths,
+                    args.require_manual_owner,
+                )?)?),
                 SkysightCommand::Snapshot(args) => Ok(serde_json::to_value(
                     capture_skysight_snapshot(&paths, args.source.as_deref())?,
                 )?),
@@ -587,5 +633,79 @@ fn read_trace_json(trace_json: Option<String>, trace_file: Option<PathBuf>) -> R
         }
         (Some(_), Some(_)) => anyhow::bail!("pass either --trace-json or --trace-file, not both"),
         (None, None) => anyhow::bail!("pass --trace-json or --trace-file"),
+    }
+}
+
+#[cfg(test)]
+mod skysight_manual_owner_cli_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Commands {
+        Cli::try_parse_from(args)
+            .unwrap_or_else(|_| panic!("skysight command failed to parse"))
+            .command
+    }
+
+    #[test]
+    fn require_manual_owner_is_opt_in_on_pause_resume_and_stop() {
+        match parse(&["codex-record-replay-linux", "skysight", "pause"]) {
+            Commands::Skysight {
+                command: SkysightCommand::Pause(args),
+            } => {
+                assert!(!args.manual_owner.require_manual_owner);
+                assert!(args.reason.is_none());
+            }
+            _ => panic!("expected pause"),
+        }
+        match parse(&[
+            "codex-record-replay-linux",
+            "skysight",
+            "pause",
+            "--require-manual-owner",
+            "--reason",
+            "tray",
+        ]) {
+            Commands::Skysight {
+                command: SkysightCommand::Pause(args),
+            } => {
+                assert!(args.manual_owner.require_manual_owner);
+                assert_eq!(args.reason.as_deref(), Some("tray"));
+            }
+            _ => panic!("expected guarded pause"),
+        }
+        match parse(&["codex-record-replay-linux", "skysight", "resume"]) {
+            Commands::Skysight {
+                command: SkysightCommand::Resume(args),
+            } => assert!(!args.require_manual_owner),
+            _ => panic!("expected resume"),
+        }
+        match parse(&[
+            "codex-record-replay-linux",
+            "skysight",
+            "resume",
+            "--require-manual-owner",
+        ]) {
+            Commands::Skysight {
+                command: SkysightCommand::Resume(args),
+            } => assert!(args.require_manual_owner),
+            _ => panic!("expected guarded resume"),
+        }
+        match parse(&["codex-record-replay-linux", "skysight", "stop"]) {
+            Commands::Skysight {
+                command: SkysightCommand::Stop(args),
+            } => assert!(!args.require_manual_owner),
+            _ => panic!("expected stop"),
+        }
+        match parse(&[
+            "codex-record-replay-linux",
+            "skysight",
+            "stop",
+            "--require-manual-owner",
+        ]) {
+            Commands::Skysight {
+                command: SkysightCommand::Stop(args),
+            } => assert!(args.require_manual_owner),
+            _ => panic!("expected guarded stop"),
+        }
     }
 }

@@ -36,6 +36,27 @@ message for `vscode://codex/<bridge method>` is answered with a
 through to the upstream handling. Record & Replay registers its own methods in
 the same registry.
 
+## Tray controls
+
+The native Linux tray menu gets a **Skysight** submenu above **New Chat**, with
+or without the Tray Usage feature. It shows the state read from
+`skysight status`, a read-only **Capturing** checkmark, the current summary
+agent setting, and **Start**, **Pause**, **Resume** and **Stop**.
+
+- State is polled every five seconds and checked again before an action is sent.
+- **Start** passes no source, owner or summary-agent flag, so the owner's
+  existing summary-agent setting applies. If that setting is on, starting from
+  the tray starts a daemon that runs the summary agent.
+- Pause, Resume and Stop are offered only for a `manual-continuous` session
+  whose source is `cli`, `chronicle-desktop` or `chronicle-tray`. Sessions
+  owned by a recording or started elsewhere are shown but locked.
+- Failed or unconfirmed actions appear in the submenu and in a `WARN` log line
+  without backend messages or paths.
+
+The backend checks manual ownership under its lifecycle lock before applying
+Pause, Resume or Stop. If a recording takes ownership before the command runs,
+the backend refuses the action and preserves the recording.
+
 ## Catalog subfeatures
 
 The community feature catalog lists these user-facing capabilities separately:

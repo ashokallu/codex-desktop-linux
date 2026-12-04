@@ -641,62 +641,145 @@ fn cached_ocr_readiness(
     cache.get_or_insert_with(|| policy.readiness()).clone()
 }
 
+fn normalize_pause_reason<S: Into<String>>(reason: Option<S>) -> String {
+    reason
+        .map(Into::into)
+        .map(|value: String| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "user-paused".to_string())
+}
+
+fn is_manual_tray_owner(status: &SkysightStatus) -> bool {
+    status.owner.as_deref() == Some(DEFAULT_START_OWNER)
+        && matches!(
+            status.source.as_deref(),
+            Some(DEFAULT_START_SOURCE) | Some("chronicle-desktop") | Some("chronicle-tray")
+        )
+}
+
+/// Caller holds the lifecycle lock. Read the persisted owner here so a start
+/// reassignment cannot change it between the check and the control side effect.
+fn ensure_manual_tray_owner_locked(paths: &SkysightPaths) -> Result<()> {
+    let status = read_status(paths).context(
+        "refusing Skysight pause, resume, or stop because manual-continuous ownership could not be read",
+    )?;
+    if is_manual_tray_owner(&status) {
+        return Ok(());
+    }
+    bail!(
+        "refusing Skysight pause, resume, or stop because owner must be manual-continuous and source must be cli, chronicle-desktop, or chronicle-tray"
+    )
+}
+
+fn with_manual_owner_guard<T>(
+    paths: &SkysightPaths,
+    require_manual_owner: bool,
+    action: impl FnOnce(bool) -> Result<T>,
+) -> Result<T> {
+    if !require_manual_owner {
+        return action(false);
+    }
+    let _lifecycle_lock = lifecycle_lock(paths)?;
+    ensure_manual_tray_owner_locked(paths)?;
+    action(true)
+}
+
+fn write_status_for_control(
+    paths: &SkysightPaths,
+    status: &SkysightStatus,
+    lifecycle_lock_held: bool,
+) -> Result<()> {
+    if lifecycle_lock_held {
+        write_status_preserving_live_owner(paths, status)
+    } else {
+        write_status(paths, status)
+    }
+}
+
 pub fn pause_skysight<S: Into<String>>(
     paths: &SkysightPaths,
     reason: Option<S>,
 ) -> Result<SkysightStatus> {
+    pause_skysight_with_owner_guard(paths, reason, false)
+}
+
+pub(crate) fn pause_skysight_requiring_manual_owner<S: Into<String>>(
+    paths: &SkysightPaths,
+    reason: Option<S>,
+) -> Result<SkysightStatus> {
+    pause_skysight_with_owner_guard(paths, reason, true)
+}
+
+fn pause_skysight_with_owner_guard<S: Into<String>>(
+    paths: &SkysightPaths,
+    reason: Option<S>,
+    require_manual_owner: bool,
+) -> Result<SkysightStatus> {
     ensure_layout(paths)?;
-    let reason = reason
-        .map(Into::into)
-        .map(|value: String| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "user-paused".to_string());
-    crate::secure_fs::write_private_file(&paths.pause_request_path, format!("{reason}\n"))?;
-    let pid = active_status_pid(paths);
-    let is_running = pid.is_some();
-    let status = status_value(StatusValueInput {
-        paths,
-        state: "paused",
-        is_running,
-        paused: true,
-        pause_reason: Some(reason),
-        interval_seconds: None,
-        pid,
-        started_at: None,
-        end_reason: None,
-        message: Some("Skysight paused".to_string()),
-        ocr_policy: None,
-        ocr_readiness: None,
-    })?;
-    write_status(paths, &status)?;
-    Ok(status)
+    let reason = normalize_pause_reason(reason);
+    with_manual_owner_guard(paths, require_manual_owner, |lifecycle_lock_held| {
+        crate::secure_fs::write_private_file(&paths.pause_request_path, format!("{reason}\n"))?;
+        let pid = active_status_pid(paths);
+        let is_running = pid.is_some();
+        let status = status_value(StatusValueInput {
+            paths,
+            state: "paused",
+            is_running,
+            paused: true,
+            pause_reason: Some(reason.clone()),
+            interval_seconds: None,
+            pid,
+            started_at: None,
+            end_reason: None,
+            message: Some("Skysight paused".to_string()),
+            ocr_policy: None,
+            ocr_readiness: None,
+        })?;
+        write_status_for_control(paths, &status, lifecycle_lock_held)?;
+        Ok(status)
+    })
 }
 
 pub fn resume_skysight(paths: &SkysightPaths) -> Result<SkysightStatus> {
+    resume_skysight_with_owner_guard(paths, false)
+}
+
+pub(crate) fn resume_skysight_requiring_manual_owner(
+    paths: &SkysightPaths,
+) -> Result<SkysightStatus> {
+    resume_skysight_with_owner_guard(paths, true)
+}
+
+fn resume_skysight_with_owner_guard(
+    paths: &SkysightPaths,
+    require_manual_owner: bool,
+) -> Result<SkysightStatus> {
     ensure_layout(paths)?;
-    let _ = fs::remove_file(&paths.pause_request_path);
-    let pid = active_status_pid(paths);
-    let is_running = pid.is_some();
-    let status = status_value(StatusValueInput {
-        paths,
-        state: if is_running { "running" } else { "stopped" },
-        is_running,
-        paused: false,
-        pause_reason: None,
-        interval_seconds: None,
-        pid,
-        started_at: None,
-        end_reason: (!is_running).then(|| "not-started".to_string()),
-        message: Some(if is_running {
-            "Skysight resumed".to_string()
-        } else {
-            "Skysight pause cleared; daemon is not running".to_string()
-        }),
-        ocr_policy: None,
-        ocr_readiness: None,
-    })?;
-    write_status(paths, &status)?;
-    Ok(status)
+    with_manual_owner_guard(paths, require_manual_owner, |lifecycle_lock_held| {
+        let _ = fs::remove_file(&paths.pause_request_path);
+        let pid = active_status_pid(paths);
+        let is_running = pid.is_some();
+        let status = status_value(StatusValueInput {
+            paths,
+            state: if is_running { "running" } else { "stopped" },
+            is_running,
+            paused: false,
+            pause_reason: None,
+            interval_seconds: None,
+            pid,
+            started_at: None,
+            end_reason: (!is_running).then(|| "not-started".to_string()),
+            message: Some(if is_running {
+                "Skysight resumed".to_string()
+            } else {
+                "Skysight pause cleared; daemon is not running".to_string()
+            }),
+            ocr_policy: None,
+            ocr_readiness: None,
+        })?;
+        write_status_for_control(paths, &status, lifecycle_lock_held)?;
+        Ok(status)
+    })
 }
 
 pub fn capture_skysight_snapshot(
@@ -941,8 +1024,24 @@ pub fn skysight_status(paths: &SkysightPaths) -> Result<SkysightStatus> {
 }
 
 pub fn stop_skysight(paths: &SkysightPaths) -> Result<SkysightStatus> {
+    stop_skysight_with_owner_guard(paths, false)
+}
+
+pub(crate) fn stop_skysight_requiring_manual_owner(
+    paths: &SkysightPaths,
+) -> Result<SkysightStatus> {
+    stop_skysight_with_owner_guard(paths, true)
+}
+
+fn stop_skysight_with_owner_guard(
+    paths: &SkysightPaths,
+    require_manual_owner: bool,
+) -> Result<SkysightStatus> {
     ensure_layout(paths)?;
     let _lifecycle_lock = lifecycle_lock(paths)?;
+    if require_manual_owner {
+        ensure_manual_tray_owner_locked(paths)?;
+    }
     stop_skysight_with_source_locked(paths, "skysight_stop")
 }
 
@@ -2301,6 +2400,13 @@ fn lifecycle_lock(paths: &SkysightPaths) -> Result<crate::secure_fs::DirectoryLo
 
 fn write_status(paths: &SkysightPaths, status: &SkysightStatus) -> Result<()> {
     let _lifecycle_lock = lifecycle_lock(paths)?;
+    write_status_preserving_live_owner(paths, status)
+}
+
+fn write_status_preserving_live_owner(
+    paths: &SkysightPaths,
+    status: &SkysightStatus,
+) -> Result<()> {
     let mut status = status.clone();
     if let Ok(current) = read_status(paths) {
         if current.is_running {
@@ -3453,6 +3559,8 @@ mod tests {
                 xdg_runtime_dir: None,
                 gnome_shell_version: missing.clone(),
                 gnome_screenshot: missing.clone(),
+                grim: missing.clone(),
+                dms_screenshot: missing.clone(),
                 x11_display: missing.clone(),
             },
             portals: PortalReport {
@@ -4935,5 +5043,266 @@ echo '__CODEX_RAPIDOCR_JSON__{{"rapidocr":"3.9.1","onnxruntime":"1.22.0","lang_t
         assert_eq!(capture.events.len(), 1);
         assert_eq!(capture.events[0]["kind"], "suppressed_evidence");
         assert_eq!(capture.events[0]["provider"], "accessibility");
+    }
+
+    struct RestoredEnv {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl RestoredEnv {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for RestoredEnv {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(previous) => std::env::set_var(self.key, previous),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    struct PrivateSkysight {
+        _env: Vec<RestoredEnv>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+        _temp: tempfile::TempDir,
+        paths: SkysightPaths,
+    }
+
+    fn private_skysight() -> PrivateSkysight {
+        let guard = env_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let env = vec![
+            RestoredEnv::set("CODEX_CHRONICLE_TMP_DIR", temp.path()),
+            RestoredEnv::set(
+                "CODEX_CHRONICLE_SCREEN_RECORDING_DIR",
+                temp.path().join("recordings"),
+            ),
+            RestoredEnv::set(
+                "CODEX_CHRONICLE_STARTED_PID_PATH",
+                temp.path().join("started.pid"),
+            ),
+        ];
+        let paths = SkysightPaths::new(temp.path().join("runtime"), temp.path().join("resources"));
+        PrivateSkysight {
+            _env: env,
+            _guard: guard,
+            _temp: temp,
+            paths,
+        }
+    }
+
+    fn write_owner_status(paths: &SkysightPaths, owner: Option<&str>, source: Option<&str>) {
+        ensure_layout(paths).unwrap();
+        let mut status = status_value(StatusValueInput {
+            paths,
+            state: "running",
+            is_running: true,
+            paused: false,
+            pause_reason: None,
+            interval_seconds: Some(60),
+            pid: None,
+            started_at: None,
+            end_reason: None,
+            message: Some("private ownership fixture".to_string()),
+            ocr_policy: None,
+            ocr_readiness: None,
+        })
+        .unwrap();
+        status.owner = owner.map(str::to_string);
+        status.source = source.map(str::to_string);
+        status.pid = None;
+        status.process_start_time_ticks = None;
+        status.is_running = true;
+        write_status_locked(paths, &status).unwrap();
+    }
+
+    fn assert_refused(error: &anyhow::Error) {
+        let message = error.to_string();
+        assert!(message.contains("manual-continuous"));
+        assert!(!message.contains("recording-session"));
+    }
+
+    fn assert_untouched(paths: &SkysightPaths, status_before: &[u8]) {
+        assert_eq!(
+            std::fs::read_to_string(&paths.pause_request_path).unwrap(),
+            "keep\n"
+        );
+        assert!(!paths.stop_request_path.exists());
+        assert_eq!(std::fs::read(&paths.status_path).unwrap(), status_before);
+    }
+
+    #[test]
+    fn require_manual_owner_rejects_changed_ownership_without_side_effects() {
+        let cases = [
+            (Some("recording-session:fixture"), Some("chronicle-tray")),
+            (Some("manual-continuous"), Some("event-stream-start")),
+            (Some("manual-continuous"), Some("CLI")),
+            (Some("manual-continuous"), None),
+            (None, Some("cli")),
+        ];
+        for (owner, source) in cases {
+            for control in ["pause", "resume", "stop"] {
+                let fixture = private_skysight();
+                write_owner_status(&fixture.paths, owner, source);
+                std::fs::write(&fixture.paths.pause_request_path, "keep\n").unwrap();
+                let before = std::fs::read(&fixture.paths.status_path).unwrap();
+                let error = match control {
+                    "pause" => pause_skysight_requiring_manual_owner(&fixture.paths, Some("tray"))
+                        .unwrap_err(),
+                    "resume" => resume_skysight_requiring_manual_owner(&fixture.paths).unwrap_err(),
+                    "stop" => stop_skysight_requiring_manual_owner(&fixture.paths).unwrap_err(),
+                    _ => unreachable!(),
+                };
+                assert_refused(&error);
+                assert_untouched(&fixture.paths, &before);
+            }
+        }
+
+        let fixture = private_skysight();
+        ensure_layout(&fixture.paths).unwrap();
+        std::fs::write(&fixture.paths.pause_request_path, "keep\n").unwrap();
+        let error = stop_skysight_requiring_manual_owner(&fixture.paths).unwrap_err();
+        assert!(error.to_string().contains("could not be read"));
+        assert_eq!(
+            std::fs::read_to_string(&fixture.paths.pause_request_path).unwrap(),
+            "keep\n"
+        );
+        assert!(!fixture.paths.stop_request_path.exists());
+        assert!(!fixture.paths.status_path.exists());
+    }
+
+    #[test]
+    fn require_manual_owner_accepts_manual_continuous_tray_sources() {
+        for source in ["cli", "chronicle-desktop", "chronicle-tray"] {
+            let fixture = private_skysight();
+            write_owner_status(&fixture.paths, Some("manual-continuous"), Some(source));
+
+            let paused =
+                pause_skysight_requiring_manual_owner(&fixture.paths, Some("tray")).unwrap();
+            assert_eq!(paused.state, "paused");
+            assert_eq!(paused.pause_reason.as_deref(), Some("tray"));
+            assert_eq!(
+                std::fs::read_to_string(&fixture.paths.pause_request_path).unwrap(),
+                "tray\n"
+            );
+            let persisted = read_status(&fixture.paths).unwrap();
+            assert!(persisted.paused);
+            assert_eq!(persisted.owner.as_deref(), Some("manual-continuous"));
+            assert_eq!(persisted.source.as_deref(), Some(source));
+
+            let resumed = resume_skysight_requiring_manual_owner(&fixture.paths).unwrap();
+            assert!(!resumed.paused);
+            assert!(!fixture.paths.pause_request_path.exists());
+            let persisted = read_status(&fixture.paths).unwrap();
+            assert_eq!(persisted.owner.as_deref(), Some("manual-continuous"));
+            assert_eq!(persisted.source.as_deref(), Some(source));
+
+            let stopped = stop_skysight_requiring_manual_owner(&fixture.paths).unwrap();
+            assert_eq!(stopped.state, "stopped");
+            assert!(!stopped.is_running);
+            assert!(fixture.paths.stop_request_path.exists());
+            assert!(!fixture.paths.pause_request_path.exists());
+            let persisted = read_status(&fixture.paths).unwrap();
+            assert_eq!(persisted.owner.as_deref(), Some("manual-continuous"));
+            assert_eq!(persisted.source.as_deref(), Some("skysight_stop"));
+        }
+    }
+
+    #[test]
+    fn unguarded_controls_still_act_on_other_owners() {
+        let fixture = private_skysight();
+        write_owner_status(
+            &fixture.paths,
+            Some("recording-session:fixture"),
+            Some("event-stream-start"),
+        );
+
+        let paused = pause_skysight(&fixture.paths, Some("review")).unwrap();
+        assert_eq!(paused.state, "paused");
+        assert!(fixture.paths.pause_request_path.exists());
+
+        let resumed = resume_skysight(&fixture.paths).unwrap();
+        assert!(!resumed.paused);
+        assert!(!fixture.paths.pause_request_path.exists());
+
+        let stopped = stop_skysight(&fixture.paths).unwrap();
+        assert_eq!(stopped.state, "stopped");
+        assert!(fixture.paths.stop_request_path.exists());
+        assert!(!fixture.paths.pause_request_path.exists());
+    }
+
+    #[test]
+    fn cli_owner_guard_follows_require_manual_owner_flag() {
+        let fixture = private_skysight();
+        write_owner_status(
+            &fixture.paths,
+            Some("recording-session:fixture"),
+            Some("chronicle-tray"),
+        );
+        std::fs::write(&fixture.paths.pause_request_path, "keep\n").unwrap();
+        let before = std::fs::read(&fixture.paths.status_path).unwrap();
+
+        assert_refused(
+            &crate::skysight_pause(&fixture.paths, Some("tray".to_string()), true).unwrap_err(),
+        );
+        assert_untouched(&fixture.paths, &before);
+        assert_refused(&crate::skysight_resume(&fixture.paths, true).unwrap_err());
+        assert_untouched(&fixture.paths, &before);
+        assert_refused(&crate::skysight_stop(&fixture.paths, true).unwrap_err());
+        assert_untouched(&fixture.paths, &before);
+
+        let paused =
+            crate::skysight_pause(&fixture.paths, Some("tray".to_string()), false).unwrap();
+        assert_eq!(paused.state, "paused");
+        let resumed = crate::skysight_resume(&fixture.paths, false).unwrap();
+        assert!(!resumed.paused);
+        let stopped = crate::skysight_stop(&fixture.paths, false).unwrap();
+        assert_eq!(stopped.state, "stopped");
+        assert!(fixture.paths.stop_request_path.exists());
+    }
+
+    #[test]
+    fn require_manual_owner_rechecks_after_lifecycle_lock() {
+        for control in ["pause", "resume", "stop"] {
+            let fixture = private_skysight();
+            write_owner_status(
+                &fixture.paths,
+                Some("manual-continuous"),
+                Some("chronicle-tray"),
+            );
+            let lifecycle = lifecycle_lock(&fixture.paths).unwrap();
+            let thread_paths = fixture.paths.clone();
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                match control {
+                    "pause" => pause_skysight_requiring_manual_owner(&thread_paths, Some("tray"))
+                        .map(|_| ()),
+                    "resume" => resume_skysight_requiring_manual_owner(&thread_paths).map(|_| ()),
+                    "stop" => stop_skysight_requiring_manual_owner(&thread_paths).map(|_| ()),
+                    _ => unreachable!(),
+                }
+            });
+            started_rx.recv().unwrap();
+            let mut status = read_status(&fixture.paths).unwrap();
+            status.owner = Some("recording-session:fixture".to_string());
+            write_status_locked(&fixture.paths, &status).unwrap();
+            drop(lifecycle);
+
+            let error = worker.join().expect("owner recheck thread").unwrap_err();
+            assert_refused(&error);
+            assert!(!fixture.paths.pause_request_path.exists());
+            assert!(!fixture.paths.stop_request_path.exists());
+            assert_eq!(
+                read_status(&fixture.paths).unwrap().owner.as_deref(),
+                Some("recording-session:fixture")
+            );
+        }
     }
 }

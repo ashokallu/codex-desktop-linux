@@ -2,6 +2,7 @@
 
 const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
 const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+const { applyChronicleSkysightTrayControlsPatch } = require("./tray-controls.js");
 
 const CHRONICLE_MODULE_EXPRESSIONS = Object.freeze({
   childProcessVar: 'require("node:child_process")',
@@ -432,10 +433,17 @@ const descriptors = [
     order: 151,
     apply: applyChronicleSkysightMainBridgePatch,
   },
+  {
+    id: "linux-chronicle-skysight-tray-controls",
+    phase: "main-bundle",
+    order: 152,
+    apply: applyChronicleSkysightTrayControlsPatch,
+  },
 ];
 
 module.exports = {
   applyChronicleSkysightPluginGatePatch,
+  applyChronicleSkysightTrayControlsPatch,
   BRIDGE_HANDLERS_END_MARKER,
   BRIDGE_HANDLERS_NAME,
   applyChronicleSkysightMainBridgePatch,

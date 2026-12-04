@@ -14,7 +14,8 @@ checkout each can access.
   English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.fa.md">فارسی</a>
 </p>
 
-**Source-only preview.** This preview was built, installed, and smoke-tested
+**[Rosterloom v0.1.0-preview.3](https://github.com/ashokallu/rosterloom/releases/tag/v0.1.0-preview.3)**
+is the current source-only preview. It was built, installed, and smoke-tested
 on Ubuntu 24.04 amd64. The smoke test confirmed OpenCode readiness after
 linking a project and ACP Council restoration in Workbench when returning
 to a new chat. OpenAI publishes signed Linux packages for amd64 and arm64.

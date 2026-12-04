@@ -42,6 +42,10 @@ build that needs no agent CLIs or provider credentials, then covers the release
 profile, package checks, installation, rollback and common errors. The summary
 below covers the release profile.
 
+Plan for **30 GiB free** for a first build or **50 GiB free** for a fresh
+release-profile build. Compilation and package compression can make the
+desktop lag. [Build storage and CPU use](docs/build-ubuntu-24.04.md#build-storage-and-cpu-use)
+
 Start with Git installed (`sudo apt install git` if needed), then clone the
 preview tag.
 
@@ -198,9 +202,11 @@ account or machine identifier, prompts, or project content.
 
 ## Uninstall
 
-Close Rosterloom and the official app, then run `sudo apt remove rosterloom`
-to remove the Ubuntu package. Package removal preserves user data. For a
-checkout-only build, the generated application lives in `codex-app/`.
+Quit Rosterloom and run `sudo apt remove rosterloom` to remove the Ubuntu
+package while preserving user data. For a clean uninstall, follow the
+[uninstall and local data guide](docs/uninstall.md). Rosterloom shares the
+default Codex and ChatGPT profiles, so deleting either profile can also
+delete data used by those apps.
 
 ## Troubleshooting
 

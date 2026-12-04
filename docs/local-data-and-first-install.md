@@ -19,7 +19,7 @@ session.
 
 Package removal preserves user data. The default app also shares the upstream
 Codex profile unless `community-profile-isolation` is enabled. See the
-[uninstall instructions](../README.md#uninstall) before removing profiles,
+[uninstall instructions](uninstall.md) before removing profiles,
 credentials or state.
 
 ## What a new user needs

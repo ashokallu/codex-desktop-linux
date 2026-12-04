@@ -38,6 +38,7 @@ user needs.
 
 | Default path | What it carries | Removal effect |
 | --- | --- | --- |
+| `rosterloom/` under the XDG configuration, state, and cache roots | The packaged launcher's app-specific configuration, state, and cache. | Removing these folders can reset launcher options or discard diagnostics. |
 | `~/.config/codex-desktop/` | Per-user Rosterloom configuration. Enabled features can keep agent and route settings or pause policy here. Some settings also have project-local overrides. | Behavior can reset or a configured route can become unavailable. |
 | `~/.local/share/codex-desktop/` | Feature and adapter data. `acp-agents/` can contain adapter runtimes and provider-specific data. `acp-auth/` and some agent-specific directories carry authentication material. | Removing an active runtime can break an agent. Removing authentication material can require a new sign-in. |
 | `~/.local/state/codex-desktop/` | Launcher and feature state. This can include ACP child state, live task lists, assignment records, provider preferences, diagnostics, and runtime handover records. | A whole-directory wipe loses durable feature data and can interfere with active work or recovery. |
@@ -94,9 +95,9 @@ Those require version and reference checks before cleanup.
 | Default path | What it carries | Removal effect |
 | --- | --- | --- |
 | `<checkout>/target/`, `codex-app/`, `dist/`, candidate or backup trees, and per-worktree output | Development builds, staged application copies, package artifacts and local promotion or rollback material. | Output can often be regenerated. Preserve the current installer and any live or recovery-referenced paths before removing worktrees or artifacts. |
-| `~/.config/codex-update-manager/config.toml` | Optional updater settings and path overrides. | Updater defaults can take effect if custom settings are removed. |
-| `~/.local/state/codex-update-manager/` | Updater metadata, logs, transaction state, and paths to candidate and rollback artifacts. The updater falls back to the local data directory when a state root is unavailable. | Removing it can discard rollback pointers or make an interrupted transaction harder to recover. |
-| `~/.cache/codex-update-manager/` | Default updater workspace and package cache, including any artifacts referenced by updater state. | Unreferenced scratch may be disposable. State-referenced candidates and rollback packages need separate checks. |
+| `~/.config/rosterloom-update-manager/config.toml` | Optional updater settings and path overrides. | Updater defaults can take effect if custom settings are removed. |
+| `~/.local/state/rosterloom-update-manager/` | Updater metadata, logs, transaction state, and paths to candidate and rollback artifacts. The updater falls back to the local data directory when a state root is unavailable. | Removing it can discard rollback pointers or make an interrupted transaction harder to recover. |
+| `~/.cache/rosterloom-update-manager/` | Default updater workspace and package cache, including any artifacts referenced by updater state. | Unreferenced scratch may be disposable. State-referenced candidates and rollback packages need separate checks. |
 
 See the [build runner](../scripts/build-runner.py),
 [updater path resolution](../updater/src/config.rs), and

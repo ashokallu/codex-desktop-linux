@@ -41,6 +41,8 @@ make install
 ## 配置与文档
 
 - [Ubuntu 24.04 分步构建指南（英文）](docs/build-ubuntu-24.04.md)
+- [构建所需磁盘空间与 CPU 占用（英文）](docs/build-ubuntu-24.04.md#build-storage-and-cpu-use)
+- [卸载与清理本地数据（英文）](docs/uninstall.md)
 - [Rosterloom 新增功能概览（英文）](docs/feature-overview.md) · [原始 PDF](https://drive.google.com/file/d/12Ts6Hza8m-fdKcZRn5_NVoEPlI7ZP6F6/view)
 - [架构（英文）](docs/architecture.md)
 - [如何构建和打包](docs/build-and-packaging.md)

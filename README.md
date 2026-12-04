@@ -14,11 +14,11 @@ checkout each can access.
   English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.fa.md">فارسی</a>
 </p>
 
-**[Rosterloom v0.1.0-preview.3](https://github.com/ashokallu/rosterloom/releases/tag/v0.1.0-preview.3)**
-is the current source-only preview. It was built, installed, and smoke-tested
-on Ubuntu 24.04 amd64. The smoke test confirmed OpenCode readiness after
-linking a project and ACP Council restoration in Workbench when returning
-to a new chat. OpenAI publishes signed Linux packages for amd64 and arm64.
+Build **[Rosterloom v0.1.0-preview.4](https://github.com/ashokallu/rosterloom/tree/v0.1.0-preview.4)**
+for the current source-only preview. This tag points to commit `32b5e74e`, which
+was built and installed on Ubuntu 24.04 amd64. A restart smoke test confirmed
+that the saved OpenCode Go Step-5 selection works after relaunch.
+OpenAI publishes signed Linux packages for amd64 and arm64.
 Rosterloom on arm64 and the inherited recipes for other distributions remain
 unverified. Gentoo and Nix/NixOS are unsupported.
 
@@ -42,18 +42,16 @@ build that needs no agent CLIs or provider credentials, then covers the release
 profile, package checks, installation, rollback and common errors. The summary
 below covers the release profile.
 
-Start with Git installed (`sudo apt install git` if needed), then clone the fork.
+Start with Git installed (`sudo apt install git` if needed), then clone the
+preview tag.
 
 ```sh
-git clone https://github.com/ashokallu/rosterloom.git
+git clone --branch v0.1.0-preview.4 --single-branch https://github.com/ashokallu/rosterloom.git
 cd rosterloom
-git switch --detach "<reviewed tag or full commit>"
 ```
 
-Replace the placeholder with the reviewed release tag or commit that the
-maintainer announces. Do not build the default branch by assumption: public
-`main` can be older than this source. If you already have the reviewed
-checkout, skip the clone and [check its commit](docs/build-ubuntu-24.04.md#2-get-the-source).
+Git checks out the tagged source directly. If you already have a checkout of
+this preview, skip the clone and [verify its commit](docs/build-ubuntu-24.04.md#2-get-the-source).
 
 Set up Rustup if the pinned Rust toolchain is absent. Review the
 [build prerequisites](docs/build-and-packaging.md#prerequisites) before

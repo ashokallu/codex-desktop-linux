@@ -6,16 +6,15 @@
 
 Rosterloom توزیع مستقل جامعه برای برنامهٔ دسکتاپ رسمی ChatGPT در لینوکس است. این مخزن فقط کد منبع را منتشر می‌کند. فرایند ساخت بستهٔ پایدار امضاشدهٔ OpenAI را بررسی و محیط اجرایی آن را استخراج می‌کند. [پروفایل انتشار با ۲۷ قابلیت](linux-features/features.release.json)، شامل ACP، به‌صورت پیش‌فرض انتخاب می‌شود.
 
-این نسخهٔ پیش‌نمایش روی Ubuntu 24.04 amd64 ساخته و نصب شد و آزمون اولیه را گذراند. در این آزمون، آماده‌شدن OpenCode پس از اتصال پروژه و بازیابی ACP Council در Workbench هنگام بازگشت به گفت‌وگوی جدید تأیید شد. arm64 و توزیع‌های دیگر بررسی نشده‌اند. Gentoo و Nix/NixOS پشتیبانی نمی‌شوند.
+برای ساخت پیش‌نمایش فعلی، از برچسب [v0.1.0-preview.4](https://github.com/ashokallu/rosterloom/tree/v0.1.0-preview.4) (کامیت `32b5e74e`) استفاده کنید. این نسخه روی Ubuntu 24.04 amd64 ساخته و نصب شد و بازیابی انتخاب ذخیره‌شدهٔ OpenCode Go Step-5 پس از راه‌اندازی دوباره تأیید شد. arm64 و توزیع‌های دیگر بررسی نشده‌اند. Gentoo و Nix/NixOS پشتیبانی نمی‌شوند.
 
 ## نصب
 
 پس از دریافت مخزن، [پیش‌نیازهای ساخت](docs/build-and-packaging.md#prerequisites) را بخوانید. پروفایل پیش‌فرض به Rust 1.99.1 نیاز دارد. اگر این ابزار را ندارید، پیش از اجرای اسکریپت وابستگی‌ها Rustup را نصب کنید.
 
 ```bash
-git clone https://github.com/ashokallu/rosterloom.git
+git clone --branch v0.1.0-preview.4 --single-branch https://github.com/ashokallu/rosterloom.git
 cd rosterloom
-git switch --detach "<reviewed tag or full commit>"
 bash scripts/install-deps.sh
 ```
 

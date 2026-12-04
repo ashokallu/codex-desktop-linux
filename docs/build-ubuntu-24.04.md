@@ -81,15 +81,14 @@ commit, so a source archive without `.git` is not enough.
 Use the reviewed tag or full commit announced by the maintainer. The tag or
 commit selects the exact source used for release verification.
 
-**Option A: clone a published revision.** Replace the placeholder with the
-announced tag or full commit:
+**Option A. Clone the current preview tag.** This checks out the source for
+`v0.1.0-preview.4` at commit `32b5e74e`.
 
 ```bash
 sudo apt update
 sudo apt install git
-git clone https://github.com/ashokallu/rosterloom.git
+git clone --branch v0.1.0-preview.4 --single-branch https://github.com/ashokallu/rosterloom.git
 cd rosterloom
-git switch --detach "<reviewed tag or full commit>"
 ```
 
 **Option B: use a checkout you already have.** Do not clone, pull or switch
@@ -103,8 +102,9 @@ git status --short
 ls linux-features/features.release.json scripts/record-release-helpers.mjs
 ```
 
-Compare the first line with the announced commit. For a tag, look up the commit
-that the announcement gives for it. `git status --short` should print nothing,
+For `v0.1.0-preview.4`, the first line should start with `32b5e74e`. If you are
+building a different published preview, compare it with that preview's commit.
+`git status --short` should print nothing,
 and both files must exist. Write down the commit: it identifies what you built.
 Run every later command from this directory.
 

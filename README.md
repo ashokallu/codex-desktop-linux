@@ -14,11 +14,11 @@ checkout each can access.
   English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.fa.md">فارسی</a>
 </p>
 
-Build **[Rosterloom v0.1.0-preview.5](https://github.com/ashokallu/rosterloom/tree/v0.1.0-preview.5)**
-for the current source-only preview. The tag points to commit `b3491aa2`.
+Build **[Rosterloom v0.1.0-preview.6](https://github.com/ashokallu/rosterloom/tree/v0.1.0-preview.6)**
+for the current source-only preview. The tag points to commit `6b399ac5`.
 Its application code passed the Debian build and package checks on Ubuntu 24.04
-amd64. This preview includes recovery for saved Desktop reminders and clearer
-ACP eligibility status while a recheck is running.
+amd64. With zero ACP agents selected, opening the council leaves eligibility
+checks idle. **Check eligibility** checks the agent you click.
 OpenAI publishes signed Linux packages for amd64 and arm64.
 Rosterloom on arm64 and the inherited recipes for other distributions remain
 unverified. Gentoo and Nix/NixOS are unsupported.
@@ -51,7 +51,7 @@ Start with Git installed (`sudo apt install git` if needed), then clone the
 preview tag.
 
 ```sh
-git clone --branch v0.1.0-preview.5 --single-branch https://github.com/ashokallu/rosterloom.git
+git clone --branch v0.1.0-preview.6 --single-branch https://github.com/ashokallu/rosterloom.git
 cd rosterloom
 ```
 

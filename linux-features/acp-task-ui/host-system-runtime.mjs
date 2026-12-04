@@ -9,7 +9,7 @@ import path from 'node:path';
 export const TESTED_ACP_VERSIONS = Object.freeze({
   agy: Object.freeze({ cli: '1.5.24', server: '1.5.2' }),
   'claude-code': Object.freeze({ adapter: '0.114.0', cli: '2.1.336' }),
-  'codex-acp': Object.freeze({ adapter: '2.13.0', cli: '0.173.0' }),
+  'codex-acp': Object.freeze({ adapter: '2.13.0', cli: '0.174.0' }),
   muse: Object.freeze({ adapter: '1.4.25', cli: '1.4.25' }),
   opencode: Object.freeze({ cli: '2.4.4' }),
   mcode: Object.freeze({ cli: '0.8.2' }),

@@ -10104,6 +10104,7 @@ function acpTurnPickerFactory() {
       var projectlessNeedsCheck = isProjectlessChat &&
         (agent.status === "projectless-check-required" || isProjectlessBlocked || agent.projectlessCheckRequired === true);
       var checkingEligibility = state.checkingEligibility?.has(agent.kind) === true;
+      var eligibilityPending = checkingEligibility && !pauseAll;
       var showProjectlessCheck = isProjectlessChat && !pauseAll && typeof list.host?.checkProjectlessAgent === "function" &&
         (checkingEligibility || projectlessNeedsCheck ||
           (!agent.eligible && agent.status !== "ready" && agent.status !== "model-discovery-required"));
@@ -10149,15 +10150,23 @@ function acpTurnPickerFactory() {
       var checkingAgent = agent.status === "startup-pending" ||
         agent.kind === "pi" && ["pending", "readiness-check-timed-out"].includes(agent.status);
       var readNeedsSetup = canDiscover || piTimeoutCanRetry;
-      var readBadge = el("span", pauseAll ? (pauseInvalid ? "Read held" : "Read paused") : isEligibilityCheckRequired ? "Not checked" : agent.eligible ? "Read ready" : checkingAgent ? "Read checking" : agent.kind === "pi" && agent.status === "auth-failed" ? "Credential not ready" : readNeedsSetup ? "Read setup needed" : "Read unavailable");
-      readBadge.setAttribute("data-acp-severity", pauseAll ? "warning" : isEligibilityCheckRequired ? "neutral" : agent.eligible ? "success" : checkingAgent || readNeedsSetup ? "warning" : "error");
+      var readBadge = el("span", pauseAll ? (pauseInvalid ? "Read held" : "Read paused") :
+        eligibilityPending ? "Read checking" : isEligibilityCheckRequired ? "Not checked" :
+          agent.eligible ? "Read ready" : checkingAgent ? "Read checking" :
+            agent.kind === "pi" && agent.status === "auth-failed" ? "Credential not ready" :
+              readNeedsSetup ? "Read setup needed" : "Read unavailable");
+      readBadge.setAttribute("data-acp-severity", pauseAll ? "warning" :
+        eligibilityPending || isEligibilityCheckRequired ? "neutral" :
+          agent.eligible ? "success" : checkingAgent || readNeedsSetup ? "warning" : "error");
       readinessBadges.appendChild(readBadge);
       var writeReady = !!(agent.capabilities && agent.capabilities.isolatedWorktree) &&
         (agent.kind !== "pi" || agent.writeState == null || agent.writeState === "available");
       var writeBadge = el("span", pauseAll ? (pauseInvalid ? "Writes held" : "Writes paused") :
-        isEligibilityCheckRequired ? "Writes not checked" : writeReady ? "Writes available" : checkingAgent || agent.kind === "pi" && agent.writeState === "checking" ? "Writes checking" :
-          agent.kind === "pi" && agent.writeState === "needs-refresh" ? "Writes need refresh" : "Writes unavailable");
+        eligibilityPending ? "Writes checking" : isEligibilityCheckRequired ? "Writes not checked" :
+          writeReady ? "Writes available" : checkingAgent || agent.kind === "pi" && agent.writeState === "checking" ? "Writes checking" :
+            agent.kind === "pi" && agent.writeState === "needs-refresh" ? "Writes need refresh" : "Writes unavailable");
       writeBadge.title = pauseAll ? "The owner pause policy withholds this route" :
+        eligibilityPending ? "Checking this agent's write capability" :
         isEligibilityCheckRequired ? "Choose Check eligibility to verify write availability" :
         writeReady ? "Select an access mode to allow this agent to write" :
           checkingAgent || agent.kind === "pi" && agent.writeState === "checking" ? "Checking this agent's write capability" :
@@ -10165,7 +10174,7 @@ function acpTurnPickerFactory() {
               agent.kind === "pi" && agent.writeState === "unknown" ? "Pi write availability has not been confirmed" :
                 agent.kind === "pi" && agent.capabilities && agent.capabilities.isolatedWorktree ? "Pi provider is not ready for writes" :
                 "This adapter does not provide a writable route";
-      writeBadge.setAttribute("data-acp-severity", pauseAll ? "warning" : isEligibilityCheckRequired ? "neutral" : writeReady ? "success" : "warning");
+      writeBadge.setAttribute("data-acp-severity", pauseAll ? "warning" : eligibilityPending || isEligibilityCheckRequired ? "neutral" : writeReady ? "success" : "warning");
       readinessBadges.appendChild(writeBadge);
       var agentHeaderActions = el("div");
       agentHeaderActions.setAttribute("data-acp-agent-header-actions", "");
@@ -10251,19 +10260,20 @@ function acpTurnPickerFactory() {
       var hasEligibilityError = eligibilityErrors.some(function (error) { return error.kind === agent.kind; });
       text(meta, hasEligibilityError ? "Check the Errors section." : parts.join(" · "));
       meta.setAttribute("data-acp-severity", pauseAll || eligibilitySetupError ? "warning" : waitingForEligibility ? "neutral" : agent.eligible ? "success" : checkingAgent || canDiscover ? "warning" : "error");
-      (pauseAll || !agent.eligible || checkingAgent ? agentAlerts : agentBody).appendChild(meta);
+      // The snapshot still describes the previous probe until the new check settles.
+      if (!eligibilityPending) (pauseAll || !agent.eligible || checkingAgent ? agentAlerts : agentBody).appendChild(meta);
       var versionDifferences = [];
       if (agent.expectedVersion && agent.installedVersion && agent.expectedVersion !== agent.installedVersion)
         versionDifferences.push((agent.kind === 'agy' ? (agyUsesCli ? 'ACP CLI ' : 'ACP server ') : 'adapter ') + agent.installedVersion + ' (tested ' + agent.expectedVersion + ')');
       if (!agyUsesCli && agent.expectedCliVersion && agent.cliInstalledVersion && agent.expectedCliVersion !== agent.cliInstalledVersion)
         versionDifferences.push('CLI ' + agent.cliInstalledVersion + ' (tested ' + agent.expectedCliVersion + ')');
-      if (versionDifferences.length && !hasEligibilityError) {
+      if (!eligibilityPending && versionDifferences.length && !hasEligibilityError) {
         var driftNotice = el('small', 'Version differs from the tested build: ' + versionDifferences.join(' · ') + '.');
         driftNotice.setAttribute('data-acp-severity', 'warning');
         driftNotice.setAttribute('data-acp-version-drift', '');
         agentAlerts.appendChild(driftNotice);
       }
-      if (state.projectRoot === null && !state.projectContextPending && agent.evaluated && agent.evaluated.versionState === "newer-advisory" && agent.evaluated.reason) {
+      if (!eligibilityPending && state.projectRoot === null && !state.projectContextPending && agent.evaluated && agent.evaluated.versionState === "newer-advisory" && agent.evaluated.reason) {
         var a = el("small", agent.evaluated.reason);
         a.setAttribute("data-acp-severity", "warning");
         a.setAttribute("data-acp-projectless-advisory", "");
@@ -10995,7 +11005,8 @@ function acpTurnPickerFactory() {
     if (agentsStatus.children.length) agentsGroup.appendChild(agentsStatus);
     if (list.rows.length > 0) {
       var issueAgents = list.rows.filter(function (row) {
-        return !row.eligible || (row.credentialExpiry && Date.parse(row.credentialExpiry.expiresAt) <= Date.now());
+        var rechecking = row.pausePolicy?.scope !== "all" && state.checkingEligibility?.has(row.kind);
+        return (!rechecking && !row.eligible) || (row.credentialExpiry && Date.parse(row.credentialExpiry.expiresAt) <= Date.now());
       }).length;
       var agentBadges = [];
       if (issueAgents > 0) {

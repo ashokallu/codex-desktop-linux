@@ -209,7 +209,7 @@ function fixture(options = {}) {
   const picker = vm.runInNewContext("(" + acpTurnPickerFactory.toString() + ")()", context);
   const mount = new ui.Element("div");
   picker.Entry({ jsx: (_, props) => props, taskId: options.draft ? null : options.taskId || "council-task",
-    projectRoot: options.projectRoot || "/proj", submitKey() {} }).ref(mount);
+    projectRoot: options.projectRoot === undefined ? "/proj" : options.projectRoot, submitKey() {} }).ref(mount);
 
   const disclosure = () => mount.querySelector("details");
   const summaryOf = details => details.children.find(child => child.tagName === "SUMMARY");
@@ -238,6 +238,58 @@ function fixture(options = {}) {
     },
   };
 }
+
+test("eligibility rechecks replace cached warnings only for the agent being checked", async () => {
+  for (const projectless of [false, true]) {
+    const stale = {
+      kind: "opencode", label: "OpenCode", status: "version-mismatch", eligible: false,
+      cliInstalledVersion: "2.4.3", expectedCliVersion: "2.4.4", reason: "Old OpenCode version.",
+    };
+    const agents = [stale, { ...stale, kind: "pi", label: "Pi", reason: "Unrelated Pi warning." }];
+    const eligibleAgents = [];
+    let finish;
+    const checkAgent = () => new Promise(resolve => { finish = resolve; });
+    const f = fixture({
+      projectRoot: projectless ? null : "/proj",
+      agents, eligibleAgents,
+      approvalBridge: {
+        projectCouncilPresence: async () => ({ present: true }),
+        retryAgent: checkAgent,
+        checkProjectlessAgent: checkAgent,
+      },
+    });
+    f.summaryOf(f.disclosure()).click();
+    f.flushToggles();
+    await f.settle();
+    const card = kind => find(f.disclosure(), item => item.getAttribute?.("data-acp-agent-card") === kind);
+    const action = () => find(card("opencode"), item => item.getAttribute?.("data-acp-agent-action") === "check-eligibility");
+    assert.match(card("opencode").textContent, /Old OpenCode version/);
+
+    action().click();
+    await f.settle();
+    assert.equal(action().disabled, true);
+    const pending = card("opencode").textContent;
+    assert.match(pending, /Checking eligibility…/);
+    assert.match(pending, /Read checking/);
+    assert.match(pending, /Writes checking/);
+    assert.doesNotMatch(pending, /2\.4\.3|Old OpenCode version|Version differs/);
+    assert.match(card("pi").textContent, /Unrelated Pi warning/);
+
+    const ready = {
+      ...stale, status: "ready", eligible: true, cliInstalledVersion: "2.4.4", reason: "",
+      catalogRevision: "a".repeat(64), runtimeRevision: "b".repeat(64),
+      modelOptions: [{ id: "fixture-model", label: "Fixture model", effortOptions: [{ id: "default", label: "Default" }] }],
+      capabilities: { readOnly: true, isolatedWorktree: true },
+    };
+    agents[0] = ready;
+    eligibleAgents.push(ready);
+    finish(projectless ? { ok: true } : { refreshed: true });
+    await f.settle();
+    assert.match(card("opencode").textContent, /Read ready/);
+    assert.match(card("opencode").textContent, /Writes available/);
+    assert.doesNotMatch(card("opencode").textContent, /Checking eligibility|2\.4\.3/);
+  }
+});
 
 test("a council the user closed stays closed when a redraw lands before the toggle event", async () => {
   const f = fixture();

@@ -103,6 +103,7 @@ test('AGY host adapter sends to the selected isolated copy through real stdio', 
   const proof = { eligible: true, runtimeIdentityVerified: true, confinementVerified: true,
     runtimeRevision: 'b'.repeat(64), serverVersion: 'fixture' };
   let hostLaunches = 0;
+  let launchRefusal = null;
   const adapter = await createAgyReadOnlyAdapter({ featureDir: fileURLToPath(new URL('.', import.meta.url)),
     coreDir: fileURLToPath(new URL('../../scripts/acp/', import.meta.url)), verifyRuntime: async () => proof,
     createLeasedTransport: async () => assert.fail('Catalog discovery must not launch a lease'),
@@ -111,6 +112,7 @@ test('AGY host adapter sends to the selected isolated copy through real stdio', 
       runtimeRevision: proof.runtimeRevision,
     })),
     createTrustedHostTransport: async ({ childId, workspaceClaim, worktree, projectRoot, assertTargetCurrent }) => {
+      if (launchRefusal) return launchRefusal;
       hostLaunches++;
       const attested = attestIsolatedWorkspaceClaim({ claim: workspaceClaim, sourceRoot: projectRoot, worktree, assertTargetCurrent });
       assert.equal(attested.ok, true, attested.reason);
@@ -121,11 +123,26 @@ test('AGY host adapter sends to the selected isolated copy through real stdio', 
   assert.equal((await adapter.discoverModelOptions()).refreshed, true);
   const ready = await adapter.readinessCheck();
   const worktree = { path: copy, sourcePath: project, lifecycleState: 'active', creatorChildId: 'copy' };
-  const created = await adapter.createSession({ childId: 'agy-host-child', parentTaskId: 'task', projectRoot: project,
+  const createSession = () => adapter.createSession({ childId: 'agy-host-child', parentTaskId: 'task', projectRoot: project,
     targetMode: 'isolated-worktree', target: copy, worktree, trustedHost: { selection: {} },
     writerScopeAuthority: { schema: 1, isCurrent: () => true },
     selection: { modelId: config.modelId, effortId: config.effortId,
       catalogRevision: ready.catalogRevision, runtimeRevision: proof.runtimeRevision } });
+  for (const [reason, expectedReason] of [
+    ['command-digest-mismatch', 'command-digest-mismatch'],
+    ['private-launcher-data', null],
+  ]) {
+    launchRefusal = { ok: false, reason, detail: 'private launcher detail' };
+    await assert.rejects(createSession, error => {
+      assert.equal(error.code, 'AGY_TRUSTED_HOST_LAUNCH_REFUSED');
+      assert.equal(error.launchReason, expectedReason);
+      assert.match(error.message, /transport did not confirm trusted host access/);
+      assert.doesNotMatch(error.message, /private[- ]launcher/);
+      return true;
+    });
+  }
+  launchRefusal = null;
+  const created = await createSession();
   assert.equal(created.accessMode, 'trusted-full-host');
   const sent = await adapter.sendMessage({ childId: 'agy-host-child', sessionId: created.sessionId,
     jobId: created.jobId, text: 'return provider-free evidence' });

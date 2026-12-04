@@ -32,7 +32,10 @@ make deb PACKAGE_WITH_UPDATER=1
 make install
 ```
 
-`make install` 用 APT 安装本地 Rosterloom 软件包并解析依赖。若希望手动更新，打包时改用 `PACKAGE_WITH_UPDATER=0`。安装后的启动器为 `rosterloom`，桌面菜单名称为 **Rosterloom**。
+`make install` 用 APT 安装本地 Rosterloom 软件包并解析依赖。安装后的启动器为 `rosterloom`，桌面菜单名称为 **Rosterloom**。
+
+- **获取 Rosterloom 的新功能和修复。** 从 [GitHub 发布页](https://github.com/ashokallu/rosterloom/releases) 获取新的发布标签，重新构建并安装生成的 `.deb`。
+- **更新 OpenAI ChatGPT 桌面运行时。** 可选更新器使用新版已签名的运行时重新构建当前安装的 Rosterloom 版本。全新安装默认关闭更新服务。如需启用，请运行 `systemctl --user enable --now rosterloom-update-manager.service`。若要省略更新器，打包时使用 `PACKAGE_WITH_UPDATER=0`。[更新器指南（英文）](docs/updater.md)
 
 默认情况下官方 ChatGPT 和 Rosterloom 共用 Codex 配置。启动前请关闭官方 ChatGPT 和其他使用该配置的桌面实例。
 

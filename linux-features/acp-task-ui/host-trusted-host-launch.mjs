@@ -168,7 +168,10 @@ export function isTrustedHostRuntimeDescriptor(value) {
 }
 
 export function mintTrustedHostRuntimeDescriptor({ agentKind, command, args = [], cwd, env = {},
-  cwdMode = "fixed", executableSha256, dependencyClosureDigest } = {}) {
+  cwdMode = "fixed", executableSha256, dependencyClosureDigest, updateAnchor = null, runtimeRevision = null } = {}) {
+  if ([updateAnchor, runtimeRevision].some(value => value !== null && !HASH.test(value))) {
+    return { ok: false, reason: "malformed-runtime", descriptor: null };
+  }
   if (!ID.test(agentKind ?? "") || !HASH.test(executableSha256 ?? "") ||
       !HASH.test(dependencyClosureDigest ?? "") || !["fixed", "workspace"].includes(cwdMode)) {
     return { ok: false, reason: "malformed-runtime", descriptor: null };
@@ -180,6 +183,11 @@ export function mintTrustedHostRuntimeDescriptor({ agentKind, command, args = []
   const descriptor = Object.freeze({
     schemaVersion: 1, agentKind, ...identity, runtimeDigest: runtimeDigest(identity),
     runtimeBindingComplete: false, launchState: "ready", launchReason: TRUSTED_HOST_LAUNCH_READY,
+    // Not part of the launch identity. Digest of everything that must stay
+    // fixed for a verified in-place executable update.
+    ...(updateAnchor === null ? {} : { updateAnchor }),
+    // The adapter runtime revision observed with exactly these bytes.
+    ...(runtimeRevision === null ? {} : { runtimeRevision }),
   });
   RUNTIME_DESCRIPTORS.add(descriptor);
   return { ok: true, reason: null, descriptor };

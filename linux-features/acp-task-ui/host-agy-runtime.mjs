@@ -622,7 +622,15 @@ export function createAgy111CandidateRuntime({ featureDir, coreDir, home = os.ho
     const dependencyClosureDigest = createHash("sha256").update(JSON.stringify({
       server: proof.serverDigest, helper: proof.helperDigest, cli: proof.cliDigest, source: proof.sourceDigest,
     })).digest("hex");
-    return mintTrustedHostRuntimeDescriptor({ agentKind: "agy",
+    // An official CLI update rewrites only the bytes at the same path under the
+    // same owner. Legacy-server routes have no such rollover.
+    const updateAnchor = !proof.cliPath ? null : createHash("sha256").update(JSON.stringify({
+      cliPath: proof.cliPath, cliOwner: (await stat(proof.cliPath)).uid,
+      serverPath: proof.serverPath, server: proof.serverDigest,
+      helperPath: proof.helperPath, helper: proof.helperDigest,
+      bwrapPath: proof.bwrapPath, bwrap: proof.bwrapDigest, source: proof.sourceDigest,
+    })).digest("hex");
+    return mintTrustedHostRuntimeDescriptor({ agentKind: "agy", updateAnchor, runtimeRevision: proof.runtimeRevision,
       command: proof.cliPath ?? proof.serverPath,
       args: proof.cliPath ? ["acp", "--stdio", "--disable-telemetry", "--app-data-dir", "antigravity-acp",
         "--gemini-dir", path.join(credentialHome, "gemini")] : ["--uid="], cwd: proof.serverRoot,

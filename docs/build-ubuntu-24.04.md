@@ -354,15 +354,16 @@ helper_sources="$(node scripts/record-release-helpers.mjs --attest-source-built 
 Then choose **one** package:
 
 ```bash
-# Manual updates: no background service.
+# Omit the updater.
 make deb PACKAGE_WITH_UPDATER=0
 
-# Managed updates: includes the updater service.
+# Include the optional updater.
 make deb PACKAGE_WITH_UPDATER=1
 ```
 
-On a fresh install, the managed package can enable and start the updater for
-eligible logged-in users. [How the updater works](updater.md)
+The updater stays off on a fresh install. After installing a package that
+includes it, run `systemctl --user enable --now rosterloom-update-manager.service`
+to opt in for your account. [How the updater works](updater.md)
 
 ## Verify and install the package
 
@@ -430,6 +431,19 @@ You now have a working installation without any ACP agents. To add one later,
 follow the [agent host checklist](agents/acp-host-checklist-ubuntu-24.md). The
 agent panel needs the release profile or a custom configuration that enables
 `acp-task-ui`.
+
+## Upgrade Rosterloom
+
+1. Choose a new tag from [Rosterloom Releases](https://github.com/ashokallu/rosterloom/releases)
+   and read its notes for tested platforms and build requirements.
+2. Follow this guide from that source revision. Keep the `.deb` for your
+   currently working installation so you can reinstall it if needed.
+3. Fully quit Rosterloom, then use [the installation steps](#15-install)
+   with the new `.deb`. Run the launch checks again after upgrading.
+
+The optional background updater covers new signed ChatGPT desktop runtimes
+using your installed Rosterloom revision. Use the tagged source build above
+for Rosterloom features and fixes. [Updater controls and rollback](updater.md)
 
 ## Roll back or remove
 

@@ -205,6 +205,22 @@ remain unverified for acceptance.
 DeepSeek defaults to standard mode. Agent Teamwork and its access boundaries
 are described in the [operating reference](operating-reference.md#deepseek-agent-teamwork).
 
+Trusted-host update recovery requires the adapter to verify both runtime
+revisions and provide an identity for the parts of the route that stay fixed
+across an in-place update. Antigravity's CLI route currently supplies this
+proof. A new Codex launch can follow an update when the granted model and effort
+are still offered and only the CLI bytes changed at the same path under the
+same owner. A changed path, owner, launch contract, companion runtime or adapter
+source is refused with
+`agy_runtime_rollover_refused`; refresh Antigravity models and grant again.
+An open trusted-host session is never rebound. It keeps its process, recorded
+runtime and workspace proof, and accepts follow-ups while the installed runtime
+is proven to be such an update of the retained runtime it started from. A failed
+route verification leaves the retained route in place: new starts and
+follow-ups are refused until verification succeeds again. Disabling the route
+ends continuation. Closed-session resume, confined (sandbox) AGY grants and
+catalog-only changes are unaffected by this rule.
+
 ## Council And Ownership
 
 A council is optional. Select agents without roles for direct ACP work. A

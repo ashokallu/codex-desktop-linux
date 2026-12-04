@@ -490,6 +490,78 @@ export function createTrustedHostRoutes() {
 // complete selection object. P01 and immutable at-exec runtime binding remain
 // separate. Only a route explicitly marked launch-ready enters the ACP launch
 // path; every other qualified route remains held.
+const TRUSTED_HOST_SUCCESSORS = new WeakMap();
+
+export function isTrustedHostSuccessor(successor, selection) {
+  return selection != null && TRUSTED_HOST_SUCCESSORS.get(successor) === selection;
+}
+
+// True only when two retained runtimes of one route differ in nothing but the
+// executable bytes an in-place update rewrites.
+function sameRouteAfterUpdate(before, after) {
+  if (!before?.updateAnchor || !after?.updateAnchor) return false;
+  const fixed = value => JSON.stringify([value.agentKind, value.updateAnchor, value.command,
+    value.args, value.cwd, value.cwdMode ?? 'fixed',
+    Object.entries(value.env).sort(([left], [right]) => left.localeCompare(right))]);
+  return fixed(before) === fixed(after);
+}
+
+// Proof that a runtime revision belongs to an in-place update of the retained
+// runtime a live session was launched on. Both that runtime and the target
+// (the current route unless toDigest names a retained one) must still be
+// launch-ready, so disabling the route ends continuation.
+export function isTrustedHostRuntimeUpdate({ routes, routeId, fromDigest, fromRevision,
+  toDigest = null, toRevision } = {}) {
+  const current = routes?.get?.(routeId) ?? null;
+  const from = routes?.get?.(routeId, fromDigest) ?? null;
+  const to = toDigest === null ? current : routes?.get?.(routeId, toDigest) ?? null;
+  if ([current, from, to].some(route => route?.launchReady !== true ||
+      !route.accessModes?.includes('trusted-full-host'))) return false;
+  const before = routes.runtime(routeId, from.runtimeDigest);
+  const after = routes.runtime(routeId, to.runtimeDigest);
+  return sameRouteAfterUpdate(before, after) &&
+    before.runtimeRevision !== undefined && before.runtimeRevision === fromRevision &&
+    after.runtimeRevision !== undefined && after.runtimeRevision === toRevision;
+}
+
+// Derive launch authority for the same route after its executable was updated
+// in place. The owner's selection is left untouched (live sessions stay on its
+// retained runtime) and remains the only authority: the successor is current
+// only while it is, and is revoked with it.
+export function succeedTrustedHostSelection({ selection, routes, fromRevision, toRevision } = {}) {
+  const refuse = reason => ({ ok: false, reason, selection: null });
+  let held;
+  try { selection.assertCurrent(); held = selection.snapshot(); }
+  catch { return refuse('current-grant-mismatch'); }
+  const route = routes?.get?.(held.routeId) ?? null;
+  if (route?.launchReady !== true || route.kind !== held.agentKind ||
+      !route.accessModes?.includes('trusted-full-host')) return refuse('route-unavailable');
+  if (route.runtimeDigest === held.runtimeDigest) return refuse('route-runtime-unchanged');
+  const before = routes.runtime(held.routeId, held.runtimeDigest);
+  const after = routes.runtime(held.routeId, route.runtimeDigest);
+  if (!before?.updateAnchor || !after?.updateAnchor) return refuse('update-identity-unavailable');
+  if (!sameRouteAfterUpdate(before, after)) return refuse('runtime-changed-beyond-executable');
+  if (before.runtimeRevision === undefined || before.runtimeRevision !== fromRevision ||
+      after.runtimeRevision === undefined || after.runtimeRevision !== toRevision)
+    return refuse('runtime-revision-mismatch');
+  const agentConfig = { kind: held.agentKind, modelId: held.modelId, effortId: held.effortId,
+    ...(Object.hasOwn(held, 'deepSeekTeamwork') ? { deepSeekTeamwork: held.deepSeekTeamwork } : {}) };
+  const created = createTrustedHostSelection({
+    currentGrant: () => {
+      let active = true;
+      try { selection.assertCurrent(); } catch { active = false; }
+      return { active, taskId: held.taskId, turnId: held.turnId, ownerEpoch: held.ownerEpoch,
+        agentConfigs: [agentConfig] };
+    },
+    route, agentConfig, osUid: held.osUid, bootId: held.bootId, sharedBrowser: held.sharedBrowser,
+  });
+  if (!created.ok) return refuse(created.reason);
+  selection.signal.addEventListener('abort',
+    () => created.selection.revoke('the owner revoked this trusted-host selection'), { once: true });
+  TRUSTED_HOST_SUCCESSORS.set(created.selection, selection);
+  return created;
+}
+
 export function createTrustedHostSelection({
   currentGrant, route, agentConfig, osUid, bootId,
   now = () => Date.now(), ttlMs = null, sharedBrowser = false,

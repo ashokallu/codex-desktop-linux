@@ -221,7 +221,8 @@ Rosterloom profile.
 Shared payload logic lives in `scripts/lib/package-common.sh`. Native packages
 install to `/opt/rosterloom`, provide `/usr/bin/rosterloom`, install a
 separate **Rosterloom** desktop entry and community-marked icon, and may
-include the updater service/update-builder.
+include the updater service and its packaged build inputs. The service is off
+on fresh installs. [Updater guide](updater.md)
 Their dependency declarations correspond to libraries required by the official
 ELF runtime. They do not install OpenAI's repository configuration.
 

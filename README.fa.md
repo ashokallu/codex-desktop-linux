@@ -32,7 +32,10 @@ make deb PACKAGE_WITH_UPDATER=1
 make install
 ```
 
-`make install` بستهٔ محلی Rosterloom و وابستگی‌هایش را با APT نصب می‌کند. برای به‌روزرسانی دستی، هنگام بسته‌بندی `PACKAGE_WITH_UPDATER=0` را انتخاب کنید. برنامه از منوی دسکتاپ با نام **Rosterloom** یا با فرمان `rosterloom` اجرا می‌شود.
+`make install` بستهٔ محلی Rosterloom و وابستگی‌هایش را با APT نصب می‌کند. برنامه از منوی دسکتاپ با نام **Rosterloom** یا با فرمان `rosterloom` اجرا می‌شود.
+
+- **قابلیت‌ها و اصلاحات جدید Rosterloom.** برچسب نسخهٔ جدید را از [صفحهٔ انتشار در GitHub](https://github.com/ashokallu/rosterloom/releases) بگیرید، آن را بسازید و بستهٔ `.deb` حاصل را نصب کنید.
+- **به‌روزرسانی زمان اجرای ChatGPT دسکتاپ.** به‌روزرسان اختیاری، نسخهٔ نصب‌شدهٔ Rosterloom را با زمان اجرای امضاشدهٔ جدید بازسازی می‌کند. سرویس در نصب تازه خاموش است. برای فعال‌سازی، فرمان `systemctl --user enable --now rosterloom-update-manager.service` را اجرا کنید. برای حذف به‌روزرسان از بسته، هنگام ساخت از `PACKAGE_WITH_UPDATER=0` استفاده کنید. [راهنمای به‌روزرسان به انگلیسی](docs/updater.md)
 
 در حالت پیش‌فرض، ChatGPT رسمی و Rosterloom از پروفایل مشترک Codex استفاده می‌کنند. پیش از اجرا، ChatGPT رسمی و دیگر نمونه‌های دسکتاپ را که از این پروفایل استفاده می‌کنند ببندید.
 

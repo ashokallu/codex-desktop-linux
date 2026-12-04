@@ -74,7 +74,7 @@ export function currentCheckoutSourceCapability(kind) {
 }
 export async function verifySystemTrustedHostSelection(selection, runtime, kind) {
   const name = kind === 'codex-acp' ? 'codex' : kind === 'claude-code' ? 'claude' :
-    kind === 'grok-build' ? 'grok' : null;
+    kind === 'grok-build' ? 'grok' : kind === 'agy' ? 'agy' : null;
   const selected = selection?.snapshot?.();
   if (!name || !selected || selected.agentKind !== kind || typeof runtime?.trustedHostRuntimeDescriptor !== 'function')
     return { ok: false, reason: `${name ?? 'agent'}-runtime-identity-unavailable` };
@@ -2193,9 +2193,9 @@ export async function createAcpChildTaskRouter(options = {}) {
       // The system adapter may have been upgraded after the route was
       // selected. Refresh its observed identity at the actual launch seam.
       const selectedKind = trustedHost?.selection?.snapshot?.().agentKind;
-      if (options.trustedHostRoutes == null && ['codex-acp', 'claude-code', 'grok-build'].includes(selectedKind)) {
+      if (options.trustedHostRoutes == null && ['agy', 'codex-acp', 'claude-code', 'grok-build'].includes(selectedKind)) {
         const runtime = selectedKind === 'codex-acp' ? trustedHostCodexRuntime :
-          selectedKind === 'claude-code' ? claudeRuntime : grokRuntime;
+          selectedKind === 'claude-code' ? claudeRuntime : selectedKind === 'agy' ? agyRuntime : grokRuntime;
         const current = await verifySystemTrustedHostSelection(trustedHost.selection, runtime, selectedKind);
         if (!current.ok) return current;
       }

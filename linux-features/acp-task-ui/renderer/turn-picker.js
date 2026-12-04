@@ -179,6 +179,23 @@ function acpTurnPickerFactory() {
   try {
     if (globalThis.localStorage?.getItem(PANEL_VIEW_KEY) === "advanced") panelView = "advanced";
   } catch (_) {}
+  // Workbench Sections display options. Each is remembered on its own; the
+  // in-memory value keeps the choice for this window when storage is unavailable.
+  var LEDGER_SECTIONS_OPTIONS = [
+    { name: "grouped", label: "Grouped", title: "Group section links by category",
+      key: "codex-linux-acp-sections-grouped-v1", initial: false },
+    { name: "floating", label: "Floating", title: "Keep Sections above the scrolling panel",
+      key: "codex-linux-acp-sections-floating-v1", initial: true },
+  ];
+  var ledgerSections = {};
+  function applyStoredLedgerSection(option, raw) {
+    ledgerSections[option.name] = raw === "true" || raw === "false" ? raw === "true" : option.initial;
+  }
+  LEDGER_SECTIONS_OPTIONS.forEach(function (option) {
+    var raw = null;
+    try { raw = globalThis.localStorage?.getItem(option.key); } catch (_) {}
+    applyStoredLedgerSection(option, raw);
+  });
   function normalizeCouncilLayout(value) {
     return value === "ledger" ? "ledger" : "classic";
   }
@@ -6270,6 +6287,11 @@ function acpTurnPickerFactory() {
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-rail]{background:light-dark(#eaf2fa,#1d2836);display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:8px;margin:0;padding:9px 11px;border:1px solid light-dark(#abc5e2,#496788);border-radius:12px;min-width:0}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-label]{min-width:0;padding-bottom:6px;border-bottom:1px solid var(--acp-v2-line);font-size:13.5px;font-weight:700;letter-spacing:-.01em;line-height:1.3;color:var(--acp-v2-ink)}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-list]{display:flex;flex-wrap:wrap;align-items:center;gap:5px;min-width:0}" +
+      "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-head]{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;padding-bottom:6px;border-bottom:1px solid var(--acp-v2-line);min-width:0}" +
+      "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-head] [data-acp-ledger-jump-label]{padding-bottom:0;border-bottom:0}" +
+      "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-options]{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-width:0}" +
+      "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-options] label{display:inline-flex;align-items:center;gap:5px;min-height:24px;color:var(--acp-v2-muted);font-size:11.5px;font-weight:600;cursor:pointer}" +
+      "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-options] input{margin:0;cursor:pointer}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-layout=grouped] [data-acp-ledger-jump-list]{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.9fr) repeat(2,minmax(0,2fr));align-items:stretch;gap:8px}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-group]{display:flex;flex-wrap:wrap;align-content:flex-start;gap:5px;min-width:0;padding:6px;border:1px solid var(--acp-v2-line);border-radius:8px}" +
       "[data-codex-acp-turn-picker][data-acp-layout=ledger] [data-acp-ledger-jump-group-label]{flex:0 0 100%;min-width:0;padding:1px 3px 3px;border-bottom:1px solid var(--acp-v2-line);color:var(--acp-v2-ink);font-size:11.5px;font-weight:700;overflow-wrap:anywhere}" +
@@ -6460,6 +6482,37 @@ function acpTurnPickerFactory() {
   // A section near the end can lack the content below it to scroll up under the
   // Sections bar. Pad the scroll body by exactly that shortfall, and by nothing
   // when the section already fits.
+  function createLedgerSectionsOptions(jumpLabel, node) {
+    var bar = el("div");
+    bar.setAttribute("data-acp-ledger-jump-head", "true");
+    var options = el("div");
+    options.setAttribute("data-acp-ledger-jump-options", "true");
+    options.setAttribute("role", "group");
+    options.setAttribute("aria-label", "Sections display options");
+    LEDGER_SECTIONS_OPTIONS.forEach(function (option) {
+      var label = el("label");
+      label.title = option.title;
+      var input = el("input");
+      input.type = "checkbox";
+      input.checked = ledgerSections[option.name];
+      input.setAttribute("data-acp-ledger-jump-option", option.name);
+      input.setAttribute("data-acp-focus", "ledger-sections-" + option.name);
+      input.addEventListener("change", function () {
+        ledgerSections[option.name] = !!input.checked;
+        try { globalThis.localStorage?.setItem(option.key, String(!!input.checked)); } catch (_) {}
+        renderMountedCouncils();
+        // Moving the rail shifts the content; return to the top so the
+        // focused checkbox and the first section stay in view.
+        if (option.name !== "floating") return;
+        var scroller = node.querySelector?.("[data-acp-ledger-scroll]");
+        if (scroller) scroller.scrollTop = 0;
+      });
+      label.append(input, el("span", option.label));
+      options.appendChild(label);
+    });
+    bar.append(jumpLabel, options);
+    return bar;
+  }
   function fitLedgerJumpRoom(scrollBody, targetNode) {
     if (!scrollBody?.style) return;
     scrollBody.style.paddingBottom = "";
@@ -6677,13 +6730,17 @@ function acpTurnPickerFactory() {
     jumpLabel.setAttribute("data-acp-ledger-jump-label", "true");
     var jumpList = el("div");
     jumpList.setAttribute("data-acp-ledger-jump-list", "true");
-    jumpRail.append(jumpLabel, jumpList);
-    head.appendChild(jumpRail);
+    if (ctx.workbenchCopy) jumpRail.append(createLedgerSectionsOptions(jumpLabel, node), jumpList);
+    else jumpRail.append(jumpLabel, jumpList);
+    var floatingRail = !ctx.workbenchCopy || ledgerSections.floating;
+    if (floatingRail) head.appendChild(jumpRail);
     var scrollBody = el("div");
     scrollBody.setAttribute("data-acp-ledger-scroll", "true");
     scrollBody.setAttribute("tabindex", "0");
     scrollBody.setAttribute("role", "region");
     scrollBody.setAttribute("aria-label", "ACP Agents sections");
+    // Appended before any section, so an unpinned rail scrolls away from the top.
+    if (!floatingRail) scrollBody.appendChild(jumpRail);
     var jumpEntries = [];
     function selectLedgerJump(sectionId) {
       jumpEntries.forEach(function (entry) {
@@ -7133,10 +7190,11 @@ function acpTurnPickerFactory() {
         ctx.agentsToggle.setAttribute("aria-label", "Collapse agent cards");
       }
     });
-    // Only Workbench groups the links. Inline keeps a flat list in panel order,
-    // which is the order the sections register above.
-    jumpRail.setAttribute("data-acp-ledger-jump-layout", ctx.workbenchCopy ? "grouped" : "flat");
-    if (!ctx.workbenchCopy) {
+    // Only Workbench can group the links. Otherwise the list is flat in panel
+    // order, which is the order the sections register above.
+    var groupedRail = ctx.workbenchCopy && ledgerSections.grouped;
+    jumpRail.setAttribute("data-acp-ledger-jump-layout", groupedRail ? "grouped" : "flat");
+    if (!groupedRail) {
       jumpEntries.forEach(function (entry) { jumpList.appendChild(entry.btn); });
     } else {
       [
@@ -12814,6 +12872,15 @@ function acpTurnPickerFactory() {
     globalThis.addEventListener("storage", function (event) {
       if (event?.key == null || event.key === "codex-linux-show-composer-acp" ||
           event.key === "codex-linux-show-composer-metrics") syncComposerStatsControls();
+      var sectionsOptions = LEDGER_SECTIONS_OPTIONS.filter(function (option) {
+        return event && (event.key === option.key || event.key === null);
+      });
+      if (sectionsOptions.length) {
+        sectionsOptions.forEach(function (option) {
+          applyStoredLedgerSection(option, event.key === null ? null : event.newValue);
+        });
+        renderMountedCouncils();
+      }
       if (!event || event.key !== COUNCIL_LAYOUT_KEY) return;
       var next = normalizeCouncilLayout(event.newValue);
       if (next !== councilLayout) {

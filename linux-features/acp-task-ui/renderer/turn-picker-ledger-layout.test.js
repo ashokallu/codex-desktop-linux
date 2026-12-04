@@ -1057,6 +1057,7 @@ test("New section order, Agent cards default expansion with preserved collapse, 
   const env = mountEnvironment({
     agents: buildRichAgents(),
     workbenchOpen: true,
+    storageSeed: { "codex-linux-acp-sections-grouped-v1": "true" },
     initialHostLayout: "ledger",
     initialHostLayoutSource: "file",
     grantStatus: {
@@ -1101,7 +1102,8 @@ test("New section order, Agent cards default expansion with preserved collapse, 
       assert.deepEqual(groupLabels, []);
       assert.deepEqual(linkIds(rail), sectionOrder, "inline links follow panel order");
     }
-    assert.equal(rail.children[0].textContent, "Sections", "heading comes before the links");
+    assert.equal(rail.querySelector("[data-acp-ledger-jump-label]").textContent, "Sections");
+    assert.equal(rail.children[0].textContent.startsWith("Sections"), true, "heading comes before the links");
     assert.ok(rail.children[1].hasAttribute("data-acp-ledger-jump-list"));
   }
 
@@ -1300,6 +1302,71 @@ test("Sections jump rail stays above the scroll body and ACP status holds the mo
     assert.equal(scroll.scrollTop, 148, "repeated jumps keep the same scroll position");
     if (workbenchScroller) assert.equal(workbenchScroller.scrollTop, 71, "the surrounding Workbench stays in place");
   }
+});
+
+test("Workbench Sections Grouped and Floating options are independent, remembered, and leave inline alone", async () => {
+  const GROUPED = "codex-linux-acp-sections-grouped-v1";
+  const FLOATING = "codex-linux-acp-sections-floating-v1";
+  const mount = async (storageSeed) => {
+    const env = mountEnvironment({
+      agents: buildRichAgents(), workbenchOpen: true, storageSeed,
+      initialHostLayout: "ledger", initialHostLayoutSource: "file",
+    });
+    await flushMicrotasks();
+    for (const node of [env.composerNode, env.workbenchNode]) node.querySelector('[data-acp-ledger-toggle="expand"]')?.click();
+    await flushMicrotasks();
+    return env;
+  };
+  const links = (node) => Array.from(node.querySelectorAll("[data-acp-ledger-jump]"),
+    (link) => [link.getAttribute("data-acp-ledger-jump"), link.hasAttribute("data-acp-advanced-view")].join(":"));
+  const check = (env, grouped, floating) => {
+    const node = env.workbenchNode;
+    const rail = node.querySelector("[data-acp-ledger-jump-rail]");
+    const scroll = node.querySelector("[data-acp-ledger-scroll]");
+    assert.equal(rail.getAttribute("data-acp-ledger-jump-layout"), grouped ? "grouped" : "flat");
+    assert.equal(node.querySelectorAll("[data-acp-ledger-jump-group]").length > 0, grouped);
+    assert.equal(node.querySelectorAll("[data-acp-ledger-jump-rail]").length, 1);
+    assert.equal(rail.parentNode === node.querySelector("[data-acp-ledger-head]"), floating);
+    assert.equal(scroll.children[0] === rail, !floating);
+    assert.equal(node.querySelector('[data-acp-ledger-jump-option="grouped"]').checked, grouped);
+    assert.equal(node.querySelector('[data-acp-ledger-jump-option="floating"]').checked, floating);
+    const inline = env.composerNode.querySelector("[data-acp-ledger-jump-rail]");
+    assert.equal(inline.getAttribute("data-acp-ledger-jump-layout"), "flat");
+    assert.equal(inline.parentNode, env.composerNode.querySelector("[data-acp-ledger-head]"));
+    assert.equal(env.composerNode.querySelector("[data-acp-ledger-jump-option]"), null);
+  };
+  const toggle = async (env, name) => {
+    const input = env.workbenchNode.querySelector(`[data-acp-ledger-jump-option="${name}"]`);
+    input.focus();
+    input.click();
+    await flushMicrotasks();
+    assert.equal(env.ui.document.activeElement,
+      env.workbenchNode.querySelector(`[data-acp-ledger-jump-option="${name}"]`), "focus stays on the option");
+  };
+
+  const env = await mount({});
+  check(env, false, true);
+  assert.deepEqual(links(env.workbenchNode), links(env.composerNode), "ungrouped reuses the inline order and filtering");
+  const allLinks = links(env.workbenchNode).sort();
+  await toggle(env, "grouped");
+  check(env, true, true);
+  assert.deepEqual(links(env.workbenchNode).sort(), allLinks, "grouping keeps every link and its view filter");
+  await toggle(env, "floating");
+  check(env, true, false);
+  assert.equal(env.workbenchNode.querySelector("[data-acp-ledger-scroll]").scrollTop, 0);
+  env.workbenchNode.querySelector('[data-acp-ledger-jump="status"]').click();
+  assert.equal(env.workbenchNode.querySelector('[data-acp-ledger-jump="status"]').getAttribute("aria-current"), "true");
+  await toggle(env, "grouped");
+  check(env, false, false);
+  assert.equal(env.storage.getItem(GROUPED), "false");
+  assert.equal(env.storage.getItem(FLOATING), "false");
+
+  check(await mount({ [GROUPED]: "true" }), true, true);
+  check(await mount({ [FLOATING]: "false" }), false, false);
+  const synced = await mount({});
+  synced.ui.dispatchWindow({ type: "storage", key: GROUPED, newValue: "true" });
+  await flushMicrotasks();
+  check(synced, true, true);
 });
 
 test("ACP status is first when ACP availability is absent", async () => {

@@ -60,7 +60,7 @@ Each heading gives the `agents.json` kind.
 
 - Uses the installed `agy` CLI when it supports ACP over stdio. Otherwise it
   uses `agy_acp_server.par` with `localharness_external` in the same directory.
-- Tested: server `1.5.2`, CLI `1.5.22`.
+- Tested: server `1.5.2`, CLI `1.5.24`.
 - Download server `1.5.2` for [Linux x86-64](https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-x86_64.zip)
   or [Linux arm64](https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-arm64.zip).
   Verify the published SHA-256 for your archive, extract both files into one
@@ -198,11 +198,11 @@ npm install --global pi-acp@0.0.35
 ### Qwen Code: `qwen-code`
 
 - Needs `qwen`. ACP support is part of the CLI.
-- Tested: CLI `0.29.3`.
+- Tested: CLI `0.29.4`.
 - Vendor: [Qwen Code](https://github.com/QwenLM/qwen-code).
 
 ```bash
-npm install --global @qwen-code/qwen-code@0.29.3
+npm install --global @qwen-code/qwen-code@0.29.4
 ```
 
 ### Mistral Vibe: `vibe`

@@ -167,6 +167,11 @@ test('AGY detects CLI ACP support and signs in the exact CLI profile for each ac
     await writeFile(cli, '#!/bin/sh\nif [ "$1" = acp ]; then printf "Usage: terminal-agy acp [flags]\\n --stdio\\n" >&2; else printf "1.5.9\\n"; fi\n', { mode: 0o755 });
     const updated = await runtime.nativeRuntimeIdentity();
     assert.notEqual(updated.runtimeRevision, identity.runtimeRevision, 'changing the CLI changes the bound runtime identity');
+    const followed = await runtime.trustedHostRuntimeDescriptor({ fresh: true });
+    assert.equal(followed.ok, true, followed.reason);
+    assert.notEqual(followed.descriptor.runtimeDigest, descriptor.descriptor.runtimeDigest);
+    assert.match(followed.descriptor.updateAnchor, /^[a-f0-9]{64}$/);
+    assert.equal(followed.descriptor.updateAnchor, descriptor.descriptor.updateAnchor, 'a CLI-only rewrite keeps the update identity');
   } finally { await runtime.shutdown(); }
 });
 

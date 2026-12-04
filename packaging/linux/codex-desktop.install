@@ -25,15 +25,12 @@ codex_desktop_post_transaction_common() {
 post_install() {
     codex_desktop_post_transaction_common
     if [ -f "$SERVICE_HELPER" ]; then
-        codex_ensure_user_service_running || true
+        codex_start_enabled_user_service || true
     fi
 }
 
 post_upgrade() {
-    codex_desktop_post_transaction_common
-    if [ -f "$SERVICE_HELPER" ]; then
-        codex_start_enabled_user_service || true
-    fi
+    post_install
 }
 
 pre_remove() {

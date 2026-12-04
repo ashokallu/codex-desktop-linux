@@ -133,9 +133,10 @@ user-authored plugins.
 
 ## Updates
 
-The Rust updater polls signed metadata, downloads into a
+When enabled, the Rust updater polls signed upstream metadata, downloads into a
 version/architecture/SHA cache, and builds a native package in the configured
-workspace with the minimal packaged update-builder. After the managed app exits,
+workspace using its packaged Rosterloom build inputs. New Rosterloom source
+revisions arrive through tagged releases. After the managed app exits,
 it authorizes the package manager through `pkexec`, using a durable transaction
 and command-owner identity to reconcile interrupted installs. Package-manager
 failure can leave partial changes; this is distinct from the atomic sibling

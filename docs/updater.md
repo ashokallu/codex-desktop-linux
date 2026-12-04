@@ -13,6 +13,21 @@ The Debian package installs `/usr/bin/rosterloom-update-manager` and the
 and cache root. Its rebuild sources live in `/opt/rosterloom/update-builder`.
 An update or rollback must identify its Debian input package as `rosterloom`.
 
+The service stays off on a fresh install. To opt in for your account, run
+`systemctl --user enable --now rosterloom-update-manager.service`. Package
+upgrades respect each user's existing service enablement.
+
+## Which updates the service handles
+
+The service rebuilds your installed Rosterloom revision with a newer signed
+OpenAI ChatGPT desktop runtime. For Rosterloom features and fixes, follow
+the [tagged source upgrade steps](build-ubuntu-24.04.md#upgrade-rosterloom).
+
+Signature checks establish where the upstream package came from. The build
+rejects known incompatibilities, including enabled feature patch drift. A
+successful build can still have launch or feature regressions. Keep the last
+working package available and verify the features you use after an update.
+
 ## Release discovery
 
 The service verifies OpenAI's signed stable `InRelease`, the digest of the
@@ -115,12 +130,19 @@ rosterloom-update-manager rollback
 - `rollback` installs the immediately previous retained managed package and
   blocks the rejected candidate tuple from immediate reinstallation.
 
-The service is controlled with:
+After installing a package that includes the updater, manage the service for
+your account with:
 
 ```bash
+# Turn on background updates.
 systemctl --user enable --now rosterloom-update-manager.service
+
+# Inspect the service and its logs.
 systemctl --user status rosterloom-update-manager.service --no-pager
 journalctl --user -u rosterloom-update-manager.service
+
+# Turn off background updates.
+systemctl --user disable --now rosterloom-update-manager.service
 ```
 
 To trigger one foreground daemon pass while debugging, stop the service and

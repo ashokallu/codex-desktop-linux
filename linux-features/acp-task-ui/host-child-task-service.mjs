@@ -28,7 +28,7 @@ import { createHostDiagnostics, DIAGNOSTIC_OPERATIONS } from './host-diagnostics
 import { createLocalHostDiagnosticsBroker } from './host-diagnostics-broker.mjs';
 import { createTrustedHostRoutes, createTrustedHostSelection,
   describeEffectiveAccess, trustedWorkspaceIdentity, assertTrustedWorkspaceIdentity, TRUSTED_HOST_LAUNCH_HOLD,
-  TRUSTED_HOST_LAUNCH_READY } from './host-trusted-host-access.mjs';
+  TRUSTED_HOST_LAUNCH_READY, isTrustedHostRuntimeUpdate, isTrustedHostSuccessor, succeedTrustedHostSelection } from './host-trusted-host-access.mjs';
 import { assertAssignedFolderRoute, assignedFolderMountArgs, verifyAssignedFolderForLaunch,
   validateAssignedFolder, writableWorkspaceProof } from './host-assigned-folder.mjs';
 import { isTrustedHostScopeReceipt, trustedHostBindingDigest, trustedHostUnboundScopeDigest,
@@ -1523,6 +1523,8 @@ function normalizeAdapter(descriptor) {
     forkSession: typeof descriptor.forkSession === "function" ? descriptor.forkSession : null,
     loadSession: typeof descriptor.loadSession === "function" ? descriptor.loadSession : null,
     sendMessage: descriptor.sendMessage,
+    liveHostRuntime: typeof descriptor.liveHostRuntime === "function" ? descriptor.liveHostRuntime : null,
+    installedHostRuntime: typeof descriptor.installedHostRuntime === "function" ? descriptor.installedHostRuntime : null,
     // Optional real in-flight steering seam. ACP v1 session/prompt is one
     // turn per session and exposes no interleaving primitive, so an adapter
     // must affirmatively provide this method for the same-turn path. Without
@@ -2025,9 +2027,10 @@ export function createAcpChildTaskHost(options = {}) {
     const projectProblem = await projectAgentsProblem(request.projectRoot ?? childProjectRoot ??
       request.isolatedWorktreeSource?.checkoutPath, [adapter.kind]);
     if (projectProblem) throw Object.assign(new Error(projectProblem), { code: 'project_agent_unavailable' });
-    assertPromptRouteNotPaused(adapter, request);
     const readinessRefusal = request.childId === null ? null :
-      liveReadinessRefusal(adapter, request.agentConfig?.runtimeRevision);
+      liveReadinessRefusal(adapter, request.agentConfig?.runtimeRevision, request.childId, request.trustedHostSelection) &&
+      await followUpReadinessRefusal(adapter, request.childId, request.agentConfig?.runtimeRevision, request);
+    assertPromptRouteNotPaused(adapter, request);
     if (readinessRefusal) throw Object.assign(new Error(readinessRefusal.reason),
       { code: 'ACP_SESSION_ADMISSION_REVOKED' });
     if (derivedGrantStillCurrent(request) !== true) {
@@ -4812,7 +4815,8 @@ export function createAcpChildTaskHost(options = {}) {
           { childId: child.childId, code: "direct_branch_ack_required", delivery: "not-dispatched" });
       }
       await appendFollowUpPrompt(child.childId, messageId, request);
-      const readinessRefusal = liveReadinessRefusal(adapter, child.runtimeRevision);
+      const readinessRefusal = liveReadinessRefusal(adapter, child.runtimeRevision, child.childId, request.trustedHostSelection) &&
+        await followUpReadinessRefusal(adapter, child.childId, child.runtimeRevision, request);
       if (readinessRefusal) {
         await failQueuedFollowUp(item, readinessRefusal.reason, "not-dispatched");
         return fail(readinessRefusal.reason, { childId: child.childId, messageId,
@@ -5048,7 +5052,8 @@ export function createAcpChildTaskHost(options = {}) {
       return fail("the bound ACP session is not live in this app run; the follow-up was not queued",
         { status: child.status, code: "session_not_live" });
     }
-    const readinessRefusal = liveReadinessRefusal(adapter, child.runtimeRevision);
+    const readinessRefusal = liveReadinessRefusal(adapter, child.runtimeRevision, child.childId, request.trustedHostSelection) &&
+        await followUpReadinessRefusal(adapter, child.childId, child.runtimeRevision, request);
     if (readinessRefusal) return fail(readinessRefusal.reason,
       { childId, code: "follow_up_admission_unavailable", delivery: "not-dispatched" });
     const limit = serializedPromptExceeds(request.message);
@@ -9524,6 +9529,10 @@ export function createAcpChildTaskHost(options = {}) {
       throw new Error('trusted-host current grant does not match the session');
     }
     const selection = trustedHostForConfig(grant, config);
+    if (selection && isTrustedHostSuccessor(activeRequest.trustedHostSelection, selection)) {
+      activeRequest.trustedHostSelection.assertCurrent();
+      return activeRequest.trustedHostSelection;
+    }
     if (!selection || activeRequest.trustedHostSelection !== selection)
       throw new Error('trusted-host access is not selected for the current prompt');
     return selection;
@@ -10130,7 +10139,53 @@ export function createAcpChildTaskHost(options = {}) {
   // current catalog; the marker is bound to the exact turn-grant generation and
   // the adopted revisions, and every other granted config field must still
   // match exactly (no substitution).
+  // A new launch may follow an in-place update when the adapter proves both
+  // revisions belong to the same trusted route and the grant still names the
+  // exact tuple and scope. Existing sessions keep their own selection.
+  async function followTrustedHostRuntimeUpdate(request, adapter, readiness, { refreshRoute }) {
+    const parent = request.trustedHostSelection;
+    const { routeId, runtimeDigest } = parent.snapshot();
+    if (trustedHostRoutes.runtime(routeId, runtimeDigest)?.updateAnchor == null) return null;
+    const grantKey = `${request.parentTaskId}\u0000${request.originTurnId}`;
+    const configKey = JSON.stringify([request.agentKind, request.agentConfig.modelId, request.agentConfig.effortId]);
+    const grantHolds = () => {
+      const grant = turnGrants.get(grantKey);
+      const selected = grant?.agentConfigs.get(configKey);
+      return selected !== undefined && JSON.stringify(selected) === JSON.stringify(request.agentConfig) &&
+        trustedHostForConfig(grant, selected) === request.trustedHostSelection && codexDispatchAllowed(request)
+        ? selected : null;
+    };
+    if (grantHolds() === null) return null;
+    const refuse = reason => fail(`${adapter.label ?? adapter.kind} changed on disk and this grant cannot safely follow it (${reason}); ` +
+      "refresh the agent's models and grant it again; no provider call was made",
+    { code: adapter.kind === "agy" ? "agy_runtime_rollover_refused" : "runtime_rollover_refused",
+      delivery: "not-dispatched", reason });
+    try {
+      const refreshed = refreshRoute
+        ? await options.refreshTrustedHostRouteForModel?.(adapter.kind, request.projectRoot ?? undefined) : null;
+      if (refreshed?.ok === false) return refuse("route-verification-failed");
+    } catch { return refuse("route-verification-failed"); }
+    const selected = grantHolds();
+    if (selected === null) return refuse("current-grant-mismatch");
+    const successor = succeedTrustedHostSelection({ selection: parent, routes: trustedHostRoutes,
+      fromRevision: selected.runtimeRevision, toRevision: readiness.runtimeRevision });
+    if (!successor.ok) return refuse(successor.reason);
+    request.trustedHostSelection = successor.selection;
+    request.agentConfig = { ...request.agentConfig,
+      catalogRevision: readiness.catalogRevision, runtimeRevision: readiness.runtimeRevision };
+    request.runtimeRollover = Object.freeze({ grantKey, parent, selection: successor.selection,
+      from: JSON.stringify(selected), to: JSON.stringify(request.agentConfig) });
+    return null;
+  }
+
   function grantedConfigMatchesAdoptedRuntime(request, selected, key) {
+    const rollover = request.runtimeRollover;
+    if (rollover !== undefined) {
+      // Queued delivery rebinds to the grant's own selection, the successor's parent.
+      return rollover.grantKey === key &&
+        (request.trustedHostSelection === rollover.selection || request.trustedHostSelection === rollover.parent) &&
+        JSON.stringify(selected) === rollover.from && JSON.stringify(request.agentConfig) === rollover.to;
+    }
     if (request.resumeChildId == null || selected == null ||
         request.agentConfig === null || typeof request.agentConfig !== "object") return false;
     if (request.adoptedGrantKey !== key) return false;
@@ -10370,11 +10425,65 @@ export function createAcpChildTaskHost(options = {}) {
   // expensive CLI probe again, while all live grant/pause/target/session
   // checks still run at dispatch. A missing or mismatched snapshot falls back
   // to the fresh adapter check.
-  function liveReadinessRefusal(adapter, runtimeRevision) {
+  // The exact live process this host holds for a child, when its adapter can
+  // prove what that process was started from.
+  function liveHostRuntime(adapter, childId) {
+    const runtime = childId == null ? null : adapter.liveHostRuntime?.(childId) ?? null;
+    return runtime !== null && liveChildren.get(childId)?.sessionId === runtime.sessionId ? runtime : null;
+  }
+
+  function liveRuntimeUpdateProven(live, observedRevision, requestedRevision, selection) {
+    const from = { routes: trustedHostRoutes, routeId: live.routeId,
+      fromDigest: live.runtimeDigest, fromRevision: live.runtimeRevision };
+    let held = null;
+    try { held = selection?.snapshot() ?? null; } catch { return false; }
+    if (held !== null && held.routeId !== live.routeId) return false;
+    if (!isTrustedHostRuntimeUpdate({ ...from, toRevision: observedRevision })) return false;
+    return requestedRevision === live.runtimeRevision || requestedRevision === observedRevision ||
+      (held !== null && isTrustedHostRuntimeUpdate({ ...from, toDigest: held.runtimeDigest, toRevision: requestedRevision }));
+  }
+
+  // The route is re-verified once when the installed runtime has moved past it.
+  // A failed verification registers nothing, so the retained route survives.
+  async function refreshedLiveRuntimeUpdate(adapter, live, observedRevision, requestedRevision, request) {
+    const proven = () => liveRuntimeUpdateProven(live, observedRevision, requestedRevision, request.trustedHostSelection);
+    if (proven()) return true;
+    try { await options.refreshTrustedHostRouteForModel?.(adapter.kind, request.projectRoot ?? undefined); }
+    catch { return false; }
+    return proven();
+  }
+
+  // Asked before a follow-up is dispatched: a refusal here leaves the live
+  // session usable, while one raised during the send has to be reconciled.
+  async function installedRuntimeRefusal(adapter, childId, runtimeRevision, request) {
+    const live = liveHostRuntime(adapter, childId);
+    if (live === null || adapter.installedHostRuntime == null) return null;
+    let installed = null;
+    try { installed = await adapter.installedHostRuntime(childId); } catch { /* refused below */ }
+    if (installed === live.runtimeRevision || (installed !== null &&
+        await refreshedLiveRuntimeUpdate(adapter, live, installed, runtimeRevision, request))) return null;
+    return { eligible: false, status: "runtime-changed",
+      reason: "the agent's runtime changed and cannot be verified as an update of this live session's runtime; nothing was sent" };
+  }
+
+  async function followUpReadinessRefusal(adapter, childId, runtimeRevision, request) {
+    const refusal = liveReadinessRefusal(adapter, runtimeRevision, childId, request.trustedHostSelection);
+    const live = liveHostRuntime(adapter, childId);
+    const observed = liveReadinessObservations.get(adapter.kind);
+    if (refusal === null || live === null || observed?.eligible !== true) return refusal;
+    return await refreshedLiveRuntimeUpdate(adapter, live, observed.runtimeRevision, runtimeRevision, request)
+      ? null : refusal;
+  }
+
+  function liveReadinessRefusal(adapter, runtimeRevision, childId = null, selection = null) {
     const observed = liveReadinessObservations.get(adapter.kind);
     if (!observed) return null;
     if (observed.eligible !== true) return observed;
-    if (observed.runtimeRevision !== runtimeRevision) return {
+    const live = liveHostRuntime(adapter, childId);
+    if (live !== null && observed.runtimeRevision !== live.runtimeRevision &&
+        liveRuntimeUpdateProven(live, observed.runtimeRevision, runtimeRevision, selection)) return null;
+    if (observed.runtimeRevision !== runtimeRevision ||
+        (live !== null && observed.runtimeRevision !== live.runtimeRevision)) return {
       eligible: false, status: "runtime-changed",
       reason: "the agent's observed runtime identity changed; this session cannot receive a follow-up",
     };
@@ -10395,7 +10504,8 @@ export function createAcpChildTaskHost(options = {}) {
         readiness.runtimeRevision !== request.agentConfig.runtimeRevision ||
         readiness.catalogRevision !== child.catalogRevision ||
         readiness.catalogRevision !== request.agentConfig.catalogRevision) return null;
-    const refusal = liveReadinessRefusal(adapter, readiness.runtimeRevision);
+    const refusal = liveReadinessRefusal(adapter, readiness.runtimeRevision, child.childId, request.trustedHostSelection);
+    if (refusal && liveHostRuntime(adapter, child.childId) !== null) return null;
     if (refusal) return refusal;
     return readiness;
   }
@@ -16983,7 +17093,10 @@ export function createAcpChildTaskHost(options = {}) {
           expectedEpoch: child.worktree.ownerEpoch ?? null,
         });
       }
-      const readinessRefusal = liveReadinessRefusal(adapter, child.runtimeRevision);
+      const readinessRefusal = (liveReadinessRefusal(adapter, child.runtimeRevision, child.childId, request.trustedHostSelection) &&
+        await followUpReadinessRefusal(adapter, child.childId, child.runtimeRevision, request)) ??
+        (liveHostRuntime(adapter, child.childId) &&
+        await installedRuntimeRefusal(adapter, child.childId, request.agentConfig?.runtimeRevision, request));
       if (readinessRefusal) {
         await recordFailedActivity(child.childId, messageId);
         return fail(readinessRefusal.reason, { childId: child.childId, messageId,
@@ -17106,6 +17219,11 @@ export function createAcpChildTaskHost(options = {}) {
       const promptWriteStartedAt = Date.now();
       operation = adapter.sendMessage({
         childId: child.childId,
+        verifyRuntimeUpdate: async observedRevision => {
+          const live = liveHostRuntime(adapter, child.childId);
+          return live !== null && refreshedLiveRuntimeUpdate(adapter, live, observedRevision,
+            request.agentConfig?.runtimeRevision, request);
+        },
         parentTaskId: child.parentTaskId,
         sessionId: binding.sessionId,
         connectionId: binding.connectionId ?? null,
@@ -21059,6 +21177,20 @@ export function createAcpChildTaskHost(options = {}) {
     // current readiness and revision checks below.
     if (!readiness.eligible || readiness.modelDiscoveryRequired === true) {
       return fail(readiness.reason ?? `ACP agent '${adapter.kind}' is not currently ready`);
+    }
+    // New launches, and follow-ups to a session already started on the updated
+    // runtime. A session started before the update never matches here.
+    if (request.actor === "codex" &&
+        (continuedChild === null ? request.childId === null
+          : continuedChild.runtimeRevision === readiness.runtimeRevision) &&
+        request.resumeChildId === null && request.reopenChildId === null &&
+        !request.autopilotCapability && request.trustedHostSelection != null &&
+        readiness.runtimeRevision !== request.agentConfig.runtimeRevision &&
+        selectionReadinessRefusal(adapter, request, readiness,
+          { allowRuntimeChange: true, allowCatalogChange: true }) === null) {
+      const rolloverError = await followTrustedHostRuntimeUpdate(request, adapter, readiness,
+        { refreshRoute: continuedChild === null });
+      if (rolloverError !== null) return rolloverError;
     }
     if (continuedChild === null) {
       // An owner-panel or Codex-tool resume may adopt changed catalog/runtime

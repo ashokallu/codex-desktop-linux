@@ -115,11 +115,11 @@ that allows `/opt/rosterloom/ChatGPT` to create user namespaces for the
 Chromium sandbox. Finish `make build-app` and record the helpers first. Then
 choose how to handle updates.
 
-- **Manual updates.** Run `make deb PACKAGE_WITH_UPDATER=0` to omit the updater.
-- **Default package.** Run `make deb` with Cargo and rustc available. On a
-  fresh install, the package can enable and start the updater service for
-  eligible logged-in users. It checks signed upstream metadata. Replacing
-  the installed package requires authorization after the app exits.
+- **Default package.** Run `make deb` with Cargo and rustc available. The
+  updater is included and stays off on a fresh install. To opt in, run
+  `systemctl --user enable --now rosterloom-update-manager.service`.
+- **Package without the updater.** Run `make deb PACKAGE_WITH_UPDATER=0`.
+  [How the updater works](docs/updater.md)
 
 On amd64 the output is `dist/rosterloom_<version>_amd64.deb`. To install, use shell completion
 after `sudo apt install ./dist/` to select the exact file you just built.
@@ -189,11 +189,14 @@ account or machine identifier, prompts, or project content.
 
 ## Updates
 
-If you installed the native package with its updater, run
-`rosterloom-update-manager status` to inspect its state. It can build an update
-while the app is running. After the app exits, it requests authorization to
-install the replacement package. For a checkout build, rebuild from source.
-[Updater guide](docs/updater.md)
+- **New Rosterloom features and fixes.** Build the new tagged version from
+  [GitHub Releases](https://github.com/ashokallu/rosterloom/releases) and install
+  the resulting local `.deb`. [Upgrade steps](docs/build-ubuntu-24.04.md#upgrade-rosterloom)
+- **New OpenAI ChatGPT desktop runtime.** The optional updater rebuilds your
+  installed Rosterloom revision with the newer signed runtime. It stays off
+  on fresh installs. The updater's package checks cover signatures and known
+  build incompatibilities. Runtime features still need launch and smoke tests.
+  [Updater controls and rollback](docs/updater.md)
 
 ## Uninstall
 

@@ -9,6 +9,45 @@ const test = require("node:test");
 
 const repoRoot = path.resolve(__dirname, "../..");
 
+test("native package hooks start only an enabled updater", () => {
+  const packaging = path.join(repoRoot, "packaging/linux");
+  for (const name of [
+    "codex-update-manager.postinst",
+    "codex-desktop.spec",
+    "codex-desktop.install",
+  ]) {
+    const hook = fs.readFileSync(path.join(packaging, name), "utf8");
+    assert.match(hook, /codex_start_enabled_user_service \|\| true/, name);
+    assert.doesNotMatch(hook, /codex_ensure_user_service_running|enable --now/, name);
+  }
+
+  const helper = path.join(packaging, "codex-update-manager-user-service.sh");
+  const script = [
+    'set -eu',
+    '. "$1"',
+    'codex_run_systemctl_user() {',
+    '    printf "%s\\n" "$4"',
+    '    case "$4" in',
+    '        is-active) [ "$UPDATER_STATE" = active ] ;;',
+    '        is-enabled) [ "$UPDATER_STATE" = enabled ] ;;',
+    '    esac',
+    '}',
+    'codex_start_one_enabled_user_service user /run/user/1000 bus',
+  ].join("\n");
+
+  for (const [state, expected] of [
+    ["disabled", ["daemon-reload", "is-active", "is-enabled"]],
+    ["enabled", ["daemon-reload", "is-active", "is-enabled", "start"]],
+    ["active", ["daemon-reload", "is-active"]],
+  ]) {
+    const output = childProcess.execFileSync("sh", ["-c", script, "sh", helper], {
+      encoding: "utf8",
+      env: { ...process.env, UPDATER_STATE: state },
+    });
+    assert.deepEqual(output.trimEnd().split("\n"), expected, state);
+  }
+});
+
 function runPackageCommon(script, appDir, sourceRoot = repoRoot, env = process.env) {
   return childProcess.execFileSync("bash", ["-c", [
     "set -euo pipefail",

@@ -622,8 +622,8 @@ function codexLinuxStatsBarRuntimeSource() {
     "background:color-mix(in srgb,CanvasText 4%,Canvas);}" +
     "." + "codex-linux-stats-bar .rail-cell{flex:1 1 0;display:flex;flex-direction:column;justify-content:flex-start;gap:3px;min-width:0;}" +
     ".codex-linux-stats-bar [data-cell=cache]{flex:.75 1 0;}" +
-    ".codex-linux-stats-bar [data-cell=tokens]{flex:2.2 1 0;}" +
-    ".codex-linux-stats-bar [data-cell=execution]{flex:2.45 1 0;}" +
+    ".codex-linux-stats-bar [data-cell=tokens]{flex:2.55 1 0;}" +
+    ".codex-linux-stats-bar [data-cell=execution]{flex:2.1 1 0;}" +
     ".codex-linux-stats-bar [data-cell=pace]{flex:.8 1 0;}" +
     "." + "codex-linux-stats-bar .rail-row{display:flex;flex-wrap:wrap;align-items:baseline;row-gap:2px;}" +
     "." + "codex-linux-stats-bar .rail-fig{display:inline-flex;flex-wrap:nowrap;align-items:baseline;max-width:100%;}" +

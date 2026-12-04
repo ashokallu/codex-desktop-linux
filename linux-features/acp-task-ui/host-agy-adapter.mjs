@@ -35,6 +35,18 @@ export const AGY_MODE_CONFIG_ID = "mode";
 export const AGY_MODEL_CONFIG_ID = "model";
 export const AGY_THINKING_CONFIG_ID = "thinking_level";
 const AGY_DEFAULT_EFFORT = 'default';
+const SAFE_TRUSTED_HOST_LAUNCH_REASONS = new Set([
+  "agy-runtime-changed-refresh-routes",
+  "command-digest-mismatch",
+  "host-scope-preparation-failed",
+  "route-mismatch",
+  "route-unavailable",
+  "runtime-digest-changed",
+  "runtime-digest-mismatch",
+  "runtime-identity-changed",
+  "selection-expired",
+  "workspace-identity-changed",
+]);
 // The vendor's own gate: prompt before edits and execution. Never a read-only
 // guarantee by itself, and never `auto_edit` or `yolo`.
 export const AGY_PERMISSION_PROMPT_MODE = "default";
@@ -860,7 +872,7 @@ export async function createAgyReadOnlyAdapter({ featureDir, coreDir = path.join
   const verifiedProof = (proof) => proof && proof.eligible && proof.runtimeIdentityVerified === true &&
     proof.confinementVerified === true && /^[a-f0-9]{64}$/.test(proof.runtimeRevision ?? '') ? proof : null;
 
-  async function runtimeProof({ fresh, acceptChanged = false, hostAccess = null }) {
+  async function runtimeProof({ fresh, acceptChanged = false, hostAccess = null, observeOnly = false }) {
     const observed = await verifyRuntime({ fresh });
     if (hostAccess !== null && observed?.cliPath && observed.runtimeIdentityVerified && observed.confinementVerified &&
         !(hostAccess ? observed.trustedHostReady : observed.egressVerified)) {
@@ -870,6 +882,7 @@ export async function createAgyReadOnlyAdapter({ featureDir, coreDir = path.join
     }
     const proof = verifiedProof(observed);
     if (!proof) return null;
+    if (observeOnly) return proof;
     if (proof.runtimeRevision !== runtimeRevision) {
       if (!acceptChanged) return null;
       runtimeRevision = proof.runtimeRevision;
@@ -1022,9 +1035,15 @@ export async function createAgyReadOnlyAdapter({ featureDir, coreDir = path.join
       launched.hostAccess.writeHost === true && launched.hostAccess.runHostCommands === true;
     if ((hostAccess ? !hostStarted : !launched?.confined || launched?.networkAvailable !== true) ||
         typeof launched?.transport?.reap !== "function") {
-      try { await launched.transport?.reap?.({ allowEscalated: true }); } catch {}
-      throw new Error(hostAccess ? "Antigravity transport did not confirm trusted host access" :
-        "Antigravity transport was not confined with provider access");
+      try { await launched?.transport?.reap?.({ allowEscalated: true }); } catch {}
+      if (hostAccess) {
+        // The launcher detail can contain paths or process output. Surface only known reason codes.
+        const launchReason = SAFE_TRUSTED_HOST_LAUNCH_REASONS.has(launched?.reason) ? launched.reason : null;
+        const suffix = launchReason === null ? "" : `: ${launchReason}`;
+        throw Object.assign(new Error(`Antigravity transport did not confirm trusted host access${suffix}`),
+          { code: "AGY_TRUSTED_HOST_LAUNCH_REFUSED", launchReason });
+      }
+      throw new Error("Antigravity transport was not confined with provider access");
     }
     if (hostAccess) {
       try {
@@ -1213,6 +1232,11 @@ export async function createAgyReadOnlyAdapter({ featureDir, coreDir = path.join
       sessions.set(childId, { core, transport: launched.transport, jobId: job.jobId,
         assignment: sessionAssignment, assignmentHolder,
         accessMode: hostAccess ? "trusted-full-host" : null,
+        // What this process was started from; never rewritten while it lives.
+        launchedRuntime: hostAccess && typeof trustedHost.selection?.snapshot === "function"
+          ? Object.freeze({ runtimeRevision: proof.runtimeRevision,
+            routeId: trustedHost.selection.snapshot().routeId,
+            runtimeDigest: trustedHost.selection.snapshot().runtimeDigest }) : null,
         assertTargetCurrent: hostAccess ? assertTargetCurrent : null,
         currentCheckoutProof: targetMode === 'current-branch' ? checkoutWriterProof : null,
         // The artifact locator for this child's measurement. It is built once
@@ -1275,7 +1299,7 @@ export async function createAgyReadOnlyAdapter({ featureDir, coreDir = path.join
     return { wireReleased, complete: wireReleased && cleaned, reconciled: cleaned };
   }
 
-  async function sendMessage({ childId, sessionId, jobId, text, onLocalWrite, verifyCurrentCheckout, assertPromptRouteNotPaused, captureUsageArtifact }) {
+  async function sendMessage({ childId, sessionId, jobId, text, onLocalWrite, verifyCurrentCheckout, assertPromptRouteNotPaused, captureUsageArtifact, verifyRuntimeUpdate = null }) {
     const session = sessions.get(childId);
     if (shuttingDown || !session || session.sessionId !== sessionId || session.jobId !== jobId ||
         session.turnSettled || session.cancelIntent) {
@@ -1284,7 +1308,15 @@ export async function createAgyReadOnlyAdapter({ featureDir, coreDir = path.join
     session.cancelResolution = null;
     const operation = (async () => {
       try {
-        if (!await runtimeProof({ fresh: false, hostAccess: session.accessMode === "trusted-full-host" })) throw new Error("Antigravity runtime changed before prompt");
+        const hostAccess = session.accessMode === "trusted-full-host";
+        const launched = session.launchedRuntime;
+        const installed = launched === null || verifyRuntimeUpdate === null ? null
+          : await runtimeProof({ fresh: false, hostAccess, observeOnly: true });
+        // A process started before an in-place update continues only with the
+        // host's proof that the installed runtime is that update of its route.
+        if (installed !== null && installed.runtimeRevision !== launched.runtimeRevision
+          ? await verifyRuntimeUpdate(installed.runtimeRevision) !== true
+          : !await runtimeProof({ fresh: false, hostAccess })) throw new Error("Antigravity runtime changed before prompt");
         const observed = session.core.observe(jobId);
         const effortMatches = session.effortConfigId === null
           ? thinkingSelector(observed) === null
@@ -1513,5 +1545,14 @@ export async function createAgyReadOnlyAdapter({ featureDir, coreDir = path.join
       ? ["read-only", "isolated-worktree", "current-branch"] : [],
     readOnlyRole: runtimeRole, readinessCheck, discoverModelOptions, resolveTarget,
     createSession, resumeSession, sendMessage, cancel, shutdown,
+    liveHostRuntime: childId => {
+      const session = sessions.get(childId);
+      return !shuttingDown && session?.launchedRuntime && !session.cancelIntent
+        ? { sessionId: session.sessionId, ...session.launchedRuntime } : null;
+    },
+    // The runtime revision installed now, for a host-access session; null
+    // when it cannot be verified. Observing never adopts it.
+    installedHostRuntime: async childId => !sessions.get(childId)?.launchedRuntime ? null
+      : (await runtimeProof({ fresh: false, hostAccess: true, observeOnly: true }))?.runtimeRevision ?? null,
     modeConfigId: AGY_MODE_CONFIG_ID });
 }

@@ -984,6 +984,54 @@ test("catalog command refuses to overwrite an existing output or follow a symlin
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test("Desktop startup policy uses the official CLI independently of provider routing", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "startup-policy-cli-"));
+  try {
+    const app = path.join(root, "app");
+    const provider = path.join(app, ".codex-linux/features/desktop-custom-providers");
+    const decisions = path.join(app, ".codex-linux/features/structured-user-decisions");
+    const resources = path.join(app, "resources");
+    const home = path.join(root, "home");
+    for (const directory of [provider, decisions, resources, home]) {
+      fs.mkdirSync(directory, { recursive: true });
+    }
+    const wrapper = path.join(provider, "codex-desktop-provider.sh");
+    fs.copyFileSync(path.join(__dirname, "codex-desktop-provider.sh"), wrapper);
+    fs.chmodSync(wrapper, 0o755);
+    const bundled = path.join(resources, "codex");
+    const upstream = path.join(decisions, "codex.upstream");
+    fs.writeFileSync(bundled, "#!/bin/bash\nprintf 'composed\\n'\n", { mode: 0o755 });
+    fs.writeFileSync(upstream, "#!/bin/bash\nprintf 'official\\n'; printf '%s\\n' \"$@\"\n", { mode: 0o755 });
+    const run = (args, env) => spawnSync(wrapper, args, {
+      env: { PATH: "/usr/bin:/bin", HOME: home, ...env },
+      encoding: "utf8",
+    });
+
+    const desktop = { CODEX_LINUX_APP_DIR: app, CODEX_STRUCTURED_USER_DECISIONS_ENABLED: "1" };
+    fs.mkdirSync(path.join(home, ".codex"));
+    fs.writeFileSync(path.join(home, ".codex/desktop-model-providers.json"), "{}");
+    for (const args of [
+      ["app-server", "--analytics-default-enabled", "--startup-oauth", "--startup-client-info", "{}"],
+      ["app-server", "--print-startup-config", "--startup-sign-out"],
+    ]) {
+      for (const env of [desktop, {}]) {
+        const result = run(args, env);
+        assert.equal(result.status, 0);
+        assert.deepEqual(result.stdout.trimEnd().split("\n"), ["official", ...args]);
+      }
+    }
+    const normal = run(["app-server", "--stdio"], {});
+    assert.equal(normal.stdout.trim(), "composed");
+
+    fs.unlinkSync(upstream);
+    assert.equal(run(["app-server", "--startup-oauth"], desktop).status, 69);
+    const withoutComposition = run(["app-server", "--startup-oauth"], {});
+    assert.equal(withoutComposition.stdout.trim(), "composed");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("Desktop wrapper scopes its catalog override and leaves shared auth and shell CLI intact", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-provider-test-"));
   try {

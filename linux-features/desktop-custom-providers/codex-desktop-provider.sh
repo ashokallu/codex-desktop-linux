@@ -14,20 +14,52 @@ set +x
 if [[ -z "${CODEX_LINUX_APP_DIR+set}" ]]; then
   wrapper_dir="$(cd -P -- "${BASH_SOURCE[0]%/*}" 2>/dev/null && pwd -P)" || wrapper_dir=
   app_dir="${wrapper_dir%/.codex-linux/features/desktop-custom-providers}"
-  cli="$app_dir/resources/codex"
-  if [[ -z "$wrapper_dir" || "$app_dir" == "$wrapper_dir" || "$app_dir" != /* || ! -x "$cli" ]]; then
+  if [[ -z "$wrapper_dir" || "$app_dir" == "$wrapper_dir" || "$app_dir" != /* ]]; then
     printf 'Desktop custom providers cannot locate the bundled Codex CLI\n' >&2
     exit 69
   fi
-  exec "$cli" "$@"
+else
+  app_dir="${CODEX_LINUX_APP_DIR:?CODEX_LINUX_APP_DIR is required}"
 fi
-: "${CODEX_LINUX_APP_DIR:?CODEX_LINUX_APP_DIR is required}"
-: "${HOME:?HOME is required}"
-cli="$CODEX_LINUX_APP_DIR/resources/codex"
+cli="$app_dir/resources/codex"
 if [[ ! -x "$cli" ]]; then
   printf 'Desktop custom providers cannot execute the bundled Codex CLI\n' >&2
   exit 69
 fi
+
+# Startup policy belongs to the CLI shipped with this Desktop version. The
+# composed helper can lag its startup protocol while serving normal sessions.
+# Start these commands before catalog refresh or provider credentials.
+app_server=0
+skip_value=0
+for argument in "$@"; do
+  if (( skip_value )); then
+    skip_value=0
+    continue
+  fi
+  case "$argument" in
+    --) break ;;
+    -c|--config|--startup-client-info) skip_value=1 ;;
+    app-server) app_server=1 ;;
+    --startup-oauth|--print-startup-config|--startup-sign-out)
+      (( app_server )) || continue
+      upstream="$app_dir/.codex-linux/features/structured-user-decisions/codex.upstream"
+      if [[ -e "$upstream" || -L "$upstream" || ${CODEX_STRUCTURED_USER_DECISIONS_ENABLED:-} == 1 ]]; then
+        if [[ ! -f "$upstream" || -L "$upstream" || ! -x "$upstream" ]]; then
+          printf 'Desktop startup policy requires the executable saved OpenAI CLI\n' >&2
+          exit 69
+        fi
+        cli="$upstream"
+      fi
+      exec "$cli" "$@"
+      ;;
+  esac
+done
+
+if [[ -z "${CODEX_LINUX_APP_DIR+set}" ]]; then
+  exec "$cli" "$@"
+fi
+: "${HOME:?HOME is required}"
 catalog="${CODEX_HOME:-$HOME/.codex}/desktop-models.json"
 routing="${CODEX_HOME:-$HOME/.codex}/desktop-model-providers.json"
 app_id="${CODEX_LINUX_APP_ID:-rosterloom}"

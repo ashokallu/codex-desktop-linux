@@ -28,13 +28,15 @@ const {
   settingsEntryRoutingContract,
 } = require("./settings-context-binding.js");
 const {
-  applyLinuxComputerUseAvatarCursorBridgePatch,
   applyLinuxComputerUseDesktopContextMarkerPatch,
   applyLinuxComputerUseFeaturePatch,
   applyLinuxComputerUseHostPlatformPatch,
   matchesLinuxComputerUseDesktopContextContract,
   matchesLinuxComputerUseHostPlatformContract,
 } = require("../../scripts/patches/impl/computer-use.js");
+const {
+  applyLinuxComputerUseAvatarCursorBridgePatch,
+} = require("./avatar-cursor.js");
 
 const {
   NATIVE_SETTINGS_VISIBILITY_NEEDLES,

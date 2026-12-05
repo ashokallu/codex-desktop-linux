@@ -110,12 +110,12 @@ test("renderer-ui descriptors keep the notification tap and the Tasks-panel head
 
 const DRAFT_SUBMIT_CHUNK = [
   "export const __rspack_esm_ids=[11];export const __webpack_modules__={abc(e,t,n){",
-  "let create=async(k,o,options)=>{let target={threadCreationHostId:o.host},a=null,b=null,result;",
+  "let create=async(k,o,options,account)=>{let target={threadCreationHostId:o.host},a=null,b=null,result;",
   "return open({artifactChatSubmitDiagnostics:o.artifactChatSubmitDiagnostics,",
   "afterConversationCreated:null==a||null==b?void 0:e=>{result=prepare(a,resolve(e,b,target.threadCreationHostId))},",
   "onMessageAdded:null});};",
-  "globalThis.submit={handleSubmitLocal:async(o)=>{let result,key=null;if(o.startWithoutFirstTurn)return create(o.backgroundThread?.clientThreadId,o);",
-  "switch(o.kind){case void 0:result=await create(o.backgroundThread?.clientThreadId??key,o)}return result}};}};",
+  "globalThis.submit={handleSubmitLocal:async(o)=>{let result,key=null,current=()=>!0;if(o.startWithoutFirstTurn)return create(o.backgroundThread?.clientThreadId,o);",
+  "switch(o.kind){case void 0:result=await create(o.backgroundThread?.clientThreadId??key,o,void 0,{isCurrentAccount:current})}return result}};}};",
 ].join("");
 
 test("the draft Reminders launcher loads beside the ACP composer without the chat toolbar", t => {
@@ -148,6 +148,13 @@ test("the draft reminder handoff blocks first Send until the exact new chat is s
   assert.equal(typeof patched, "string");
   assert.equal(patchDraftReminderFirstSend(patched, requestSpec), patched);
   assert.equal(patchDraftReminderFirstSend(patched, {}), null);
+  // The transfer is positional: a submit arm that leaves any creation parameter
+  // unfilled, or fills them differently, must not be guessed at.
+  for (const drifted of [DRAFT_SUBMIT_CHUNK.replace(",o,void 0,{isCurrentAccount:current})}", ",o)}"),
+    DRAFT_SUBMIT_CHUNK.replace("(k,o,options,account)=>", "(k,o,options,account,extra)=>")]) {
+    assert.notEqual(drifted, DRAFT_SUBMIT_CHUNK);
+    assert.equal(patchDraftReminderFirstSend(drifted, requestSpec), null);
+  }
   let unblock;
   const gate = new Promise(resolve => { unblock = resolve; });
   const { createDraftReminders } = require("./draft-reminders.js");

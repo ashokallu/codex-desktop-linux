@@ -75,15 +75,18 @@ const BROWSER_PAGE_WARNING =
 
 function markdownRules(source) {
   const root = (group) => `\\.MarkdownRoot-${group}\\[data-markdown-animated\\]`;
-  const fadeTargets =
-    `:is\\(\\.FadeIn-${CSS_HASH},\\.HorizontalRule-${CSS_HASH},\\.ListItem-${CSS_HASH},\\.TableRow-${CSS_HASH},\\.Blockquote-${CSS_HASH}\\)`;
+  // Adaptive streaming leaves list items, table rows and quotes unfaded, so
+  // upstream lists them in a second selector that excludes that mode.
+  const fadeSelector = `${root(`(${CSS_HASH})`)} :is\\(\\.FadeIn-${CSS_HASH},\\.HorizontalRule-${CSS_HASH}\\),` +
+    `${root("\\2")}:where\\(:not\\(\\.AdaptiveStreaming-${CSS_HASH}\\)\\) ` +
+    `:is\\(\\.ListItem-${CSS_HASH},\\.TableRow-${CSS_HASH},\\.Blockquote-${CSS_HASH}\\)`;
   const unpatched = new RegExp(
-    `(${root(`(${CSS_HASH})`)} ${fadeTargets})\\{opacity:1;animation:(?:fade-in-${CSS_HASH}|var\\(--motion-fade-in\\)) ([^{};]+) both;animation-delay:var\\(--fade-delay,0s\\)\\}` +
+    `(${fadeSelector})\\{opacity:1;animation:var\\(--motion-fade-in\\) ([^{};]+) both;animation-delay:var\\(--fade-delay,0s\\)\\}` +
       `(${root("\\2")} \\.FadeListDecoration-${CSS_HASH}::marker)\\{animation:fade-in-marker-${CSS_HASH} \\3 forwards;animation-delay:var\\(--fade-delay,0s\\)\\}`,
     "gu",
   );
   const patched = new RegExp(
-    `(${root(`(${CSS_HASH})`)} ${fadeTargets})\\{opacity:1;animation:none\\}` +
+    `(${fadeSelector})\\{opacity:1;animation:none\\}` +
       `(${root("\\2")} \\.FadeListDecoration-${CSS_HASH}::marker)\\{animation:none\\}`,
     "gu",
   );
@@ -635,7 +638,7 @@ const WORKED_FOR_DISCLOSURE_ASSET_NEEDLES = [
 ];
 const SAME_FUNCTION_GAP = (limit) => String.raw`(?:(?!function )[\s\S]){0,${limit}}?`;
 const WORKED_FOR_DISCLOSURE_RULE = new RegExp(
-  String.raw`(?<head>\{activityRef:${JS_IDENT},animateTransition:(?<animate>${JS_IDENT}),contentStore:${JS_IDENT},` +
+  String.raw`(?<head>\{activityRef:${JS_IDENT},animateTransition:(?<animate>${JS_IDENT}),` +
   String.raw`isCollapsed:(?<collapsed>${JS_IDENT}),onAnimationComplete:${JS_IDENT},` +
   String.raw`shouldUseReducedMotion:(?<reduced>${JS_IDENT})\}=${JS_IDENT},` +
   SAME_FUNCTION_GAP(400) +

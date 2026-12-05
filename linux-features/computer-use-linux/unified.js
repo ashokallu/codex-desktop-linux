@@ -231,7 +231,7 @@ function lifecycleContract(source, builder, callOwner) {
   if (resumeOwner == null) throw drift("expected a thread configuration owner");
   const resumeSource = source.slice(resumeOwner.start, resumeOwner.end);
   uniqueMatch(resumeSource, new RegExp(
-    `(?<cached>${ID})=${ID}\\.browserUseTinysky\\?${ID}:null,` +
+    `(?<cached>${ID})=${ID}&&${ID}\\.browserUseTinysky\\?await ${ID}\\(${ID}\\):null,` +
     `${ID}=${ID}\\?await ${ID}\\.getAuthenticatedPrincipal\\(\\)\\.catch\\(\\(\\)=>null\\):null,` +
     `${escapeRegExp(resume.groups.resumeSelection)}=\\k<cached>\\?\\.selection\\?\\?await ${ID}\\(`, "g"),
     "expected thread configuration to reuse the cached selection");
@@ -290,7 +290,7 @@ function applyUnifiedComputerUsePatch(chunk) {
 }
 
 function selectorPattern() {
-  return /(?<native>[\w$]+)=(?<ready>[\w$]+)&&(?<features>[\w$]+)\.computerUse&&(?<legacy>[\w$]+)\.enabled&&\("win32"===(?<runtime>[\w$]+)\.platform\|\|"darwin"===\k<runtime>\.platform&&null!=\k<legacy>\.paths\.serviceAppPath\)(?<linux>\|\|\k<ready>&&"linux"===\k<runtime>\.platform&&\k<features>\.computerUse&&\k<legacy>\.enabled)?,(?<mode>[\w$]+)=(?<modeLinux>"linux"===\k<runtime>\.platform\?\k<native>:)?(?<modeValue>\k<features>\.computerUse&&\(!\k<features>\.browserUseTinysky\|\|"darwin"!==\k<runtime>\.platform\|\|\k<legacy>\.enabled\))(?=,)/g;
+  return /(?<native>[\w$]+)=(?<ready>[\w$]+)&&(?<features>[\w$]+)\.computerUse&&(?<legacy>[\w$]+)\.computerUseEnabled&&\("win32"===(?<runtime>[\w$]+)\.platform\|\|"darwin"===\k<runtime>\.platform&&null!=\k<legacy>\.paths\.serviceAppPath\)(?<linux>\|\|\k<ready>&&"linux"===\k<runtime>\.platform&&\k<features>\.computerUse&&\k<legacy>\.computerUseEnabled)?,(?<mode>[\w$]+)=(?<modeLinux>"linux"===\k<runtime>\.platform\?\k<native>:)?(?<modeValue>\k<features>\.computerUse&&\(!\k<features>\.browserUseTinysky\|\|"darwin"!==\k<runtime>\.platform\|\|\k<legacy>\.computerUseEnabled\))(?=,)/g;
 }
 
 function applyUnifiedComputerUsePatchSource(chunk) {
@@ -301,7 +301,7 @@ function applyUnifiedComputerUsePatchSource(chunk) {
   }
   // Match the current selector, including variable relationships. Both pristine
   // and patched forms must have exactly one owner; drift must abort the build.
-  const ownersPattern = /[\w$]+=[\w$]+&&[\w$]+\.computerUse&&[\w$]+\.enabled&&\("win32"===[\w$]+\.platform\|\|"darwin"===[\w$]+\.platform&&null!=[\w$]+\.paths\.serviceAppPath/g;
+  const ownersPattern = /[\w$]+=[\w$]+&&[\w$]+\.computerUse&&[\w$]+\.computerUseEnabled&&\("win32"===[\w$]+\.platform\|\|"darwin"===[\w$]+\.platform&&null!=[\w$]+\.paths\.serviceAppPath/g;
   const chunkSelectors = [...chunk.matchAll(selectorPattern())];
   if (chunkSelectors.length !== 1 || [...chunk.matchAll(ownersPattern)].length !== 1 || !chunk.includes("cuaReplSurfaces:")) {
     throw drift("expected one native surface selector");
@@ -472,8 +472,8 @@ function applyUnifiedComputerUseModulePatch(source) {
       index: match.index,
       length: match[0].length,
       replacement:
-        `${native}=${ready}&&${features}.computerUse&&${legacy}.enabled&&("win32"===${runtime}.platform||"darwin"===${runtime}.platform&&null!=${legacy}.paths.serviceAppPath)` +
-        `||${ready}&&"linux"===${runtime}.platform&&${features}.computerUse&&${legacy}.enabled,` +
+        `${native}=${ready}&&${features}.computerUse&&${legacy}.computerUseEnabled&&("win32"===${runtime}.platform||"darwin"===${runtime}.platform&&null!=${legacy}.paths.serviceAppPath)` +
+        `||${ready}&&"linux"===${runtime}.platform&&${features}.computerUse&&${legacy}.computerUseEnabled,` +
         `${mode}="linux"===${runtime}.platform?${native}:${modeValue}`,
     },
     {

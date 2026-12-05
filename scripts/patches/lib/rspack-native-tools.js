@@ -11,6 +11,67 @@ const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const all = (source, pattern) => [...source.matchAll(pattern)];
 const count = (source, needle) => source.split(needle).length - 1;
 
+// Consume a wrapper that provably awaits its declared callback, through its
+// closing brace. Matching the whole body leaves no room for a nested function,
+// shadowing binding, earlier exit or hoisted override. Two bodies qualify: a
+// direct forward, and the signed telemetry wrapper.
+function consumeAwaitingWrapper(step, block) {
+  const head = step(`;return await async function\\(\\{(?:scope:(?<scope>${ID}),hostId:(?<host>${ID}),` +
+    `tool:(?<tool>${ID}),)?isCancelled:${ID}\\},(?<run>${ID})\\)\\{`);
+  if (!head) return false;
+  const { scope, host, tool, run } = head.groups, invoke = escape(run);
+  if (!tool) return Boolean(step(`return await ${invoke}\\(\\)\\}`));
+  const name = escape(tool);
+  const started = step(`if\\(null==${name}\\)return ${invoke}\\(\\(\\)=>\\{\\}\\);` +
+    `let (?<facts>${ID})=\\{tool:${name},artifact_backing:"pages"\\},${ID}=performance\\.now\\(\\),` +
+    `(?<outcome>${ID})="not_completed",(?<handled>${ID})=!1,(?<owner>${ID})=\\(0,${ID}\\.${ID}\\)\\(${escape(host)}\\);` +
+    `\\(0,${ID}\\.${ID}\\)\\(${escape(scope)},\\k<owner>,"codex_artifacts","tool_call_started",\\k<facts>\\);`);
+  if (!started) return false;
+  const { outcome, handled, owner } = started.groups;
+  return Boolean(step(`try\\{return ${escape(handled)}=await ${invoke}\\((?<result>${ID})=>` +
+      `\\{${escape(outcome)}=\\k<result>\\.success\\?"succeeded":"failed"\\},${escape(owner)}\\)\\}` +
+      `catch\\(${ID}\\)\\{`) && block() && step("finally\\{") && block() && step("\\}"));
+}
+
+// The signed claim handler returns unless it wins the claim, builds its cancel
+// probe, then hands one callback to a wrapper proven to await it. Only a load at the
+// head of that callback is on the claim's successful continuation. Each step
+// matches at an exact position, so a neighbouring function can never qualify.
+function claimContinuationLoadsDispatcher({ module, match }, executionId) {
+  const body = module.body, loader = module.params[2];
+  if (!loader) return false;
+  const guard = new RegExp(`if\\((${ID})\\?\\.aborted\\|\\|null!=(${ID})\\.appServices\\.dynamicToolCalls&&` +
+    `!await \\2\\.appServices\\.dynamicToolCalls\\.$`).exec(body.slice(Math.max(0, match.index - 300), match.index));
+  if (!guard) return false;
+  let at = match.index + match[0].length;
+  const step = source => {
+    const pattern = new RegExp(source, "y");
+    pattern.lastIndex = at;
+    const found = pattern.exec(body);
+    if (found) at = pattern.lastIndex;
+    return found;
+  };
+  // Skip the block whose opening brace the previous step consumed.
+  const block = () => {
+    const open = at - 1, close = findMatchingBrace(body, open);
+    if (close < 0) return false;
+    at = close + 1;
+    return true;
+  };
+  const cancel = step(`\\|\\|${escape(guard[1])}\\?\\.aborted\\)return!1;let (${ID})=async\\(\\)=>\\{`);
+  if (!cancel || !block()) return false;
+  if (!consumeAwaitingWrapper(step, block)) return false;
+  const callback = step(`\\(\\{[^{};]{0,600}isCancelled:${escape(cancel[1])}\\},async\\((${ID}),(${ID})\\)=>\\{`);
+  if (!callback) return false;
+  const chunk = `${escape(loader)}\\.e\\(\\d+\\)`;
+  const load = step(`let (${ID});try\\{\\(\\{executeDynamicToolCallRequest:\\1\\}=await ` +
+    `Promise\\.all\\(\\[${chunk}(?:,${chunk})*\\]\\)\\.then\\(\\(\\)=>` +
+    `${escape(loader)}\\(${escape(JSON.stringify(executionId))}\\)\\)\\)\\}catch\\(${ID}\\)\\{`);
+  if (!load || [callback[1], callback[2], load[1]].includes(loader) || !block()) return false;
+  return Boolean(step(`return!await ${escape(cancel[1])}\\(\\)&&${escape(load[1])}\\(${ID},\\{`) &&
+    block() && step(`\\)\\}\\)`));
+}
+
 function patchRspackNativeTools(extractedDir, api) {
   const definitionsFn = api.definitionsFn ?? "codexLinuxAcpToolDefinitions";
   const namesFn = api.namesFn ?? "codexLinuxAcpToolNames";
@@ -82,8 +143,8 @@ function patchRspackNativeTools(extractedDir, api) {
   const switchOpen = switches[0].index + switches[0][0].length - 1;
   const claims = modules.flatMap(module => all(module.body, /tryClaimExecution\(\{callId:([A-Za-z_$][\w$]*)\.callId,hostId:([A-Za-z_$][\w$]*),threadId:([A-Za-z_$][\w$]*),turnId:\1\.turnId\}\)/g)
     .map(match => ({ module, match })));
-  if (claims.length !== 1 || !claims[0].module.body.slice(claims[0].match.index, claims[0].match.index + 6000)
-      .includes(`${claims[0].module.params[2]}.bind(${claims[0].module.params[2]},${JSON.stringify(execution.id)})`))
+  const dispatcherReferences = modules.reduce((total, module) => total + count(module.body, JSON.stringify(execution.id)), 0);
+  if (claims.length !== 1 || dispatcherReferences !== 1 || !claimContinuationLoadsDispatcher(claims[0], execution.id))
     return { matched: 0, changed: 0, reason: "native dispatcher claim unavailable" };
   let requestExportName, requestBinding, requestLoader;
   if (request) {

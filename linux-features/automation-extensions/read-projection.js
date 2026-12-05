@@ -65,10 +65,10 @@ const TOOL_ARGUMENTS_PATTERN_QUOTED = new RegExp(`if\\("delete"===(${ID})\\.mode
 // local-automation method. Keep both upstream host and migration guards ahead
 // of the injected view branch.
 const TOOL_INLINE_HEADER_PATTERN_QUOTED = new RegExp(
-  `#(${ID})\\((${ID}),(${ID})\\)\\{return \\2\\.hostId!==${MEMBER}\\?` +
+  `#(${ID})\\((${ID}),(${ID})\\)\\{return"local"!==\\2\\.hostId\\?` +
     'Promise\\.resolve\\(\\{response:\\{success:!1,contentItems:\\[\\{type:"inputText",text:"Automations are only supported for local threads\\."\\}\\]\\}\\}\\):' +
     'this\\.habitatAutomationsService\\?\\.isLocalMigrationActive\\(\\)\\?' +
-    'Promise\\.resolve\\(\\{response:\\{success:!1,contentItems:\\[\\{type:"inputText",text:"Local automation changes must use the Automations app after migration consent\\."\\}\\]\\}\\}\\):' +
+    'Promise\\.resolve\\(\\{response:\\{success:!1,contentItems:\\[\\{type:"inputText",text:null!=this\\.habitatAutomationsService\\.getMigrationOwner\\(\\)\\?"[^"]*":"[^"]*"\\}\\]\\}\\}\\):' +
     `async function\\((${ID}),\\{threadId:(${ID}),argumentsValue:(${ID})\\},(${ID})\\)\\{`,
   "g",
 );

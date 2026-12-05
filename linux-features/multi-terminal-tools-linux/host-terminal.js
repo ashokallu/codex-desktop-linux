@@ -18,8 +18,10 @@ function terminalInputBytes(data, maxBytes) {
 // miss the edge-triggered event during subscription without losing ownership.
 // Query the host state directly and invalidate staged bindings on reattach.
 function patchTerminalHost(source) {
+  // 26.1201 flushes pending output before forwarding a renderer write. The
+  // optional prefix keeps that call intact; the RPC methods are inserted after it.
   const rpc = [...source.matchAll(new RegExp(
-    `write\\((${IDENT}),(${IDENT})\\)\\{this\\.terminalManager\\.write\\(this\\.origin,\\1,\\2\\)\\}`, "g"))];
+    `write\\((${IDENT}),(${IDENT})\\)\\{(?:this\\.flushOutput\\(\\),)?this\\.terminalManager\\.write\\(this\\.origin,\\1,\\2\\)\\}`, "g"))];
   const manager = [...source.matchAll(new RegExp(
     `flushInit\\((${IDENT}),${IDENT}=!1\\)\\{` +
     `(?:this\\.codexLinuxTerminalBindings\\.delete\\(\\1\\);)?let ${IDENT}=\\1\\.scrollback\\.read\\(\\);`, "g"))];

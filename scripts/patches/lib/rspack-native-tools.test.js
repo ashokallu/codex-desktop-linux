@@ -13,7 +13,12 @@ const chunk = (id, modules) => `export const __rspack_esm_id=${id};export const 
 const initial = chunk(1,
   'T(e,t,n){let z="read_thread_terminal";n.d(t,{},{handler:async function(){return{sensitive:{tool:z}}},def:{name:z,description:"Read the current app terminal output",inputSchema:{}},id:z})},' +
   'I(e,t,n){var x=n("T");let eager=new Set([x.def.name]);function getTools(){return [0,x.def,...[]]}n.d(t,{getTools:()=>getTools,eager:()=>eager})},' +
-  'Claim(e,t,n){async function run(){return await d.tryClaimExecution({callId:p.callId,hostId:h,threadId:th,turnId:p.turnId}),n.e(5).then(n.bind(n,"D"))}},' +
+  'Claim(e,t,n){async function run(e){if(y?.aborted||null!=p.appServices.dynamicToolCalls&&' +
+  '!await p.appServices.dynamicToolCalls.tryClaimExecution({callId:p.callId,hostId:h,threadId:th,turnId:p.turnId})||y?.aborted)return!1;' +
+  'let k=async()=>{return!1};return await async function({isCancelled:r},i){return await i()}' +
+  '({isCancelled:k},async(t,r)=>{let a;try{({executeDynamicToolCallRequest:a}=await ' +
+  'Promise.all([n.e(5)]).then(()=>n("D")))}catch(e){return!1}' +
+  'return!await k()&&a(e,{onToolResult:t,installedBundleVersion:r})})}},' +
   'Req(e,t,n){n.d(t,{post:()=>s});var i=n("fetch");async function s(...e){let[t,n]=e,{params:r,select:i,signal:a,source:l,responsePriority:u}=n??{};return o(t,r,i,a,l,u)}' +
   'async function o(e,t,n,a,s,o){let l=(await i._n.getInstance().post(`vscode://codex/${e}`,JSON.stringify(t),a,o)).body;return n?n(l):l}}');
 const execution = chunk(5,
@@ -157,3 +162,119 @@ test("readback rejects an intact contribution outside the actual dispatcher swit
     assert.equal(fs.readFileSync(executionFile, "utf8"), changed);
   }
 });
+
+// Rewrite only the fixture's claim module, keeping its synthetic ids.
+function rewriteClaim(assets, rewrite) {
+  const loadPattern = /Promise\.all\(\[n\.e\((\d+)\)\]\)\.then\(\(\)=>n\(("[^"]*")\)\)/;
+  const edits = fs.readdirSync(assets).flatMap(name => {
+    const file = path.join(assets, name), source = fs.readFileSync(file, "utf8");
+    const match = loadPattern.exec(source);
+    return match && source.includes("tryClaimExecution") ? [{ file, source, match }] : [];
+  });
+  assert.equal(edits.length, 1);
+  const [{ file, source, match: [load, chunkId, id] }] = edits;
+  const next = rewrite({ source, load, chunkId, id });
+  assert.notEqual(next, source);
+  fs.writeFileSync(file, next);
+}
+
+const replaceOnce = (source, from, to) => {
+  assert.equal(source.split(from).length, 2);
+  return source.replace(from, () => to);
+};
+const withLoad = next => parts => replaceOnce(parts.source, parts.load, next(parts));
+const withText = (from, to) => ({ source }) => replaceOnce(source, from, to);
+// Place an unrelated function immediately before or after the claim handler.
+const withSibling = (parts, source, sibling) => replaceOnce(source, "async function run(e){", `${sibling}async function run(e){`);
+const siblingAfter = (source, sibling) => {
+  const tail = "installedBundleVersion:r})})}";
+  return replaceOnce(source, tail, tail + sibling);
+};
+const snapshotAssets = assets => fs.readdirSync(assets).sort()
+  .map(name => [name, fs.readFileSync(path.join(assets, name), "utf8")]);
+
+test("dispatcher claim accepts grouped chunk loads on its successful continuation", t => {
+  const { root, assets } = fixture(t), api = contribution("Beta", "fixture_alpha");
+  rewriteClaim(assets, withLoad(({ chunkId, id }) => `Promise.all([n.e(7),n.e(${chunkId})]).then(()=>n(${id}))`));
+  assert.deepEqual(patchRspackNativeTools(root, api), { matched: 2, changed: 2 });
+  assert.deepEqual(patchRspackNativeTools(root, api), { matched: 2, changed: 0 });
+});
+
+for (const [label, rewrite] of [
+  ["a sibling function load while the handler loads another module", parts => siblingAfter(
+    replaceOnce(parts.source, parts.load, parts.load.replace(parts.id, '"other"')),
+    `async function sibling(){return ${parts.load}}`)],
+  ["a load that only a later sibling function makes", parts => siblingAfter(
+    replaceOnce(parts.source, parts.load, "Promise.resolve({})"),
+    `async function sibling(){return ${parts.load}}`)],
+  ["a load that only an earlier sibling function makes", parts => withSibling(parts,
+    replaceOnce(parts.source, parts.load, "Promise.resolve({})"),
+    `async function sibling(){return ${parts.load}}`)],
+  ["a second dispatcher load in a sibling function", parts => siblingAfter(parts.source,
+    `async function sibling(){return ${parts.load}}`)],
+  ["the obsolete bound require", withLoad(({ chunkId, id }) => `Promise.all([n.e(${chunkId})]).then(n.bind(n,${id}))`)],
+  ["an ungrouped chunk load", withLoad(({ chunkId, id }) => `n.e(${chunkId}).then(()=>n(${id}))`)],
+  ["another module", withLoad(({ chunkId }) => `Promise.all([n.e(${chunkId})]).then(()=>n("other"))`)],
+  ["no owned chunk load", withLoad(({ id }) => `Promise.resolve().then(()=>n(${id}))`)],
+  ["a foreign chunk loader", withLoad(({ chunkId, id }) => `Promise.all([other.e(${chunkId})]).then(()=>n(${id}))`)],
+  ["a foreign module require", withLoad(({ chunkId, id }) => `Promise.all([n.e(${chunkId})]).then(()=>other(${id}))`)],
+  ["a shadowed loader", withText("async(t,r)=>{let a;", "async(n,r)=>{let a;")],
+  ["an unenforced claim result", withText("&&!await p.", "&&await p.")],
+  ["a claim failure that continues", withText("||y?.aborted)return!1;", "||y?.aborted)log();")],
+  ["a wrapper that never awaits the callback", withText("return await i()", "return!0")],
+  ["a callback detached from the cancel probe", withText("({isCancelled:k},async", "({isCancelled:other},async")],
+  ["an executor called without the cancel check", withText("return!await k()&&a(e,", "return a(e,")],
+]) {
+  test(`dispatcher claim refuses ${label} without changing assets`, t => {
+    const { root, assets } = fixture(t);
+    rewriteClaim(assets, rewrite);
+    const before = snapshotAssets(assets);
+    assert.deepEqual(patchRspackNativeTools(root, contribution("Beta", "fixture_alpha")),
+      { matched: 0, changed: 0, reason: "native dispatcher claim unavailable" });
+    assert.deepEqual(snapshotAssets(assets), before);
+  });
+}
+
+const directWrapper = "async function({isCancelled:r},i){return await i()}";
+const telemetryWrapper = 'async function({scope:e,hostId:t,tool:n,isCancelled:r},i){if(null==n)return i(()=>{});' +
+  'let a={tool:n,artifact_backing:"pages"},s=performance.now(),o="not_completed",l=!1,u=(0,m.h)(t);' +
+  '(0,m.q)(e,u,"codex_artifacts","tool_call_started",a);' +
+  'try{return l=await i(e=>{o=e.success?"succeeded":"failed"},u)}catch(e){throw o="failed",e}' +
+  'finally{try{!l&&await r()&&(o="canceled")}catch{}(0,m.q)(e,u,"codex_artifacts","tool_call_result",{...a,outcome:o})}}';
+const withTelemetry = (from, to) => ({ source }) => {
+  const wrapper = from ? replaceOnce(telemetryWrapper, from, to) : telemetryWrapper;
+  return replaceOnce(source, directWrapper, wrapper);
+};
+const signedCall = 'try{return l=await i(e=>{o=e.success?"succeeded":"failed"},u)}';
+
+test("dispatcher wrapper accepts the signed awaited telemetry path", t => {
+  const { root, assets } = fixture(t), api = contribution("Beta", "fixture_alpha");
+  rewriteClaim(assets, withTelemetry());
+  assert.deepEqual(patchRspackNativeTools(root, api), { matched: 2, changed: 2 });
+  assert.deepEqual(patchRspackNativeTools(root, api), { matched: 2, changed: 0 });
+});
+
+for (const [label, rewrite] of [
+  ["an unused nested function with a shadowed callback",
+    withText("{return await i()}", "{async function unused(i){return await i()}return!0}")],
+  ["an unused closure over the callback", withText("{return await i()}", "{let unused=async()=>await i();return!0}")],
+  ["an await behind an earlier exit", withText("{return await i()}", "{return!0;return await i()}")],
+  ["a conditional await", withText("{return await i()}", "{if(r)return await i();return!0}")],
+  ["a hoisted override of the callback", withText("{return await i()}", "{return await i();function i(){}}")],
+  ["a signed path replaced by a nested shadow",
+    withTelemetry(signedCall, "try{async function unused(i){return await i()}return!0}")],
+  ["a signed path that awaits another binding", withTelemetry("return l=await i(", "return l=await other(")],
+  ["a signed path with an earlier exit", withTelemetry(signedCall, "if(r)return!0;" + signedCall)],
+  ["a signed wrapper with a hoisted override",
+    withTelemetry('{...a,outcome:o})}}', '{...a,outcome:o})}function i(){}}')],
+  ["a signed wrapper that drops its forwarding exit", withTelemetry("return i(()=>{});", "return!0;")],
+]) {
+  test(`dispatcher wrapper refuses ${label} without changing assets`, t => {
+    const { root, assets } = fixture(t);
+    rewriteClaim(assets, rewrite);
+    const before = snapshotAssets(assets);
+    assert.deepEqual(patchRspackNativeTools(root, contribution("Beta", "fixture_alpha")),
+      { matched: 0, changed: 0, reason: "native dispatcher claim unavailable" });
+    assert.deepEqual(snapshotAssets(assets), before);
+  });
+}

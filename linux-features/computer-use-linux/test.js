@@ -23,13 +23,15 @@ const {
   applyMainBundlePatchDescriptors,
 } = require("../../scripts/patches/engine.js");
 const {
-  applyLinuxComputerUseAvatarCursorBridgePatch,
   applyLinuxComputerUseFeaturePatch,
   applyLinuxComputerUseDesktopContextMarkerPatch,
   applyLinuxComputerUseHostPlatformPatch,
   matchesLinuxComputerUseHostPlatformContract,
   codexLinuxInstallDesktopContextMarker,
 } = require("../../scripts/patches/impl/computer-use.js");
+const {
+  applyLinuxComputerUseAvatarCursorBridgePatch,
+} = require("./avatar-cursor.js");
 const {
   MAIN_HOST_MARKER,
   MAIN_RUNTIME_MARKER,
@@ -3229,15 +3231,15 @@ test("anchor-free desktop feature gate reports enabled-feature drift", () => {
   assert.equal(enabledFeatureFailuresFromReport(report).length, 1);
 });
 
-const cursorRegistration = 'class Overlay{constructor(e,t,r,n=!1){n||(!function(e,{addon:t,electronAppPath:r,platform:n=process.platform,resourcesPath:i=process.resourcesPath}={}){if("darwin"===n)try{(t??load({electronAppPath:r??app.getAppPath(),resourcesPath:i})).setRemoteHostedPIPContentComputerUseCursorLocationHandler(e)}catch{return!1}}(e=>{this.cursor=e}),!function(e,{addon:t,platform:n=process.platform}={}){if("darwin"===n)try{(t??load({})).setRemoteHostedPIPContentLayoutStateChangedHandler(e)}catch{return!1}}(e=>{this.layout=e}))}}globalThis.Overlay=Overlay;';
+const cursorRegistration = 'function lg({addon:e,platform:t=process.platform}={},i){if("darwin"!==t)return!1;try{return i(e??load())}catch{return!1}}class Overlay{constructor(e,t,r,n=!1){n||(!function(e,t={}){lg(t,t=>t.setRemoteHostedPIPContentComputerUseCursorLocationHandler(e))}(e=>{this.cursor=e}),!function(e,t={}){lg(t,t=>t.setRemoteHostedPIPContentLayoutStateChangedHandler(e))}(e=>{this.layout=e}))}}globalThis.Overlay=Overlay;';
 const cursorChunk = `exports.ids=[916],exports.modules={61071(e,t,r){"use strict";${cursorRegistration}}};`;
 
 test("avatar cursor bridge adds a Linux branch to the inline registration", () => {
   const patched = applyLinuxComputerUseAvatarCursorBridgePatch(cursorChunk);
   assert.notEqual(patched, cursorChunk);
   assert.ok(patched.startsWith("function codexLinuxComputerUseCursorComponent("));
-  assert.ok(patched.includes('{if("linux"===n)return codexLinuxRegisterComputerUseCursorHandler(e);if("darwin"===n)try{'));
-  assert.equal((patched.match(/"linux"===n/g) ?? []).length, 1, "only the cursor handler gains a Linux branch");
+  assert.ok(patched.includes('{if("linux"===(t.platform??process.platform))return codexLinuxRegisterComputerUseCursorHandler(e);lg(t,t=>t.setRemoteHostedPIPContentComputerUseCursorLocationHandler(e))}'));
+  assert.equal((patched.match(/"linux"===\(t\.platform/g) ?? []).length, 1, "only the cursor handler gains a Linux branch");
   assert.doesNotThrow(() => new vm.Script(patched));
   assert.equal(applyLinuxComputerUseAvatarCursorBridgePatch(patched), patched);
   for (const platform of ["linux", "darwin"]) {
@@ -3277,7 +3279,7 @@ test("avatar cursor bridge skips anchor-free, changed, and partial chunks", (t) 
   const patched = applyLinuxComputerUseAvatarCursorBridgePatch(cursorChunk);
   for (const source of [
     'exports.ids=[87],exports.modules={1(e){e.exports=1}};',
-    cursorChunk.replace('if("darwin"===n)try{(t??load({electronAppPath', 'if("darwin"===n||"win32"===n)try{(t??load({electronAppPath'),
+    cursorChunk.replace("function(e,t={}){lg(t,t=>t.setRemoteHostedPIPContentComputerUseCursorLocationHandler(e))}", "function(e,t){lg(t,t=>t.setRemoteHostedPIPContentComputerUseCursorLocationHandler(e))}"),
     cursorChunk + cursorChunk,
     patched.slice(patched.indexOf("exports.ids=")),
     cursorChunk.replace("exports.ids=", "function codexLinuxRegisterComputerUseCursorHandler(){}exports.ids="),

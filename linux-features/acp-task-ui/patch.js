@@ -75,9 +75,9 @@ const descriptors = [
     ciPolicy: "optional",
     pattern: /^(?:\d+\.[^.]+)\.js$/,
     // Upstream emits several independently loaded copies of this thread
-    // menu. Require the callback and shortcut to be adjacent so unrelated
-    // menus containing the same keys do not trigger a false drift report.
-    assetNeedles: ["onBeforeOpen:", '},shortcuts:{"archive-thread":', '"copy-working-directory":'],
+    // menu. The patch itself ties the callback to the thread shortcut map so
+    // unrelated menus containing the same keys are left alone.
+    assetNeedles: ["onBeforeOpen:", '{"archive-thread":', '"copy-working-directory":'],
     missingDescription: "thread action menu refresh callback",
     skipDescription: "thread action menu opts into stable refresh",
     apply: applyRecordedThreadMenuRefreshOptIn,

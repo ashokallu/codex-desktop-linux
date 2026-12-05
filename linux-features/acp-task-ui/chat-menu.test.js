@@ -62,7 +62,7 @@ test("only the opted-in thread menu keeps visible items during refresh", async (
 });
 
 test("the thread menu alone opts into stable refresh", () => {
-  const thread = 'C.t({onBeforeOpen:()=>{let e=ready();return Promise.allSettled([e]).then(done)},shortcuts:{"archive-thread":a,"copy-working-directory":b}})';
+  const thread = 'function view(c,a,b){let m;c[0]!==a?(m={"archive-thread":a,"copy-working-directory":b},c[0]=a,c[1]=m):m=c[1];let s$=m;C.t({onBeforeOpen:()=>{let e=ready();return Promise.allSettled([e]).then(done)},shortcuts:s$,trigger:"click"})}';
   const patched = applyThreadMenuRefreshOptIn(thread);
   assert.notEqual(patched, thread);
   assert.equal(patched.split(THREAD_REFRESH_MARKER).length - 1, 1);
@@ -70,7 +70,20 @@ test("the thread menu alone opts into stable refresh", () => {
   assert.equal(applyThreadMenuRefreshOptIn(patched), patched);
   assert.equal(matchesThreadMenuRefreshOptIn(thread), true);
   assert.equal(applyThreadMenuRefreshOptIn(thread + thread), thread + thread, "ambiguous callers are left alone");
-  assert.equal(matchesThreadMenuRefreshOptIn('onBeforeOpen:()=>{},shortcuts:{"archive-thread":a}'), false);
+  assert.equal(matchesThreadMenuRefreshOptIn(thread.replace(',"copy-working-directory":b', "")), false);
+  for (const [from, to] of [
+    ["let s$=m;", "let s$=m;}function other(){"],
+    ["let s$=m;", "let s$=m;s$=other;"],
+    ["let s$=m;", "let s$=m;{let s$=other}"],
+    ["let s$=m;", "let s$=m;{let{s$}=other}"],
+    ["let s$=m;C.t(", "let s$=m;run(s$=>0);C.t("],
+    ["let s$=m;C.t(", "let s$=m;function inner(x,s$){}C.t("],
+    ["let s$=m;", "m=other;let s$=m;"],
+  ]) {
+    const drifted = thread.replace(from, () => to);
+    assert.notEqual(drifted, thread, to);
+    assert.equal(applyThreadMenuRefreshOptIn(drifted), drifted, to);
+  }
 });
 
 test("refresh patch is idempotent and records a single marker", () => {

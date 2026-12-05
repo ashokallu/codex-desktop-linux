@@ -8,9 +8,11 @@ const patch = require("./patch.js").descriptors.find(({ id }) => id === "sidebar
 
 const sidebar = [
   'const label = {id:"sidebarElectron.workNewChatNavLink"};',
-  'const actions = {click:()=>{"chat"!==mode||(0,support.available)(store)?open({selectChat:!0}):(0,support.openChat)(store,preview)},',
-  'shortcut:()=>open({selectChat:!0}),project:()=>open({target:project})};',
-  'const item = {animatedIcon:"sidebar-new-chat",onClick:actions.click};',
+  'function component(c){let send,handle;',
+  'c[0]!==store?(send=target=>{let select=null==target;(0,dispatch.run)(store,{canStartProjectlessChat:true,selectChat:select,target})},c[0]=store,c[1]=send):send=c[1];let open=(0,hooks.stable)(send);' +
+    'c[2]!==open?(handle=()=>{"chat"!==mode||(0,support.available)(store)?open():(0,support.openChat)(store,preview)},c[2]=open,c[3]=handle):handle=c[3];let press=(0,hooks.stable)(handle);',
+  'const item = {animatedIcon:"sidebar-new-chat",excludeFromNavigation:!0,icon:icons.chat,isActive:active,label:title,onClick:press,interactiveTrailing:trailing};',
+  'return {click:event=>item.onClick(event),shortcut:()=>press(),project:()=>send(project)}}',
   'const drop=(get,scope)=>{let route=mode==="work"?(0,resolve.target)(scope.get,{canStartProjectlessChat:get(flags.available),currentThreadKey:get(state.thread),localProjectActionsEnabled:get(flags.local)}):null;switch(route?.kind){case"group":return route.group;case"projectless":return route.assignment}};',
 ].join("\n");
 
@@ -18,14 +20,19 @@ test("top-level sidebar New chat and drop use the projectless route", () => {
   assert.ok(patch.assetMatch(sidebar));
   const patched = patch.apply(sidebar);
   const project = { kind: "group" };
-  let openedTarget;
-  function open({ target = project }) {
-    openedTarget = target;
-  }
-  const routes = vm.runInNewContext(patched + "\n({ ...actions, drop })", {
+  const opened = [];
+  const routes = vm.runInNewContext(patched + "\n({ ...component([]), drop })", {
     mode: "work",
-    open,
     project,
+    store: {},
+    preview: {},
+    active: false,
+    title: "",
+    trailing: null,
+    icons: {},
+    hooks: { stable: handler => (...args) => handler(...args) },
+    support: { available: () => true },
+    dispatch: { run: (_store, options) => opened.push(options) },
     resolve: {
       target: (_get, { projectless }) => projectless
         ? { kind: "projectless", assignment: null }
@@ -34,15 +41,17 @@ test("top-level sidebar New chat and drop use the projectless route", () => {
     flags: {},
     state: {},
   });
-  routes.click();
-  assert.equal(openedTarget.kind, "projectless");
-  assert.equal(openedTarget.assignment, null);
+  routes.click({ type: "click" });
+  assert.equal(opened.at(-1).target.kind, "projectless");
+  assert.equal(opened.at(-1).target.assignment, null);
+  assert.equal(opened.at(-1).selectChat, true);
   assert.equal(routes.drop(() => false, {}), null);
   routes.shortcut();
-  assert.equal(openedTarget, project);
-  routes.click();
+  assert.equal(opened.at(-1).target, undefined);
+  assert.equal(opened.at(-1).selectChat, true);
   routes.project();
-  assert.equal(openedTarget, project);
+  assert.equal(opened.at(-1).target, project);
+  assert.equal(opened.at(-1).selectChat, false);
   assert.equal(patch.apply(patched), patched);
 });
 
@@ -53,4 +62,21 @@ test("sidebar New chat patch skips ambiguous or missing routes", (t) => {
   assert.equal(patch.apply(missing), missing);
   assert.equal(patch.apply(ambiguous), ambiguous);
   assert.equal(warn.mock.callCount(), 2);
+});
+
+test("sidebar New chat patch rejects a button that cannot be tied to the patched helper", (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const [from, to] of [
+    ["(0,hooks.stable)(send)", "(0,hooks.stable)(unrelated)"],
+    ["?open():", "?unrelated():"],
+    ["(0,hooks.stable)(handle)", "(0,hooks.stable)(unrelated)"],
+    ["let open=", "send=unrelated;let open="],
+    ["const item = {", "press=unrelated;const item = {"],
+    ["const item = {", "const view = press => ({}); const item = {"],
+    ["const item = {", "{let press=unrelated;} const item = {"],
+  ]) {
+    const drifted = sidebar.replace(from, to);
+    assert.notEqual(drifted, sidebar, to);
+    assert.equal(patch.apply(drifted), drifted, to);
+  }
 });

@@ -85,16 +85,19 @@ function appshotComposerMenuBundleFixture() {
     'globalThis.target=t}catch(e){logger.error(e)}};let effect=(0,r.useEffectEvent)(t);',
     'let register=()=>(0,s.Hl)("appshot-shortcut",input,()=>{effect()});register();return t}',
   ].join("");
-  const menuSource = [
+  const helperSource = [
     "function s({disabled:e,disabledReason:t,intl:n,key:l,onCapture:c,target:d}){",
     'return{action:c??(()=>r.O1.dispatchHostMessage({type:"appshot-shortcut"})),',
     "disabled:e||null==d,key:l,label:null==d?n.formatMessage({id:`attach`}):n.formatMessage({id:`attachApp`},{appName:d.name}),",
     "detail:e?t??null:null,iconElement:d?.iconSmallDataURL==null?(0,i.jsx)(a.I,{asset:o.l}):null,type:`action`}}",
-    "globalThis.messages=[];var i={jsx:(component,props)=>({component,props})},a={I:`icon`},o={l:`icon`},r={O1:{dispatchHostMessage:message=>globalThis.messages.push(message)}},o8={E:s};",
+    "globalThis.messages=[];var i={jsx:(component,props)=>({component,props})},a={I:`icon`},o={l:`icon`},r={O1:{dispatchHostMessage:message=>globalThis.messages.push(message)}};",
+  ].join("");
+  const menuSource = [
+    "var o8={E:s};",
     "function menu(){let n={name:`Terminal`,iconSmallDataURL:null},ex=!1,eP=!1,eI=!0,ny={formatMessage:message=>message.defaultMessage??message.id},ey=n,Ue;",
     'Ue=eI?[(0,o8.E)({disabled:ex||eP,intl:ny,key:"chatgpt-context:attach-appshot",target:ey})]:[];return Ue}',
   ].join("");
-  return { menuSource, handlerSource };
+  return { menuSource, helperSource, handlerSource };
 }
 
 function currentAppshotHotkeyMainBundleFixture() {
@@ -265,29 +268,30 @@ test("appshots feature descriptors are optional", () => {
 
 test("supports an anonymous upstream AppShot menu helper", () => {
   const fixture = appshotComposerMenuBundleFixture();
-  const menu = fixture.menuSource.replace("function s(", "let s=function(")
+  const menu = fixture.helperSource.replace("function s(", "let s=function(")
     .replace("type:`action`}}globalThis.messages", "type:`action`}};globalThis.messages");
-  const patched = applyLinuxAppshotCurrentWindowMenuPatch(menu, fixture.handlerSource);
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, menu, fixture.handlerSource);
   assert.equal(patched.changed, true);
-  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.handlerSource).changed, false);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.helperSources, patched.handlerSource).changed, false);
   assert.doesNotThrow(() => new vm.Script(patched.menuSource));
 });
 
 test("adds an exact current-Community-window AppShot menu route", () => {
   const fixture = appshotComposerMenuBundleFixture();
-  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, fixture.handlerSource);
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, [fixture.helperSource], fixture.handlerSource);
   assert.equal(patched.changed, true);
-  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.handlerSource).changed, false);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.helperSources, patched.handlerSource).changed, false);
 
   assert.match(patched.menuSource, /chatgpt-context:attach-current-community-appshot/);
   assert.match(patched.menuSource, /Attach current ChatGPT Community window/);
   assert.match(patched.menuSource, /target:null,codexLinuxAppshotTarget:`self`/);
   assert.match(patched.menuSource, /searchTerms:\[`appshot`,`screenshot`,`ChatGPT Community`,`current window`\]/);
-  assert.match(patched.menuSource, /codexLinuxAppshotTarget==null\?\{\}:\{codexLinuxAppshotTarget\}/);
+  assert.match(patched.helperSources[0], /codexLinuxAppshotTarget==null\?\{\}:\{codexLinuxAppshotTarget\}/);
   assert.match(patched.handlerSource, /bundleIdentifier:`codex-linux-appshot-self`/);
   assert.ok(patched.menuSource.includes('(0,o8.E)({disabled:ex||eP,intl:ny,key:"chatgpt-context:attach-appshot",target:ey})'));
-  assert.equal(matchesLinuxAppshotCurrentWindowMenuContract(patched.menuSource, patched.handlerSource), true);
+  assert.equal(matchesLinuxAppshotCurrentWindowMenuContract(patched.menuSource, patched.helperSources, patched.handlerSource), true);
   assert.doesNotThrow(() => new vm.Script(patched.menuSource));
+  assert.doesNotThrow(() => new vm.Script(patched.helperSources[0]));
   assert.doesNotThrow(() => new vm.Script(patched.handlerSource));
 
   const descriptor = descriptors.find(
@@ -299,22 +303,26 @@ test("adds an exact current-Community-window AppShot menu route", () => {
     const assets = path.join(root, "webview", "assets", "async");
     fs.mkdirSync(assets, { recursive: true });
     const menuPath = path.join(assets, "207329.test.js");
+    const helperPath = path.join(assets, "719497.test.js");
     const handlerPath = path.join(assets, "559161.test.js");
     fs.writeFileSync(menuPath, fixture.menuSource);
+    fs.writeFileSync(helperPath, fixture.helperSource);
     fs.writeFileSync(handlerPath, fixture.handlerSource);
     drainStrategies();
-    assert.deepEqual(patchLinuxAppshotCurrentWindowMenuAssets(root), { matched: 1, changed: 2 });
+    assert.deepEqual(patchLinuxAppshotCurrentWindowMenuAssets(root), { matched: 1, changed: 3 });
     assert.deepEqual(drainStrategies(), [{ group: "linux-appshots-current-window-menu", strategy: "upstream" }]);
     assert.deepEqual(patchLinuxAppshotCurrentWindowMenuAssets(root), { matched: 1, changed: 0 });
     assert.deepEqual(drainStrategies(), [{ group: "linux-appshots-current-window-menu", strategy: "already-applied" }]);
     fs.writeFileSync(menuPath, fixture.menuSource);
     fs.writeFileSync(handlerPath, fixture.handlerSource);
+    fs.writeFileSync(helperPath, fixture.helperSource);
     fs.writeFileSync(path.join(assets, "207330.test.js"), fixture.menuSource);
     assert.deepEqual(patchLinuxAppshotCurrentWindowMenuAssets(root), {
       matched: 0, changed: 0, reason: "AppShots menu or handler asset not unique",
     });
     assert.deepEqual(drainStrategies(), [{ group: "linux-appshots-current-window-menu", strategy: "none" }]);
     assert.equal(fs.readFileSync(menuPath, "utf8"), fixture.menuSource);
+    assert.equal(fs.readFileSync(helperPath, "utf8"), fixture.helperSource);
     assert.equal(fs.readFileSync(handlerPath, "utf8"), fixture.handlerSource);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -323,9 +331,9 @@ test("adds an exact current-Community-window AppShot menu route", () => {
 
 test("current AppShots shared helper preserves ordinary capture and routes self capture", { timeout: 3000 }, async () => {
   const fixture = appshotComposerMenuBundleFixture();
-  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, fixture.handlerSource);
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, [fixture.helperSource], fixture.handlerSource);
   const context = vm.createContext({});
-  const items = vm.runInNewContext(`${patched.menuSource};menu()`, context);
+  const items = vm.runInNewContext(`${patched.helperSources[0]};${patched.menuSource};menu()`, context);
   assert.equal(items.length, 2);
   assert.equal(items[0].disabled, false);
   assert.equal(items[1].disabled, false);
@@ -362,14 +370,14 @@ test("current AppShots shared helper preserves ordinary capture and routes self 
 
 test("AppShots preserves optional capture callbacks in the current shared helper", () => {
   const fixture = appshotComposerMenuBundleFixture();
-  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, fixture.handlerSource);
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, [fixture.helperSource], fixture.handlerSource);
   assert.equal(patched?.changed, true);
-  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.handlerSource).changed, false);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.helperSources, patched.handlerSource).changed, false);
   const custom = () => "custom";
   const context = { custom, intl: { formatMessage: () => "capture" } };
   vm.createContext(context);
   const item = vm.runInContext(
-    `${patched.menuSource};s({disabled:false,intl,key:"capture",target:{name:"App"},onCapture:custom})`,
+    `${patched.helperSources[0]};s({disabled:false,intl,key:"capture",target:{name:"App"},onCapture:custom})`,
     context,
   );
   assert.equal(item.action, custom);
@@ -379,27 +387,27 @@ test("AppShots preserves optional capture callbacks in the current shared helper
 test("current AppShots menu rejects missing, duplicate, partial and mismatched owners", () => {
   const fixture = appshotComposerMenuBundleFixture();
   const changes = [
-    [fixture.menuSource + fixture.menuSource, fixture.handlerSource],
-    [fixture.menuSource.replace("chatgpt-context:attach-appshot", "chatgpt-context:attach-other"), fixture.handlerSource],
-    [fixture.menuSource, fixture.handlerSource + fixture.handlerSource],
-    [fixture.menuSource, fixture.handlerSource.replace(
+    [fixture.menuSource + fixture.menuSource, [fixture.helperSource], fixture.handlerSource],
+    [fixture.menuSource.replace("chatgpt-context:attach-appshot", "chatgpt-context:attach-other"), [fixture.helperSource], fixture.handlerSource],
+    [fixture.menuSource, [fixture.helperSource], fixture.handlerSource + fixture.handlerSource],
+    [fixture.menuSource, [fixture.helperSource], fixture.handlerSource.replace(
       "let{data:t}=await refetch()",
       "let{data:t}=await refetch();let{data:t}=await refetch()",
     )],
-    [fixture.menuSource, fixture.handlerSource.replace('input,()=>{effect()}', 'input,()=>{other()}')],
-    [fixture.menuSource, fixture.handlerSource + '(0,s.Hl)("appshot-shortcut",input,()=>{effect()})'],
-    [fixture.menuSource.replace('type:"appshot-shortcut"', 'type:"other-shortcut"'), fixture.handlerSource],
-    [fixture.menuSource + "/*codexLinuxAppshotCurrentWindowMenuV1*/", fixture.handlerSource],
+    [fixture.menuSource, [fixture.helperSource], fixture.handlerSource.replace('input,()=>{effect()}', 'input,()=>{other()}')],
+    [fixture.menuSource, [fixture.helperSource], fixture.handlerSource + '(0,s.Hl)("appshot-shortcut",input,()=>{effect()})'],
+    [fixture.menuSource, [fixture.helperSource.replace('type:"appshot-shortcut"', 'type:"other-shortcut"')], fixture.handlerSource],
+    [fixture.menuSource + "/*codexLinuxAppshotCurrentWindowMenuV1*/", [fixture.helperSource], fixture.handlerSource],
   ];
-  for (const [menu, handler] of changes) {
-    assert.notDeepEqual([menu, handler], [fixture.menuSource, fixture.handlerSource]);
-    assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(menu, handler), null);
+  for (const [menu, helpers, handler] of changes) {
+    assert.notDeepEqual([menu, helpers, handler], [fixture.menuSource, [fixture.helperSource], fixture.handlerSource]);
+    assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(menu, helpers, handler), null);
   }
-  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, fixture.handlerSource);
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(fixture.menuSource, [fixture.helperSource], fixture.handlerSource);
   const missingForward = patched.handlerSource.replace(
     'codexLinuxAppshotEvent=>{effect(codexLinuxAppshotEvent)}', '()=>{effect()}');
   assert.notEqual(missingForward, patched.handlerSource);
-  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, missingForward), null);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.helperSources, missingForward), null);
 });
 
 test("the signed AppShots menu routes the current-window event", {
@@ -407,21 +415,24 @@ test("the signed AppShots menu routes the current-window event", {
 }, async () => {
   const asar = await import(pathToFileURL(process.env.CODEX_DESKTOP_TEST_ASAR_MODULE).href);
   const archive = process.env.CODEX_DESKTOP_TEST_APPSHOT_ASAR;
-  const menus = [], handlers = [];
-  for (const file of asar.listPackage(archive).filter(name => name.startsWith("/webview/assets/") && name.endsWith(".js"))) {
+  const menus = [], handlers = [], helpers = [];
+for (const file of asar.listPackage(archive).filter(name => name.startsWith("/webview/assets/") && name.endsWith(".js"))) {
     const source = asar.extractFile(archive, file.slice(1)).toString();
     if (source.includes("chatgpt-context:attach-appshot")) menus.push(source);
     if (source.includes("Appshot shortcut received")) handlers.push(source);
+    // Helper chunk(s) own the shared `E` renderer (dispatchHostMessage appshot-shortcut).
+    if (source.includes("composer.appshotCapture.attach") && source.includes("dispatchHostMessage")) helpers.push(source);
   }
   assert.equal(menus.length, 1);
   assert.equal(handlers.length, 1);
-  const patched = applyLinuxAppshotCurrentWindowMenuPatch(menus[0], handlers[0]);
+  assert.ok(helpers.length >= 1, "expected at least one helper chunk");
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(menus[0], helpers, handlers[0]);
   assert.equal(patched?.changed, true);
-  assert.equal(matchesLinuxAppshotCurrentWindowMenuContract(patched.menuSource, patched.handlerSource), true);
-  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.handlerSource).changed, false);
+  assert.equal(matchesLinuxAppshotCurrentWindowMenuContract(patched.menuSource, patched.helperSources, patched.handlerSource), true);
+  assert.equal(applyLinuxAppshotCurrentWindowMenuPatch(patched.menuSource, patched.helperSources, patched.handlerSource).changed, false);
   assert.deepEqual(patched.handlerSource.match(/Appshot shortcut [a-z ]+/g),
     handlers[0].match(/Appshot shortcut [a-z ]+/g));
-  for (const source of [patched.menuSource, patched.handlerSource]) {
+  for (const source of [patched.menuSource, ...patched.helperSources, patched.handlerSource]) {
     const result = spawnSync(process.execPath, ["--input-type=module", "--check"], { input: source, maxBuffer: 1024 * 1024 });
     assert.equal(result.status, 0, "patched packed asset must parse as an ES module");
   }

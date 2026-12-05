@@ -50,7 +50,9 @@ desktop shell, open the tray menu with the tray icon's context-menu click
 The usage labels are read-only and can be absent while usage data is loading or when
 the account has no rate-limit windows. They refresh whenever the app's existing
 usage state refreshes. Multiple windows (for example, five-hour and weekly)
-are shown separately with their reset time when available.
+are shown separately with their reset time when available. Upstream 26.1201
+removed the usage section from the tray menu, so on those builds the tray-usage
+main-process patch adds only the active-task count row.
 
 ## Known risks
 

@@ -179,19 +179,25 @@ function appshotShortcutRoute(source, marker, patched) {
     effect: effects[0].groups.effect };
 }
 
-function appshotCurrentWindowMenuState(menuSource, handlerSource) {
+function appshotCurrentWindowMenuState(menuSource, helperSources, handlerSource) {
+  const helpers = Array.isArray(helperSources) ? helperSources : [helperSources];
   const markerCount = menuSource.split(APPSHOT_CURRENT_WINDOW_MARKER).length - 1;
-  const patched = markerCount > 0 || handlerSource.includes("codexLinuxAppshotEvent");
+  const patched = markerCount > 0 || handlerSource.includes("codexLinuxAppshotEvent") ||
+    helpers.some((source) => source.includes("codexLinuxAppshotTarget"));
   const received = "Appshot shortcut received";
   const marker = handlerSource.indexOf(received);
   if (marker < 0 || handlerSource.indexOf(received, marker + 1) !== -1) return { kind: "invalid" };
   const route = appshotShortcutRoute(handlerSource, marker, patched);
   if (!route) return { kind: "invalid" };
   if (patched) {
+    const totalTargets = menuSource.split("codexLinuxAppshotTarget").length - 1 +
+      helpers.reduce((sum, source) => sum + source.split("codexLinuxAppshotTarget").length - 1, 0);
+    const helpersPatched = helpers.every((source) => source.includes(
+      `dispatchHostMessage({type:"appshot-shortcut",` +
+      `...(codexLinuxAppshotTarget==null?{}:{codexLinuxAppshotTarget})})`));
     return markerCount === 1 &&
-      menuSource.split("codexLinuxAppshotTarget").length - 1 === 4 &&
-      menuSource.includes(`dispatchHostMessage({type:"appshot-shortcut",` +
-        `...(codexLinuxAppshotTarget==null?{}:{codexLinuxAppshotTarget})})`) &&
+      totalTargets === 1 + 3 * helpers.length &&
+      helpersPatched &&
       handlerSource.split(APPSHOT_SELF_TARGET).length === 2 &&
       handlerSource.includes("=async function(codexLinuxAppshotEvent){") &&
       handlerSource.includes("codexLinuxAppshotEvent?.codexLinuxAppshotTarget===\`self\`")
@@ -201,7 +207,7 @@ function appshotCurrentWindowMenuState(menuSource, handlerSource) {
 
   const { menu, helper } = appshotCurrentWindowMenuPatterns();
   const menuMatches = [...menuSource.matchAll(menu)];
-  const helperMatches = [...menuSource.matchAll(helper)];
+  const helperMatches = helpers.map((source) => [...source.matchAll(helper)]);
   const fetch = /let\{data:([A-Za-z_$][\w$]*)\}=await ([A-Za-z_$][\w$]*)\(\)/u
     .exec(handlerSource.slice(marker, marker + 150));
   if (menuMatches.length !== 1 || !fetch ||
@@ -210,11 +216,11 @@ function appshotCurrentWindowMenuState(menuSource, handlerSource) {
         .test(handlerSource.slice(marker, marker + 500))) {
     return { kind: "invalid" };
   }
-  if (helperMatches.length !== 1) return { kind: "invalid" };
+  if (helperMatches.some((matches) => matches.length !== 1)) return { kind: "invalid" };
   return {
     fetch,
     helper,
-    helperMatch: helperMatches[0],
+    helperMatches,
     kind: "current",
     menu,
     menuMatch: menuMatches[0],
@@ -223,14 +229,14 @@ function appshotCurrentWindowMenuState(menuSource, handlerSource) {
   };
 }
 
-function matchesLinuxAppshotCurrentWindowMenuContract(menuSource, handlerSource) {
-  const state = appshotCurrentWindowMenuState(menuSource, handlerSource);
+function matchesLinuxAppshotCurrentWindowMenuContract(menuSource, helperSources, handlerSource) {
+  const state = appshotCurrentWindowMenuState(menuSource, helperSources, handlerSource);
   return state.kind === "current" || state.kind === "patched";
 }
 
-function applyLinuxAppshotCurrentWindowMenuPatch(menuSource, handlerSource) {
-  const state = appshotCurrentWindowMenuState(menuSource, handlerSource);
-  if (state.kind === "patched") return { menuSource, handlerSource, changed: false };
+function applyLinuxAppshotCurrentWindowMenuPatch(menuSource, helperSources, handlerSource) {
+  const state = appshotCurrentWindowMenuState(menuSource, helperSources, handlerSource);
+  if (state.kind === "patched") return { menuSource, helperSources, handlerSource, changed: false };
   if (state.kind !== "current") {
     if (menuSource.includes("chatgpt-context:attach-appshot") || handlerSource.includes("Appshot shortcut received")) {
       warn("Could not find one complete current AppShots menu owner", "Linux current-window AppShot patch");
@@ -246,14 +252,18 @@ function applyLinuxAppshotCurrentWindowMenuPatch(menuSource, handlerSource) {
     `defaultMessage:\`Attach current ChatGPT Community window\`,` +
     `description:\`Dropdown item label to attach an appshot from the current ChatGPT Community window\`}),` +
     `searchTerms:[\`appshot\`,\`screenshot\`,\`ChatGPT Community\`,\`current window\`]}`;
-  const helperTarget = state.helperMatch[5];
-  const patchedHelper = state.helperMatch[0]
-    .replace(`target:${helperTarget}})`, `target:${helperTarget},codexLinuxAppshotTarget})`)
-    .replace(/\{type:(["`])appshot-shortcut\1\}/u,
-      `{type:$1appshot-shortcut$1,...(codexLinuxAppshotTarget==null?{}:{codexLinuxAppshotTarget})}`);
+  const helpersArray = Array.isArray(helperSources) ? helperSources : [helperSources];
+  const patchedHelpers = state.helperMatches.map((matches) => {
+    const helperTarget = matches[0][5];
+    return matches[0][0]
+      .replace(`target:${helperTarget}})`, `target:${helperTarget},codexLinuxAppshotTarget})`)
+      .replace(/\{type:(["`])appshot-shortcut\1\}/u,
+        `{type:$1appshot-shortcut$1,...(codexLinuxAppshotTarget==null?{}:{codexLinuxAppshotTarget})}`);
+  });
   const patchedMenu = menuSource
-    .replace(state.menuMatch[0], () => `[${menuCall.slice(1, -1)},${selfItem}]`)
-    .replace(state.helperMatch[0], patchedHelper);
+    .replace(state.menuMatch[0], () => `[${menuCall.slice(1, -1)},${selfItem}]`);
+  const patchedHelpersFull = state.helperMatches.map((matches, index) =>
+    helpersArray[index].replace(matches[0][0], () => patchedHelpers[index]));
   const fetchedTarget = state.fetch[1];
   const { header, headerStart, registration, effect } = state.route;
   const patchedHeader = header[0].replace("function(){", "function(codexLinuxAppshotEvent){");
@@ -267,8 +277,8 @@ function applyLinuxAppshotCurrentWindowMenuPatch(menuSource, handlerSource) {
   const newFetch = `let{data:${fetchedTarget}}=codexLinuxAppshotEvent?.codexLinuxAppshotTarget===\`self\`?` +
     `{data:${selfTarget}}:await ${state.fetch[2]}()`;
   const finalHandler = patchedHandler.replace(oldFetch, () => newFetch);
-  return appshotCurrentWindowMenuState(patchedMenu, finalHandler).kind === "patched"
-    ? { menuSource: patchedMenu, handlerSource: finalHandler, changed: true }
+  return appshotCurrentWindowMenuState(patchedMenu, patchedHelpersFull, finalHandler).kind === "patched"
+    ? { menuSource: patchedMenu, helperSources: patchedHelpersFull, handlerSource: finalHandler, changed: true }
     : null;
 }
 
@@ -299,6 +309,8 @@ function patchLinuxAppshotCurrentWindowMenuAssets(extractedDir) {
   }
   const menus = [];
   const handlers = [];
+  const helpers = [];
+  const { helper: helperPattern } = appshotCurrentWindowMenuPatterns();
   for (const assetPath of appshotAssetPaths(extractedDir)) {
     const source = fs.readFileSync(assetPath, "utf8");
     if (source.includes("chatgpt-context:attach-appshot") || source.includes(APPSHOT_CURRENT_WINDOW_MARKER)) {
@@ -307,15 +319,23 @@ function patchLinuxAppshotCurrentWindowMenuAssets(extractedDir) {
     if (source.includes("Appshot shortcut received") || source.includes("codexLinuxAppshotEvent")) {
       handlers.push({ path: assetPath, source });
     }
+    if ([...source.matchAll(new RegExp(helperPattern.source, "g"))].length === 1 ||
+        (source.includes("codexLinuxAppshotTarget") && source.includes("dispatchHostMessage"))) {
+      helpers.push({ path: assetPath, source });
+    }
   }
-  if (menus.length !== 1 || handlers.length !== 1) {
+  const helperFiles = helpers.filter(({ path: helperPath }) =>
+    !menus.some(({ path: menuPath }) => menuPath === helperPath) &&
+    !handlers.some(({ path: handlerPath }) => handlerPath === helperPath));
+  if (menus.length !== 1 || handlers.length !== 1 || helperFiles.length === 0) {
     recordStrategy("linux-appshots-current-window-menu", "none");
     return { matched: 0, changed: 0, reason: "AppShots menu or handler asset not unique" };
   }
   const [{ path: menuPath, source: menuSource }] = menus;
   const [{ path: handlerPath, source: handlerSource }] = handlers;
-  const state = appshotCurrentWindowMenuState(menuSource, handlerSource);
-  const patched = applyLinuxAppshotCurrentWindowMenuPatch(menuSource, handlerSource);
+  const helperSources = helperFiles.map(({ source }) => source);
+  const state = appshotCurrentWindowMenuState(menuSource, helperSources, handlerSource);
+  const patched = applyLinuxAppshotCurrentWindowMenuPatch(menuSource, helperSources, handlerSource);
   if (!patched) {
     recordStrategy("linux-appshots-current-window-menu", "none");
     return { matched: 0, changed: 0, reason: "AppShots menu and handler contract changed" };
@@ -327,17 +347,23 @@ function patchLinuxAppshotCurrentWindowMenuAssets(extractedDir) {
     );
     return { matched: 1, changed: 0 };
   }
-  let wroteMenu = false;
+  const writtenHelpers = [];
   try {
     fs.writeFileSync(menuPath, patched.menuSource, "utf8");
-    wroteMenu = true;
+    helperFiles.forEach(({ path: helperPath }, index) => {
+      fs.writeFileSync(helperPath, patched.helperSources[index], "utf8");
+      writtenHelpers.push(helperPath);
+    });
     fs.writeFileSync(handlerPath, patched.handlerSource, "utf8");
   } catch (error) {
-    if (wroteMenu) fs.writeFileSync(menuPath, menuSource, "utf8");
+    fs.writeFileSync(menuPath, menuSource, "utf8");
+    helperFiles.forEach(({ path: helperPath, source }) => {
+      if (writtenHelpers.includes(helperPath)) fs.writeFileSync(helperPath, source, "utf8");
+    });
     throw error;
   }
   recordStrategy("linux-appshots-current-window-menu", "upstream");
-  return { matched: 1, changed: 2 };
+  return { matched: 1, changed: 1 + helperFiles.length + 1 };
 }
 
 // The Codex composer builds its own context menu and its own appshot entry.

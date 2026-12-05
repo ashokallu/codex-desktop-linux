@@ -14,9 +14,9 @@ const {
 const { descriptors, patchRequiredShellEnvironment } = require("./patch.js");
 
 // Independent reduced fixture of the signed shell loader contract.
-const FIXTURE = "let load=async function(caller,timeout){let started=Date.now();electron.app.isPackaged||clean();" +
-  "let abort=new AbortController;let result=await spawnShell(abort.signal);" +
-  "logger(\"Failed to load shell env\",{resultSource:\"load\"});return result};";
+const FIXTURE = "let load=async function(caller,timeout){var limit;let timer,abort,started=Date.now();electron.app.isPackaged||clean();" +
+  "let result=await(limit=timeout,abort=new AbortController,spawnShell({interactive:!0,extraEnv:{},signal:abort.signal}));" +
+  "let record={resultSource:\"load\"};logger(\"Failed to load shell env\",record);return result};";
 
 test("the required core descriptor patches exactly one shell module", (t) => {
   assert.deepEqual(descriptors.map(({ id, phase, ciPolicy }) => ({ id, phase, ciPolicy })), [{
@@ -28,7 +28,7 @@ test("the required core descriptor patches exactly one shell module", (t) => {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const buildDir = path.join(root, ".vite", "build");
   fs.mkdirSync(buildDir, { recursive: true });
-  const file = path.join(buildDir, "shell.js");
+  const file = path.join(buildDir, "early-bootstrap-1-0a1b.js");
   const drifted = FIXTURE.replace("Date.now()", "performance.now()");
   fs.writeFileSync(file, drifted);
   assert.throws(() => patchRequiredShellEnvironment(root), /intact shell environment startup function/);
@@ -38,7 +38,7 @@ test("the required core descriptor patches exactly one shell module", (t) => {
   const patched = fs.readFileSync(file, "utf8");
   assert.equal(patched.replace(DEFER, ""), FIXTURE);
   assert.deepEqual(patchRequiredShellEnvironment(root), { changed: false });
-  fs.copyFileSync(file, path.join(buildDir, "duplicate.js"));
+  fs.copyFileSync(file, path.join(buildDir, "early-bootstrap-2-2c3d.js"));
   assert.throws(() => patchRequiredShellEnvironment(root), /exactly one official shell environment module/);
   assert.equal(fs.readFileSync(file, "utf8"), patched);
 });
@@ -130,15 +130,95 @@ test("matches renamed minified bindings without depending on the original identi
 
 test("applies to the signed official shell environment module", {
   skip: process.env.CODEX_SIGNED_EXTRACTED_APP == null,
-}, () => {
-  const dir = path.join(process.env.CODEX_SIGNED_EXTRACTED_APP, ".vite", "build");
-  const sources = fs.readdirSync(dir).filter((name) => name.endsWith(".js"))
-    .map((name) => fs.readFileSync(path.join(dir, name), "utf8"))
-    .filter((source) => matchesShellEnvironment(source));
-  assert.equal(sources.length, 1);
-  const patched = applyShellEnvironmentStartup(sources[0]);
-  assert.notEqual(patched, sources[0]);
-  assert.equal(patched.replace(DEFER, ""), sources[0]);
-  new vm.Script(patched);
-  assert.equal(applyShellEnvironmentStartup(patched), patched);
+}, (t) => {
+  const signed = path.join(process.env.CODEX_SIGNED_EXTRACTED_APP, ".vite", "build");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "signed-shell-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const buildDir = path.join(root, ".vite", "build");
+  fs.cpSync(signed, buildDir, { recursive: true });
+  const names = fs.readdirSync(signed, { recursive: true }).filter((name) => name.endsWith(".js"));
+  const read = (dir, name) => fs.readFileSync(path.join(dir, name), "utf8");
+  // The production descriptor owns candidate selection across the whole tree.
+  const [{ apply }] = descriptors;
+
+  assert.deepEqual(apply(root), { changed: true });
+  const changed = names.filter((name) => read(buildDir, name) !== read(signed, name));
+  assert.equal(changed.length, 1);
+  const patched = read(buildDir, changed[0]);
+  // Compare as booleans so a failure never prints signed bundle contents.
+  assert.ok(patched.replace(DEFER, "") === read(signed, changed[0]), "only the deferral is added");
+  let parses = true;
+  try {
+    new vm.Script(patched);
+  } catch {
+    parses = false;
+  }
+  assert.ok(parses, "patched chunk parses");
+  assert.deepEqual(apply(root), { changed: false });
+  assert.ok(read(buildDir, changed[0]) === patched, "reapplication preserves the chunk");
+});
+
+test("only bare declarations may precede the shell loader start timestamp", () => {
+  const prologue = "var limit;let timer,abort,started=Date.now();";
+  assert.equal(FIXTURE.split(prologue).length, 2);
+  assert.ok(applyShellEnvironmentStartup(FIXTURE).includes(`{${DEFER}${prologue}`));
+  for (const drifted of [
+    "var limit=probe();let timer,abort,started=Date.now();",
+    "var limit;let timer=probe(),abort,started=Date.now();",
+    "var limit;probe();let timer,abort,started=Date.now();",
+    "var limit;let timer,abort,started=clock();",
+  ]) {
+    assert.throws(
+      () => applyShellEnvironmentStartup(FIXTURE.replace(prologue, drifted)),
+      /exactly one intact shell environment startup function/,
+    );
+  }
+  assert.throws(
+    () => applyShellEnvironmentStartup(FIXTURE + FIXTURE.replace("let load=", "let other=")),
+    /exactly one intact shell environment startup function/,
+  );
+});
+
+test("the yielding function must own the shell load evidence", (t) => {
+  const notOwned = /does not own the shell load/;
+  const loader = FIXTURE.replace("started=Date.now()", "started=clock()");
+  const neighbor = "let other=async function(a,b){var c;let d,e=Date.now();electron.app.isPackaged||clean();return e};";
+  for (const source of [loader + neighbor, neighbor + loader]) {
+    assert.equal(matchesShellEnvironment(source), true);
+    assert.throws(() => applyShellEnvironmentStartup(source), notOwned);
+    // A deferral already misplaced on the neighbor is not accepted either.
+    const misplaced = source.replace("var c;", `${DEFER}var c;`);
+    assert.throws(() => applyShellEnvironmentStartup(misplaced), notOwned);
+  }
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "shell-owner-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const buildDir = path.join(root, ".vite", "build");
+  fs.mkdirSync(buildDir, { recursive: true });
+  const file = path.join(buildDir, "early-bootstrap-1-0a1b.js");
+  fs.writeFileSync(file, loader + neighbor);
+  assert.throws(() => patchRequiredShellEnvironment(root), notOwned);
+  assert.ok(fs.readFileSync(file, "utf8") === loader + neighbor);
+
+  const wrapper = "let wrap=async function(a,b){let e=Date.now();electron.app.isPackaged||clean();" +
+    `${loader}return e};`;
+  assert.throws(() => applyShellEnvironmentStartup(wrapper), notOwned);
+
+  const moved = (from, to) => {
+    assert.equal(FIXTURE.split(from).length, 2);
+    return FIXTURE.replace(from, to);
+  };
+  for (const source of [
+    moved('logger("Failed to load shell env",record);', "") +
+      'function report(){logger("Failed to load shell env")}',
+    moved('logger("Failed to load shell env",record);', '/* "Failed to load shell env" */'),
+    moved('let record={resultSource:"load"};', "let record=build();") +
+      'function build(){let r={resultSource:"load"};return r}',
+    moved("signal:abort.signal", "signal:other.signal"),
+    moved("abort=new AbortController,", "abort=makeAbort(),") +
+      "function makeAbort(){return new AbortController}",
+  ]) {
+    assert.equal(matchesShellEnvironment(source), true);
+    assert.throws(() => applyShellEnvironmentStartup(source), notOwned);
+  }
 });

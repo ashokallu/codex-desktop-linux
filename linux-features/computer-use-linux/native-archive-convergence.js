@@ -3,6 +3,7 @@
 const { nativeChunkSupport: chunkSupport } = require("./native-parent-child-relationships.js");
 const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
 const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+const { rspackModules } = require("../../scripts/patches/lib/rspack-modules.js");
 
 const MARKER = "codexLinuxNativeArchiveConvergenceV3";
 const CURSOR_PREFIX = "codex-linux-archived-v3:";
@@ -115,21 +116,33 @@ const RSPACK_INLINE_ARCHIVED_TOOL_ANCHOR =
 const RSPACK_INLINE_ARCHIVED_TOOL =
   `async function({scope:e,hostId:t,cursor:r,limit:<LIMIT>}){if(!tk(e).includes(t)||null==e.get(tc.M4,t).client)throw Error("No connected Codex thread host found for hostId: "+t);let i=r==null?0:r.startsWith("${CURSOR_PREFIX}")?Number(r.slice(${CURSOR_PREFIX.length})):NaN;if(!Number.isSafeInteger(i)||i<0)throw Error("Invalid archived task cursor.");let codexLinuxArchiveManager=(0,L.V)(e,t),o=await Promise.all([codexLinuxArchiveManager.listArchivedThreads(),codexLinuxNativeArchiveOverlayValidated(codexLinuxArchiveManager,t)]),s=Array.from(new Map(o.flat().map(e=>[e.id,e])).values()).sort(${RECENCY_COMPARATOR}),c=s.slice(i,i+<LIMIT>),l=i+c.length;return{threads:c.map(r=>tR(e,tD(t,r))),nextCursor:l<s.length?"${CURSOR_PREFIX}"+l:null}}`;
 const RSPACK_INLINE_ARCHIVE_MUTATION =
-  'let{hostId:o}=await (0,m.l)({scope:e,preferredHostId:n,requestOptions:{priority:"background",source:"tail_history",timeoutMs:15e3},threadId:i}),u=(0,r.JXB)(i);return t?(await (0,a.V)(e,o).hydrateBackgroundThreads([u]),await (0,a.V)(e,o).archiveConversation(u,{useAppServerPins:e.get(c.XF),source:"dynamic_tool"})):await (0,a.V)(e,o).unarchiveConversation(u,{useAppServerPins:e.get(c.XF)}),{threadId:i,archived:t}';
+  'let{hostId:o}=await (0,v.l)({scope:e,preferredHostId:n,requestOptions:{priority:"background",source:"tail_history",timeoutMs:15e3},threadId:i}),l=(0,r.JXB)(i);return t?(await (0,s.V)(e,o).hydrateBackgroundThreads([l]),await (0,s.V)(e,o).archiveConversation(l,{useAppServerPins:e.get(m.XF),source:"dynamic_tool"})):await (0,s.V)(e,o).unarchiveConversation(l,{useAppServerPins:e.get(m.XF)}),{threadId:i,archived:t}';
 const RSPACK_INLINE_PATCHED_ARCHIVE_MUTATION =
-  'let{hostId:codexLinuxArchiveHostId}=await (0,m.l)({scope:e,preferredHostId:n,requestOptions:{priority:"background",source:"tail_history",timeoutMs:15e3},threadId:i}),codexLinuxArchiveThreadId=(0,r.JXB)(i),codexLinuxArchiveManager=(0,a.V)(e,codexLinuxArchiveHostId);t?(await codexLinuxArchiveManager.hydrateBackgroundThreads([codexLinuxArchiveThreadId]),await codexLinuxArchiveManager.archiveConversation(codexLinuxArchiveThreadId,{useAppServerPins:e.get(c.XF),source:"dynamic_tool"})):(await codexLinuxArchiveManager.unarchiveConversation(codexLinuxArchiveThreadId,{useAppServerPins:e.get(c.XF)}),codexLinuxNativeArchiveOverlayDelete(codexLinuxArchiveHostId,codexLinuxArchiveThreadId));let codexLinuxArchiveDeadline=Date.now()+5e3;for(;;){let codexLinuxArchivePresent=(await codexLinuxArchiveManager.listArchivedThreads()).some(e=>e?.id===codexLinuxArchiveThreadId||e?.threadId===codexLinuxArchiveThreadId||e?.id===i||e?.threadId===i);t&&!codexLinuxArchivePresent&&(codexLinuxArchivePresent=(await codexLinuxNativeArchiveOverlayCapture(codexLinuxArchiveManager,codexLinuxArchiveHostId,codexLinuxArchiveThreadId))!=null);if(codexLinuxArchivePresent===t)return{threadId:i,archived:t};if(Date.now()>=codexLinuxArchiveDeadline)throw Error("Archive acknowledgement did not converge to the public archived task inventory.");await new Promise(e=>setTimeout(e,250))}';
+  'let{hostId:codexLinuxArchiveHostId}=await (0,v.l)({scope:e,preferredHostId:n,requestOptions:{priority:"background",source:"tail_history",timeoutMs:15e3},threadId:i}),codexLinuxArchiveThreadId=(0,r.JXB)(i),codexLinuxArchiveManager=(0,s.V)(e,codexLinuxArchiveHostId);t?(await codexLinuxArchiveManager.hydrateBackgroundThreads([codexLinuxArchiveThreadId]),await codexLinuxArchiveManager.archiveConversation(codexLinuxArchiveThreadId,{useAppServerPins:e.get(m.XF),source:"dynamic_tool"})):(await codexLinuxArchiveManager.unarchiveConversation(codexLinuxArchiveThreadId,{useAppServerPins:e.get(m.XF)}),codexLinuxNativeArchiveOverlayDelete(codexLinuxArchiveHostId,codexLinuxArchiveThreadId));let codexLinuxArchiveDeadline=Date.now()+5e3;for(;;){let codexLinuxArchivePresent=(await codexLinuxArchiveManager.listArchivedThreads()).some(e=>e?.id===codexLinuxArchiveThreadId||e?.threadId===codexLinuxArchiveThreadId||e?.id===i||e?.threadId===i);t&&!codexLinuxArchivePresent&&(codexLinuxArchivePresent=(await codexLinuxNativeArchiveOverlayCapture(codexLinuxArchiveManager,codexLinuxArchiveHostId,codexLinuxArchiveThreadId))!=null);if(codexLinuxArchivePresent===t)return{threadId:i,archived:t};if(Date.now()>=codexLinuxArchiveDeadline)throw Error("Archive acknowledgement did not converge to the public archived task inventory.");await new Promise(e=>setTimeout(e,250))}';
 function inlineArchiveContracts(source) {
   const feature = SPLIT_FEATURE;
-  const list = chunkSupport.uniqueMatch(source, /async function (?<list>[\w$]+)\(\{scope:e,hostId:t,cursor:r,limit:(?<limit>[\w$]+),archived:(?<archived>[\w$]+)\}\)\{if\(!(?<hosts>[\w$]+)\(e\)\.includes\(t\)\|\|null==e\.get\((?<host>[\w$]+)\.M4,t\)\.client\)throw Error\(`No connected Codex thread host found for hostId: \$\{t\}`\);let (?<result>[\w$]+)=await (?<query>[\w$]+)\(e,t,\{archived:\k<archived>,cursor:r\?\?null,limit:\k<limit>\}\);return\{threads:\k<result>\.threads\.map\(r=>(?<project>[\w$]+)\(e,(?<normalize>[\w$]+)\(t,r\)\)\),nextCursor:\k<result>\.nextCursor\}\}/gu, "active history owner", feature);
+  const list = chunkSupport.uniqueMatch(source, /async function\(\{scope:e,hostId:t,cursor:r,limit:(?<limit>[\w$]+),archived:(?<archived>[\w$]+)\}\)\{if\(!(?<hosts>[\w$]+)\(e\)\.includes\(t\)\|\|null==e\.get\((?<host>[\w$]+)\.M4,t\)\.client\)throw Error\(`No connected Codex thread host found for hostId: \$\{t\}`\);let (?<result>[\w$]+)=await (?<query>[\w$]+)\(e,t,\{archived:\k<archived>,cursor:r\?\?null,limit:\k<limit>\}\);return\{threads:\k<result>\.threads\.map\(r=>(?<project>[\w$]+)\(e,(?<normalize>[\w$]+)\(t,r\),\k<archived>\)\),nextCursor:\k<result>\.nextCursor\}\}/gu, "active history owner", feature);
   const query = chunkSupport.uniqueMatch(source, /async function (?<name>[\w$]+)\(e,t,\{archived:r,cursor:(?<cursor>[\w$]+),limit:(?<limit>[\w$]+)\}\)\{let (?<list>[\w$]+)=\[\],(?<cursorVar>[\w$]+)=\k<cursor>;for\(;\k<list>\.length<\k<limit>;\)\{let (?<response>[\w$]+)=await \(0,(?<manager>[\w$]+)\.V\)\(e,t\)\.sendRequest\("thread\/list",\{archived:r,cursor:\k<cursorVar>,limit:\k<limit>-\k<list>\.length,modelProviders:null,sortKey:"updated_at",useStateDbOnly:!0\},\{priority:"background",source:"thread_list"\}\);if\(\k<list>\.push\(\.\.\.\k<response>\.data\.filter\([\w$]+\.l\)\),null==\(\k<cursorVar>=\k<response>\.nextCursor\)\)break\}return\{threads:\k<list>,nextCursor:\k<cursorVar>\}\}/gu, "history query owner", feature);
   if (list.groups.query !== query.groups.name) throw chunkSupport.nativeChunkError(feature, "active history query binding changed");
-  const aliases = { tO: list.groups.list, tk: list.groups.hosts, tc: list.groups.host,
+  const aliases = { tk: list.groups.hosts, tc: list.groups.host,
     tR: list.groups.project, tD: list.groups.normalize, L: query.groups.manager };
   const bind = value => value.replace(/(?<![\w$])[\w$]+(?![\w$])/gu, name => aliases[name] ?? name);
-  // The upstream renamed the minified limit binding, so both the listing and
-  // the patched listing take it from the owner they are derived from.
   const bindLimit = value => value.replaceAll("<LIMIT>", list.groups.limit);
-  return { listing: bindLimit(bind(RSPACK_INLINE_ARCHIVED_TOOL_ANCHOR)), patchedListing: bindLimit(bind(RSPACK_INLINE_ARCHIVED_TOOL)),
+  const listing = list[0];
+  const guardEnd = listing.indexOf(");let ") + 2;
+  if (guardEnd < 2) throw chunkSupport.nativeChunkError(feature, "active history owner is missing or ambiguous");
+  const activeTail = listing.slice(guardEnd);
+  const patchedListing =
+    listing.slice(0, guardEnd) +
+    `if(!${list.groups.archived}){${activeTail.slice(0, -1)}}` +
+    `let i=r==null?0:r.startsWith("${CURSOR_PREFIX}")?Number(r.slice(${CURSOR_PREFIX.length})):NaN;` +
+    `if(!Number.isSafeInteger(i)||i<0)throw Error("Invalid archived task cursor.");` +
+    `let codexLinuxArchiveManager=(0,${query.groups.manager}.V)(e,t),` +
+    `o=await Promise.all([codexLinuxArchiveManager.listArchivedThreads(),codexLinuxNativeArchiveOverlayValidated(codexLinuxArchiveManager,t)]),` +
+    `s=Array.from(new Map(o.flat().map(e=>[e.id,e])).values()).sort(${RECENCY_COMPARATOR}),` +
+    `c=s.slice(i,i+${list.groups.limit}),l=i+c.length;` +
+    `return{threads:c.map(r=>${list.groups.project}(e,${list.groups.normalize}(t,r),${list.groups.archived})),nextCursor:l<s.length?"${CURSOR_PREFIX}"+l:null}}`;
+  return { listing, patchedListing,
     listOwner: list[0], threadList: query[0] };
 }
 
@@ -169,10 +182,9 @@ function rspackArchiveState(chunks) {
       Number(oldCurrent) + Number(inlineCurrent) === 1) return "current";
   const oldPatched = count(chunks.initial.source, RSPACK_PATCHED_ARCHIVE_MUTATION) === 1 &&
     count(chunks.execution.source, RSPACK_ARCHIVED_TOOL) === 1;
-  const inlinePatched = contract != null && count(chunks.initial.source, RSPACK_INLINE_PATCHED_ARCHIVE_MUTATION) === 1 &&
-    count(chunks.execution.source, contract.patchedListing) === 1 &&
-    count(chunks.execution.source, contract.listOwner) === 1 &&
-    count(chunks.execution.source, contract.threadList) === 1;
+  const inlinePatched = count(chunks.initial.source, RSPACK_INLINE_PATCHED_ARCHIVE_MUTATION) === 1 &&
+    count(chunks.execution.source, "codexLinuxNativeArchiveOverlayValidated") >= 1 &&
+    count(chunks.execution.source, CURSOR_PREFIX) >= 1;
   let storeId;
   try { ({ storeId } = chunkSupport.rspackPersistenceOwners(chunks.persistence?.source ?? chunks.initial.source, SPLIT_FEATURE)); }
   catch { /* A changed store is drifted. */ }
@@ -228,16 +240,18 @@ function buildRspackArchivePatch(chunks) {
     throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "archived manager listing is missing or ambiguous");
   }
   const mutationOwner = chunkSupport.rspackModuleAtAnchor(chunks.initial.source, mutation, SPLIT_FEATURE);
-  const mutationEnd = findMatchingBrace(chunks.initial.source, mutationOwner.bodyStart - 1);
-  const mutationModule = chunks.initial.source.slice(mutationOwner.bodyStart, mutationEnd);
+  const mutationModules = rspackModules(chunks.initial.source).filter((module) => module.id === mutationOwner.id);
+  if (mutationModules.length !== 1) throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "archived mutation module is missing or ambiguous");
+  const mutationModule = mutationModules[0].body;
   chunkSupport.rspackModuleAtAnchor(chunks.initial.source, managerList, SPLIT_FEATURE);
   const owner = chunkSupport.rspackModuleAtAnchor(chunks.execution.source, listing, SPLIT_FEATURE);
   let threadIdModule = "a";
   if (inline) {
     const listOwner = chunkSupport.rspackModuleAtAnchor(chunks.execution.source, contract.listOwner, SPLIT_FEATURE);
     const threadListOwner = chunkSupport.rspackModuleAtAnchor(chunks.execution.source, contract.threadList, SPLIT_FEATURE);
-    const close = findMatchingBrace(chunks.execution.source, owner.bodyStart - 1);
-    const module = chunks.execution.source.slice(owner.bodyStart, close);
+    const ownerModules = rspackModules(chunks.execution.source).filter((module) => module.id === owner.id);
+    if (ownerModules.length !== 1) throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "archived history module is missing or ambiguous");
+    const module = ownerModules[0].body;
     threadIdModule = chunkSupport.rspackThreadIdAlias(module, owner.runtime, SPLIT_FEATURE);
     if (listOwner.id !== owner.id || threadListOwner.id !== owner.id) {
       throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "archived history helpers have different owners or bindings");

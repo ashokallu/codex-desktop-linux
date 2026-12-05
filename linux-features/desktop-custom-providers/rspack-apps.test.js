@@ -9,7 +9,7 @@ const vm = require("node:vm");
 const { descriptors } = require("./apps-ui-patch.js");
 
 const chunk = (id, body) => `export const __rspack_esm_id=${id};export const __webpack_modules__={${body}};`;
-const setup = chunk(1, 'S(e,t,n){var J=n("jsx"),R=n("react");function Setup(e){let x,{selection:s,presentation:p,onLocalSelected:on,disabled:d,hideExecutionSelector:h}=e;' +
+const setup = chunk(1, 'S(e,t,n){var J=n("jsx"),R=n("react");function Setup(e){let x,{selection:s,registerOpenCommand:rc,presentation:p,onLocalSelected:on,disabled:d,hideExecutionSelector:h}=e;' +
   '(0,R.useState)(0);let label={id:"composer.newTask.thisComputer"},value=(0,J.jsxs)("div",{children:[label]});return x=0,value}n.d(t,{setup:()=>Setup})}');
 const menu = chunk(2, 'J(e,t,n){var a=n("jsx");function f(){return(0,a.jsx)("span",{})}},' +
   'M(e,t,n){"use strict";var j=n("jsx");async function Menu({scope:s,target:t,surface:surface,extra:extra,actions:n}){let{conversationId:id,hostId:host,cwd:cwd}=t;' +

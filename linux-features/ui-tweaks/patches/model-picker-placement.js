@@ -36,8 +36,9 @@ const { recordStrategy } = require("../../../scripts/patches/strategy-telemetry.
 const PLACEMENT_MARKER = "codex-linux-model-picker-prefer-top";
 const JS_IDENT = "[A-Za-z_$][\\w$]*";
 const PICKER_TRIGGER_PREFIX =
-  `\\(0,(${JS_IDENT})\\.jsx\\)\\((${JS_IDENT})\\.yl,\\{submenuLabel:${JS_IDENT},` +
-  `submenuTriggerRef:${JS_IDENT},submenuIcon:${JS_IDENT},align:${JS_IDENT},` +
+  `\\(0,(${JS_IDENT})\\.jsx\\)\\((${JS_IDENT})\\.${JS_IDENT},\\{portalContainer:${JS_IDENT},` +
+  `submenuLabel:${JS_IDENT},submenuTriggerRef:${JS_IDENT},guide:${JS_IDENT},` +
+  `submenuIcon:${JS_IDENT},align:${JS_IDENT},` +
   `alignOffset:${JS_IDENT},contentClassName:${JS_IDENT},contentRef:${JS_IDENT},` +
   `disabled:${JS_IDENT},onCloseAutoFocus:${JS_IDENT},onEscapeKeyDown:${JS_IDENT},` +
   `onOpenChange:${JS_IDENT},open:${JS_IDENT},`;
@@ -277,8 +278,9 @@ function applyOverlayPrecedencePatch(source, context = {}) {
 const SHARED_SIDE_MARKER = "codex-linux-model-picker-shared-side-top";
 const MEMBER_EXPR = "[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*";
 const SHARED_OWNER_PREFIX =
-  `\\.yl,\\{submenuLabel:${MEMBER_EXPR},submenuAriaLabel:${MEMBER_EXPR},` +
-  `submenuIcon:${MEMBER_EXPR},submenuTriggerRef:${MEMBER_EXPR},align:${MEMBER_EXPR},` +
+  `\\.${JS_IDENT},\\{submenuLabel:${MEMBER_EXPR},submenuAriaLabel:${MEMBER_EXPR},` +
+  `submenuIcon:${MEMBER_EXPR},submenuTriggerRef:${MEMBER_EXPR},guide:${MEMBER_EXPR},` +
+  `align:${MEMBER_EXPR},` +
   `contentClassName:${MEMBER_EXPR},contentRef:${MEMBER_EXPR},` +
   `portalContainer:${MEMBER_EXPR},contentStyle:${MEMBER_EXPR},disabled:${MEMBER_EXPR},` +
   `open:${MEMBER_EXPR},triggerButton:${MEMBER_EXPR},onCloseAutoFocus:${MEMBER_EXPR},` +
@@ -380,7 +382,7 @@ const descriptors = [
     // loaded async chunk; patch all of them and fail closed on a bundle whose
     // owner contract is ambiguous or partially patched.
     pattern: /\.js$/,
-    assetNeedles: ["submenuTriggerRef:", ".yl,{"],
+    assetNeedles: ["submenuTriggerRef:", "{portalContainer:"],
     assetMatch: (source) => hasPlacementOwner(source),
     allowMultipleAssets: true,
     missingDescription: "composer model picker placement owner",
@@ -414,7 +416,7 @@ const descriptors = [
     // copy of the contract. Patch it there and fail closed on a bundle whose
     // contract is ambiguous or partially patched.
     pattern: /\.js$/,
-    assetNeedles: ["submenuAriaLabel:", "portalContainer:", ".yl,{"],
+    assetNeedles: ["submenuAriaLabel:", "portalContainer:", "submenuTriggerRef:"],
     assetMatch: (source) => hasSharedOwner(source),
     allowMultipleAssets: true,
     missingDescription: "shared composer model picker side owner",

@@ -5328,7 +5328,7 @@ test("a pending child cancellation is warning, not confirmed success", async () 
 
 test("thread menu refresh opt-in descriptor records a verified match strategy", () => {
   const descriptor = descriptors.find(({ id }) => id === "acp-thread-menu-refresh-opt-in");
-  const thread = 'C.t({onBeforeOpen:()=>{let e=ready();return Promise.allSettled([e]).then(done)},shortcuts:{"archive-thread":a,"copy-working-directory":b}})';
+  const thread = 'function view(c,a,b){let m;c[0]!==a?(m={"archive-thread":a,"copy-working-directory":b},c[0]=a,c[1]=m):m=c[1];let s$=m;C.t({onBeforeOpen:()=>{let e=ready();return Promise.allSettled([e]).then(done)},shortcuts:s$,trigger:"click"})}';
   drainStrategies();
   const patched = descriptor.apply(thread);
   assert.notEqual(patched, thread);

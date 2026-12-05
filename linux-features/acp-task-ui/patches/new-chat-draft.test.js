@@ -6,8 +6,9 @@ const vm = require("node:vm");
 const { descriptor } = require("./new-chat-draft.js");
 
 const source = [
+  'const route={E:path=>path};',
   'function start(router,t,events){const{onFreshChatDraftCreated:f,onNavigate:b}=t;',
-  'const H=router.prepareNavigation("/",t);(false||null!=H)&&((b?.(),t?.codexAppMode!=null)?events.push("mode"):void 0,H())}',
+  'const H=router.prepareNavigation((0,route.E)("/"),t);(false||null!=H)&&((b?.(),t?.codexAppMode!=null)?events.push("mode"):void 0,H())}',
   'globalThis.entry={startNewConversation:start};',
 ].join("");
 

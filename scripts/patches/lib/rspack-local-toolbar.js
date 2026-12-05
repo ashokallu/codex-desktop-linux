@@ -8,10 +8,10 @@ const LOCAL_TOOLBAR = new RegExp([
   '\\(0,(?<jsx>[\\w$]+)\\.jsxs\\)\\(\\k<jsx>\\.Fragment,\\{children:\\[',
   '[\\w$]+\\?\\(0,\\k<jsx>\\.jsxs\\)\\(\\k<jsx>\\.Fragment,\\{children:\\[',
   '\\(0,\\k<jsx>\\.jsx\\)\\((?<header>[\\w$]+\\.[\\w$]+)\\.HeaderAction,\\{',
-  'actionId:"orbit-voice-call",align:"end",order:330,unifiedSlotPosition:"threadSummary",',
+  'actionId:"orbit-voice-call",align:"end",order:330,unifiedSlotPosition:"thread",',
   'children:\\(0,\\k<jsx>\\.jsx\\)\\([\\w$]+\\.[\\w$]+,\\{conversationId:\\k<thread>\\}\\)\\}\\),',
   '\\(0,\\k<jsx>\\.jsx\\)\\([\\w$]+,\\{\\}\\)\\]\\}\\):null,',
-  '\\(0,\\k<jsx>\\.jsx\\)\\([\\w$]+,\\{conversationId:\\k<thread>,isChatPaneHidden:[\\w$]+,',
+  '[\\w$]+&&\\(0,\\k<jsx>\\.jsx\\)\\([\\w$]+,\\{conversationId:\\k<thread>,isChatPaneHidden:[\\w$]+,',
   'onOpenBackgroundAgent:[\\w$]+,onOpenPullRequestSidePanel:[\\w$]+,',
   'onOpenSubagentsPanel:[\\w$]+\\}\\)\\]\\}\\)',
 ].join(""), "g");

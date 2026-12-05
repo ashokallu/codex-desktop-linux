@@ -6133,3 +6133,101 @@ test("(#11-#20) contacted prompt-carrying SESSION_CREATE_FAILED classifies as at
   const prelaunchMarked = settled.activity.some(entry => entry.messageId === claim.promptMessageId && entry.prelaunchInterrupted === true);
   assert.equal(prelaunchMarked, false);
 });
+
+test("advanced job survives a failed result write and a late result cannot rebind it", { timeout: 60_000 }, async t => {
+  const advanced = nextJobId => ({ turnComplete: true, sessionClosed: false, cleanupComplete: true, nextJobId,
+    messages: [{ messageId: "advanced_reply", actor: "agent", text: "reply" }] });
+  const fullDisk = () => { throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" }); };
+  const cancel = async f => {
+    const childId = f.creates[0];
+    const { child } = await f.store.read({ childId });
+    return f.host.cancel({ conversationId: child.parentTaskId, childId });
+  };
+
+  let failed, firstJob;
+  failed = await fixture(t, { onSendMessage: async ({ jobId }) => {
+    firstJob = jobId;
+    failed.setNextAppendHook(fullDisk);
+    return advanced("job_advanced");
+  } });
+  const sent = await sendInitial(failed);
+  assert.equal(sent.ok, false);
+  assert.match(sent.error, /could not be persisted/u);
+  assert.notEqual(firstJob, "job_advanced");
+  await cancel(failed);
+  assert.deepEqual(failed.cancelCalls, ["job_advanced"]);
+  assert.equal(failed.prompts.length, 1);
+
+  // The owner's cancellation supersedes the prompt before its result arrives.
+  const entered = Promise.withResolvers(), held = Promise.withResolvers();
+  t.after(() => held.resolve());
+  let late, heldJob;
+  late = await fixture(t, { onSendMessage: async ({ jobId }) => {
+    heldJob = jobId;
+    entered.resolve();
+    await held.promise;
+    return advanced("job_late");
+  } });
+  const pending = sendInitial(late);
+  await entered.promise;
+  late.setCancelError(new Error("transport unavailable"));
+  assert.equal((await cancel(late)).ok, false);
+  held.resolve();
+  assert.equal((await pending).ok, false);
+  late.setCancelError(null);
+  await cancel(late);
+  assert.deepEqual(late.cancelCalls, [heldJob, heldJob]);
+  assert.equal(late.prompts.length, 1);
+});
+
+for (const followUp of [false, true]) {
+  const path = followUp ? "follow-up" : "initial";
+  test(`overlapping cancellation stops the advanced job after a failed ${path} result write`, { timeout: 60_000 }, async t => {
+    const entered = Promise.withResolvers(), held = Promise.withResolvers();
+    t.after(() => held.resolve());
+    const cancelled = [];
+    let f, sends = 0, adapterJob, racedJob;
+    const completed = nextJobId => ({ turnComplete: true, sessionClosed: false, cleanupComplete: true, nextJobId,
+      messages: [{ messageId: `reply_${nextJobId}`, actor: "agent", text: "reply" }] });
+    f = await fixture(t, {
+      onSendMessage: async ({ jobId }) => {
+        if (++sends === 1 && followUp) return completed("job_first");
+        racedJob = jobId;
+        adapterJob = "job_advanced";
+        entered.resolve();
+        await held.promise;
+        f.setNextAppendHook(() => { throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" }); });
+        return completed(adapterJob);
+      },
+      // Like the real adapters, only the current job can be stopped. The result
+      // is released after the first attempt, so cancellation precedes persistence.
+      turnControlAdapter: { cancel: async ({ jobId }) => {
+        cancelled.push(jobId);
+        held.resolve();
+        const current = jobId === adapterJob;
+        return { cancelled: current, reconciled: current, jobId, descendants: [] };
+      } },
+    });
+    if (followUp) assert.equal((await sendInitial(f)).ok, true);
+    const pending = followUp
+      ? f.store.read({ childId: f.creates[0] }).then(({ child }) => f.attemptResume({
+        childId: child.childId, conversationId: child.parentTaskId, message: "follow up" }))
+      : sendInitial(f);
+    await Promise.race([entered.promise, pending.then(() => { throw new Error("send settled before the raced dispatch"); })]);
+    const childId = f.creates[0];
+    const { child } = await f.store.read({ childId });
+    const receipt = await f.host.cancel({ conversationId: child.parentTaskId, childId });
+    const sent = await pending;
+
+    assert.deepEqual(cancelled, [racedJob, "job_advanced"]);
+    assert.equal(receipt.ok, false);
+    assert.equal(sent.ok, false);
+    assert.match(sent.error, /could not be persisted/u);
+    assert.equal(f.prompts.length, sends);
+    assert.equal(sends, followUp ? 2 : 1);
+    // The fence remains, and later cleanup keeps addressing the exact successor.
+    assert.equal((await f.store.read({ childId })).child.status, "reconciliation-required");
+    await f.host.cancel({ conversationId: child.parentTaskId, childId });
+    assert.equal(cancelled.at(-1), "job_advanced");
+  });
+}

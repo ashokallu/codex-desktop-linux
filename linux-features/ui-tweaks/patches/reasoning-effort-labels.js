@@ -41,14 +41,15 @@ function escapeRegExp(value) {
 }
 
 // The rspack webview loads each locale through one lazy map entry such as
-// "../locales/zh-CN.json":function(){return i.e(216360).then(i.t.bind(i,"wrpI",19))}.
+// "../locales/zh-CN.json":function(){return i.e(547807).then(()=>i("F4or"))}.
+// Namespace catalogs instead use .then(i.t.bind(i,"wrpI",19)).
 // The locale file name is the only stable identity of the Simplified Chinese
 // catalog; its chunk and module ids are captured from that entry, never assumed.
 function zhCnLoaderPattern() {
   return new RegExp(
     `"${escapeRegExp(ZH_CN_LOCALE_MODULE)}":function\\(\\)\\{return (?<require>${IDENT})\\.e\\((?<chunk>\\d+)\\)` +
-      `\\.then\\(\\k<require>(?<namespace>\\.t)?\\.bind\\(\\k<require>,"(?<module>[^"\\\\]+)"` +
-      `(?<mode>,\\d+)?\\)\\)\\}`,
+      `\\.then\\((?:\\(\\)=>\\k<require>\\("(?<module>[^"\\\\]+)"\\)|` +
+      `\\k<require>(?<namespace>\\.t)\\.bind\\(\\k<require>,"(?<namespaceModule>[^"\\\\]+)",\\d+\\))\\)\\}`,
     "g",
   );
 }
@@ -151,8 +152,8 @@ function findZhCnLocaleAsset(extractedDir) {
   if (loaders.length !== 1) {
     throw new Error(`Expected one Simplified Chinese locale loader, found ${loaders.length}`);
   }
-  const { chunk, module: moduleId, namespace, mode } = loaders[0].groups;
-  if (Boolean(namespace) !== Boolean(mode)) throw new Error("Inconsistent Simplified Chinese locale loader");
+  const { chunk, module, namespace, namespaceModule } = loaders[0].groups;
+  const moduleId = module ?? namespaceModule;
   const chunkPattern = new RegExp(`^async/${chunk}\\.[0-9a-f]+\\.js$`);
   const chunkAssets = assetNames.filter((assetName) => chunkPattern.test(assetName));
   if (chunkAssets.length !== 1) {

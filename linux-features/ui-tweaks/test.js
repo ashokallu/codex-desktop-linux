@@ -996,7 +996,7 @@ test("reasoning effort labels apply to the signed official compressed Simplified
     fs.readFileSync(path.join(signedAssets, name), "utf8").includes('"../locales/zh-CN.json":'));
   assert.equal(loaders.length, 1);
   const loaderSource = fs.readFileSync(path.join(signedAssets, loaders[0]), "utf8");
-  const loader = /"\.\.\/locales\/zh-CN\.json":function\(\)\{return ([\w$]+)\.e\((\d+)\)\.then\(\1\.bind\(\1,"([^"\\]+)"\)\)\}/.exec(loaderSource);
+  const loader = /"\.\.\/locales\/zh-CN\.json":function\(\)\{return ([\w$]+)\.e\((\d+)\)\.then\(\(\)=>\1\("([^"\\]+)"\)\)\}/.exec(loaderSource);
   assert.ok(loader);
   const chunks = names.filter((name) => new RegExp(`^async/${loader[2]}\\.[0-9a-f]+\\.js$`).test(name));
   assert.equal(chunks.length, 1);

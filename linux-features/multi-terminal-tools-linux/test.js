@@ -81,7 +81,8 @@ test("host inventory and keyboard input retain the exact terminal through a loca
     }
   }
   class Service {
-    write(s,d){this.terminalManager.write(this.origin,s,d)}
+    write(s,d){this.flushOutput(),this.terminalManager.write(this.origin,s,d)}
+    flushOutput(){}
   }
   ({ Manager, Service });`;
   const patched = patchTerminalHost(source);

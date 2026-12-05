@@ -325,11 +325,13 @@ function patchDraftReminderFirstSend(source, requestSpec) {
   if (!submitHead) return null;
   const submitStart = from + submitHead.index + submitHead[0].length;
   const submitArms = [...body.slice(submitStart).matchAll(new RegExp(
-    "case void 0:[\\w$]+=await " + entry + "\\(([\\w$]+\\.backgroundThread\\?\\.clientThreadId\\?\\?[\\w$,]+)\\)", "g"))];
+    "case void 0:[\\w$]+=await " + entry + "\\(([\\w$]+\\.backgroundThread\\?\\.clientThreadId\\?\\?[\\w$,]+" +
+    ",void 0,\\{isCurrentAccount:[\\w$]+\\})\\)", "g"))];
   if (submitArms.length !== 1) return null;
   const [submitArm, submitArgs] = submitArms[0];
-  const missingArgs = creationParams.split(",").length - submitArgs.split(",").length;
-  if (missingArgs < 0 || missingArgs > 3) return null;
+  // The transfer is appended as one more argument, so the arm must already fill
+  // every creation parameter.
+  if (creationParams.split(",").length !== submitArgs.split(",").length) return null;
   const armAt = submitStart + submitArms[0].index;
   const creation = body.slice(from, from + submitHead.index);
   const callbacks = [...creation.matchAll(/artifactChatSubmitDiagnostics:[\w$]+\.artifactChatSubmitDiagnostics,afterConversationCreated:(null==[\w$]+\|\|null==[\w$]+\?void 0:[\w$]+=>\{[^{}]+,([\w$]+)\.threadCreationHostId\)\)\}),onMessageAdded:/g)];
@@ -342,7 +344,7 @@ function patchDraftReminderFirstSend(source, requestSpec) {
   const patched = body.slice(0, from - 4) + ",codexDraftReminderTransfer)=>{" + DRAFT_HANDOFF_MARKER +
     body.slice(from, target) + anchor.replace(callback, chained) +
     body.slice(target + anchor.length, submitStart) + capture + body.slice(submitStart, armAt) +
-    submitArm.slice(0, -1) + ",void 0".repeat(missingArgs) + ",codexDraftReminderTransfer)" +
+    submitArm.slice(0, -1) + ",codexDraftReminderTransfer)" +
     body.slice(armAt + submitArm.length);
   return source.slice(0, start) + patched + source.slice(end);
 }

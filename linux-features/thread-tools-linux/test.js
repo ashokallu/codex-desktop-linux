@@ -35,11 +35,43 @@ test("recognizes the current Rspack thread tools through their module exports", 
     '{let f="list_projects",g="create_thread",r="read_thread",s="send_message_to_thread",' +
     'I={name:g,description:"create"},C={name:s,description:"send"};' +
     'n.d(t,{}, {BF:{name:f,description:"list"},By:{name:r,description:"read"},V2:I,Ll:C})}' };
+  // Shape of the signed 26.1201.41126 app-tool group: an IIFE over one destructured
+  // options object, returning the array directly and called with the host-services object.
+  // The IIFE is the consequent of a spread conditional inside a local array binding
+  // `c` of a FunctionExpression. That function passes `c` as the `tools` option of its
+  // returned registrar call, after optional `c.push(...)` steps in the return sequence.
   const group = { params: ["e", "t", "n"], body:
-    '{let a=n("tools");function(e,{availableHandoffHosts:t,forkThreadEnabled:i=!0}={})' +
-    '{return e?[a.BF,(0,a.Sj)({...a.V2,description:"create"},t),a.By,(0,a.Sj)(a.Ll,t)].map(x=>x):[]}}' };
+    '{let a=n("tools");return function(e){let c=[...q?function({desktop:e,availableHandoffHosts:t,forkThreadEnabled:i=!0,pinThreadEnabled:o=!0}){' +
+    'return[a.BF,(0,a.Sj)({...a.V2,description:"create"},t),a.By,(0,a.Sj)(a.Ll,t)]}' +
+    '({availableHandoffHosts:x,availableModels:y}):[]];return c.push(e),(0,r.Nz)({tools:c,eagerToolNames:[],deferredToolNames:[],additionalNamespaces:[]})}({desktop:!0})}' };
   assert.equal(hasRspackNativeThreadTools(definition, group), true);
   assert.equal(hasRspackNativeThreadTools(definition, { ...group, body: group.body.replace('a.By,', '') }), false);
+  assert.equal(hasRspackNativeThreadTools(definition, { ...group, body: group.body.replace('({availableHandoffHosts:x', '({other:x') }), false);
+  // The push steps are optional.
+  assert.equal(hasRspackNativeThreadTools(definition, { ...group, body: group.body.replace("return c.push(e),", "return ") }), true);
+});
+
+test("rejects a thread-tool group whose array is not the registered tools binding", () => {
+  const definition = { id: "tools", params: ["e", "t", "n"], body:
+    '{let f="list_projects",g="create_thread",r="read_thread",s="send_message_to_thread",' +
+    'I={name:g,description:"create"},C={name:s,description:"send"};' +
+    'n.d(t,{}, {BF:{name:f,description:"list"},By:{name:r,description:"read"},V2:I,Ll:C})}' };
+  const group = { params: ["e", "t", "n"], body:
+    '{let a=n("tools");return function(e){let c=[...q?function({desktop:e,availableHandoffHosts:t,forkThreadEnabled:i=!0,pinThreadEnabled:o=!0}){' +
+    'return[a.BF,(0,a.Sj)({...a.V2,description:"create"},t),a.By,(0,a.Sj)(a.Ll,t)]}' +
+    '({availableHandoffHosts:x,availableModels:y}):[]];return c.push(e),(0,r.Nz)({tools:c,eagerToolNames:[],deferredToolNames:[],additionalNamespaces:[]})}({desktop:!0})}' };
+  assert.equal(hasRspackNativeThreadTools(definition, group), true);
+  // Discarded: the group array is an expression statement that no binding ever holds.
+  const discarded = { ...group, body: group.body.replace("let c=[", "[") };
+  assert.notEqual(discarded.body, group.body);
+  assert.equal(hasRspackNativeThreadTools(definition, discarded), false);
+  // Registration: the registrar receives an unrelated empty array, not the group array.
+  const unregistered = { ...group, body: group.body.replace("tools:c,", "tools:[],") };
+  assert.notEqual(unregistered.body, group.body);
+  assert.equal(hasRspackNativeThreadTools(definition, unregistered), false);
+  // Extra uses outside the registration path are not the optional push steps.
+  const extraUse = { ...group, body: group.body.replace("return c.push(e),", "return c.pop(),") };
+  assert.equal(hasRspackNativeThreadTools(definition, extraUse), false);
 });
 
 function captureWarns(fn) {

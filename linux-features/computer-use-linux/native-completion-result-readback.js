@@ -253,7 +253,7 @@ function splitCompletionState(chunks) {
 // chunk, so the retained-result merge follows the builder. The merged
 // upstream code and the merge semantics stay the same.
 const RSPACK_READ_RESULT_OWNER =
-  /(?:(?<export>[A-Za-z0-9_$]+):)?function\(\{thread:(?<thread>[A-Za-z0-9_$]+),hostId:(?<host>[A-Za-z0-9_$]+),turns:(?<turns>[A-Za-z0-9_$]+),turnLimit:[A-Za-z0-9_$]+,nextCursor:[A-Za-z0-9_$]+,hasMore:[A-Za-z0-9_$]+,includeItems:[A-Za-z0-9_$]+=!0,(?:itemPages:[A-Za-z0-9_$]+,)?includeOutputs:[A-Za-z0-9_$]+,maxInputCharsPerItem:[A-Za-z0-9_$]+,maxOutputCharsPerItem:[A-Za-z0-9_$]+\}\)\{/gu;
+  /(?:(?<export>[A-Za-z0-9_$]+):)?function\((?<param>[A-Za-z0-9_$]+)\)\{let\{thread:(?<thread>[A-Za-z0-9_$]+),hostId:(?<host>[A-Za-z0-9_$]+),turns:(?<turns>[A-Za-z0-9_$]+),turnLimit:[A-Za-z0-9_$]+,nextCursor:[A-Za-z0-9_$]+,hasMore:[A-Za-z0-9_$]+,itemPages:[A-Za-z0-9_$]+\}=\k<param>,/gu;
 const RSPACK_READ_RESULT_ANCHOR =
   /return\{schemaVersion:1,thread:\{id:[A-Za-z0-9_$]+\.id,kind:(?:"codex"|`codex`),hostId:[A-Za-z0-9_$]+,/gu;
 
@@ -344,15 +344,15 @@ function activityExecutionPatches(source, patched) {
   const formatter = one(/activityComplete\?[\w$]+:\(0,(?<project>[\w$]+\.[\w$]+)\)\(d\.id,t\.items,\{formatAssistantText:(?<format>[\w$]+)\}\);[\w$]+=\{\.\.\.[\w$]+,latestTurn:d,latestAssistantMessage:/gu,
     "native activity projection").groups;
   const notification = one(patched
-    ? /if\("turn\/completed"===t\.method\)\{(?<turn>[\w$]+)=t\.params\.turn;if\(t\.params\.turn\.status==="completed"&&\(0,[\w$]+\.[\w$]+\)\(t\.params\.turn\.id,t\.params\.turn\.items,\{formatAssistantText:[\w$]+\}\)\.latestAssistantMessage==null\)\{(?<refresh>[\w$]+)\(\);return\}(?<notify>[\w$]+)\(\{reason:"turnCompleted",turnId:t\.params\.turn\.id\}\);return\}/gu
-    : /if\("turn\/completed"===t\.method\)\{(?<turn>[\w$]+)=t\.params\.turn,(?<notify>[\w$]+)\(\{reason:"turnCompleted",turnId:t\.params\.turn\.id\}\);return\}/gu,
+    ? /if\("turn\/completed"===(?<method>[\w$]+)\.method\)\{let (?<projTurn>[\w$]+)=(?<state>[\w$]+)\?\.projection\.latestTurn,\{turn:(?<turn>[\w$]+)\}=\k<method>\.params;if\(null!=\k<projTurn>&&(?<guard>[\w$]+)\(\k<projTurn>,\k<turn>\)\)return;(?<store>[\w$]+)=\k<turn>;if\(\k<turn>\.status==="completed"&&\(0,(?<project>[\w$]+\.[\w$]+)\)\(\k<turn>\.id,\k<turn>\.items,\{formatAssistantText:(?<format>[\w$]+)\}\)\.latestAssistantMessage==null\)\{(?<refresh>[\w$]+)\(\);return\}(?<notify>[\w$]+)\(\{reason:"turnCompleted",turnId:\k<turn>\.id\}\);return\}/gu
+    : /if\("turn\/completed"===(?<method>[\w$]+)\.method\)\{let (?<projTurn>[\w$]+)=(?<state>[\w$]+)\?\.projection\.latestTurn,\{turn:(?<turn>[\w$]+)\}=\k<method>\.params;if\(null!=\k<projTurn>&&(?<guard>[\w$]+)\(\k<projTurn>,\k<turn>\)\)return;(?<store>[\w$]+)=\k<turn>,(?<notify>[\w$]+)\(\{reason:"turnCompleted",turnId:\k<turn>\.id\}\);return\}/gu,
   "native activity completion notification");
-  const refresh = one(/"idle"===t\.params\.status\.type&&(?<refresh>[\w$]+)\(\)\}\},e=>[\w$]+\.abort\(e\)\)/gu,
+  const refresh = one(/"idle"===[\w$]+\.params\.status\.type&&(?<refresh>[\w$]+)\(\)\}/gu,
     "native activity refresh").groups.refresh;
   if (patched && refresh !== notification.groups.refresh) {
     throw chunkSupport.nativeChunkError(feature, "native activity refresh binding changed");
   }
-  const { turn, notify } = notification.groups;
+  const { method, projTurn, state, turn, guard, store, notify } = notification.groups;
   const terminalGuard = '"inProgress"===e.latestTurn.status';
   const resultGuard = terminalGuard + '||e.latestTurn.status==="completed"&&e.latestAssistantMessage==null';
   const terminal = one(new RegExp(escapeRegExp(patched ? resultGuard : terminalGuard) +
@@ -363,8 +363,8 @@ function activityExecutionPatches(source, patched) {
   return [
     [dispatcher, dispatcher.replace("});", ",codexLinuxEnsureThreadPoller:()=>codexLinuxEnsureThreadPoller});")],
     [activity, "getCachedThreadPollProjection(hostId,threadId){return this.getCachedThreadActivity(hostId,threadId)}" + activity],
-    [`if("turn/completed"===t.method){${turn}=t.params.turn,${notify}({reason:"turnCompleted",turnId:t.params.turn.id});return}`,
-      `if("turn/completed"===t.method){${turn}=t.params.turn;if(t.params.turn.status==="completed"&&(0,${formatter.project})(t.params.turn.id,t.params.turn.items,{formatAssistantText:${formatter.format}}).latestAssistantMessage==null){${refresh}();return}${notify}({reason:"turnCompleted",turnId:t.params.turn.id});return}`],
+    [`if("turn/completed"===${method}.method){let ${projTurn}=${state}?.projection.latestTurn,{turn:${turn}}=${method}.params;if(null!=${projTurn}&&${guard}(${projTurn},${turn}))return;${store}=${turn},${notify}({reason:"turnCompleted",turnId:${turn}.id});return}`,
+      `if("turn/completed"===${method}.method){let ${projTurn}=${state}?.projection.latestTurn,{turn:${turn}}=${method}.params;if(null!=${projTurn}&&${guard}(${projTurn},${turn}))return;${store}=${turn};if(${turn}.status==="completed"&&(0,${formatter.project})(${turn}.id,${turn}.items,{formatAssistantText:${formatter.format}}).latestAssistantMessage==null){${refresh}();return}${notify}({reason:"turnCompleted",turnId:${turn}.id});return}`],
     [`${terminalGuard}||t&&${terminal}(e)?null:{reason:"turnCompleted",turnId:e.latestTurn.id}`,
       `${resultGuard}||t&&${terminal}(e)?null:{reason:"turnCompleted",turnId:e.latestTurn.id}`],
     [poller, `${map}.set(e.node,t),globalThis.codexLinuxRegisterThreadPoller?.(t)}return(globalThis.codexLinuxRegisterThreadPoller?.(t),t)}`],
@@ -409,11 +409,31 @@ function buildRspackCompletionPatch(chunks) {
   const runtime = rspackDispatchRuntime();
 
   let initial = chunks.initial.source;
-  const followUp = [...initial.matchAll(/c=!0;let h=\(0,s\.V\)\(e,t\),(?<context>[\w$]+)=\(0,r\.mS\)\(a,await h\.getFollowUpContext\(n,!0\),!1\);/gu)];
-  if (followUp.length !== 1) throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "follow-up context owner is missing or ambiguous");
-  const context = followUp[0].groups.context;
-  const attempt = followUp[0][0];
-  const send = RSPACK_FOLLOW_UP_SEND.replace(/\bf\b/gu, () => context);
+  const attemptMatch = [...initial.matchAll(/(?<flag>[\w$]+)=!0;let (?<host>[\w$]+)=\(0,[\w$]+\.V\)\(e,t\),(?<context>[\w$]+)=\(0,[\w$]+\.[\w$]+\)\([\w$]+,await \k<host>\.getFollowUpContext\(n,!0\),!1\);/gu)];
+  const startMatch = [...initial.matchAll(/if\(0===(?<message>[\w$]+)\.prompt\.trim\(\)\.length\)throw Error\("Cannot send an empty follow-up message\."\);let (?<tracker>[\w$]+)=\(0,[\w$]+\.Ax\)\(e\),(?<flag2>[\w$]+)=!1,(?<result>[\w$]+)=null;try\{/gu)];
+  const sendMatch = [...initial.matchAll(/(?<result2>[\w$]+)=await (?<host2>[\w$]+)\.sendFollowUpMessage\(n,\{\.\.\.(?<message2>[\w$]+),useUserMessageAdmission:\(0,[\w$]+\.S\)\(e,t\),writingBlockContextPrepared:null!=(?<context2>[\w$]+),additionalContext:\(0,[\w$]+\.I\)\(n,\k<context2>\?\.writingBlocks,\k<message2>\.additionalContext\)\}\),(?<tracker2>[\w$]+)\.trackMessageEvent/gu)];
+  const failureMatch = [...initial.matchAll(/throw (?<flag3>[\w$]+)&&(?<tracker3>[\w$]+)\.trackMessageEvent\(t,[\w$]+\.CodexRemoteSshMessageResult\.CODEX_REMOTE_SSH_MESSAGE_RESULT_FAILED,"steer",\{threadId:n,turnId:(?<result3>[\w$]+)\}\),e/gu)];
+  if (attemptMatch.length !== 1 || startMatch.length !== 1 || sendMatch.length !== 1 || failureMatch.length !== 1) {
+    throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "follow-up context owner is missing or ambiguous");
+  }
+  const flag = attemptMatch[0].groups.flag;
+  const context = attemptMatch[0].groups.context;
+  if (flag !== startMatch[0].groups.flag2 || sendMatch[0].groups.context2 !== context) {
+    throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "follow-up context owner is missing or ambiguous");
+  }
+  const attempt = attemptMatch[0][0];
+  const start = startMatch[0][0];
+  const send = sendMatch[0][0];
+  const failure = failureMatch[0][0];
+  const tracker = startMatch[0].groups.tracker;
+  const result = startMatch[0].groups.result;
+  if (failureMatch[0].groups.result3 !== result || failureMatch[0].groups.tracker3 !== tracker || failureMatch[0].groups.flag3 !== flag) {
+    throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "follow-up context owner is missing or ambiguous");
+  }
+  const patchedStart = start.replace('message.");let', 'message.");var codexLinuxFollowUpRetention;let');
+  const patchedAttempt = attempt.replace(`${flag}=!0;`, `${flag}=!0,codexLinuxFollowUpRetention=globalThis.codexLinuxBeginDispatchedTurnResultRetention(e,t,n);`);
+  const patchedSend = send.replace(`}),${tracker}.trackMessageEvent`, `}),codexLinuxFollowUpRetention.bind(${result}),${tracker}.trackMessageEvent`);
+  const patchedFailure = failure.replace(/throw /, "throw codexLinuxFollowUpRetention?.cancel(),");
   const modulesStart = "export const __webpack_modules__={";
   if (count(initial, modulesStart) !== 1) {
     throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "Rspack modules entry is not unique");
@@ -423,12 +443,10 @@ function buildRspackCompletionPatch(chunks) {
   const initialPatches = [
     [RSPACK_NOTIFICATION_REDUCER,
       `(this.notificationReductionContext,e,t,n,i,r),globalThis.codexLinuxObserveDispatchedTurnNotification(this.hostId,e,t)}onRequest(e){`],
-    [RSPACK_FOLLOW_UP_START,
-      "if(0===u.prompt.trim().length)throw Error(\"Cannot send an empty follow-up message.\");var codexLinuxFollowUpRetention;let d=(0,a.Ax)(e),c=!1,p=null;try{"],
-    [attempt, attempt.replace("c=!0;", "c=!0,codexLinuxFollowUpRetention=globalThis.codexLinuxBeginDispatchedTurnResultRetention(e,t,n);")],
-    [send, send.replace(")}),d.trackMessageEvent", ")}),codexLinuxFollowUpRetention.bind(p),d.trackMessageEvent")],
-    [RSPACK_FOLLOW_UP_FAILURE,
-      "throw codexLinuxFollowUpRetention?.cancel(),c&&d.trackMessageEvent(t,i.CodexRemoteSshMessageResult.CODEX_REMOTE_SSH_MESSAGE_RESULT_FAILED,\"steer\",{threadId:n,turnId:p}),e"],
+    [start, patchedStart],
+    [attempt, patchedAttempt],
+    [send, patchedSend],
+    [failure, patchedFailure],
   ];
   if (readResult.role === "initial") initialPatches.push([readResult.anchor, readResult.patched]);
   initial = chunkSupport.replaceUnique(initial, initialPatches, "Rspack initial readback", SPLIT_FEATURE);
@@ -441,7 +459,7 @@ function buildRspackCompletionPatch(chunks) {
     throw chunkSupport.nativeChunkError(SPLIT_FEATURE, "Rspack lazy execution identity is unavailable");
   }
   const runtimeExport =
-    `export const __rspack_esm_runtime=e=>{globalThis.codexLinuxNativeLoadExecution??=()=>Promise.all([${ids.map((id) => `e.e(${id})`).join(",")}]).then(e.bind(e,"${executionModuleId}"))};\n`;
+    `export const __rspack_esm_runtime=e=>{globalThis.codexLinuxNativeLoadExecution??=()=>Promise.all([${ids.map((id) => `e.e(${id})`).join(",")}]).then(()=>e("${executionModuleId}"))};\n`;
   const sourceMap = "\n//# sourceMappingURL=";
   initial = count(initial, sourceMap) === 1
     ? initial.replace(sourceMap, `${runtimeExport}${sourceMap}`)

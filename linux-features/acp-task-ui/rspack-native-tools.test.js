@@ -14,7 +14,12 @@ const chunk = (id, modules) => `export const __rspack_esm_id=${id};export const 
 const initial = chunk(1,
   'T(e,t,n){let z="read_thread_terminal";n.d(t,{},{handler:async function(){return{sensitive:{tool:z}}},def:{name:z,description:"Read the current app terminal output",inputSchema:{}},id:z})},' +
   'I(e,t,n){var x=n("T");let eager=new Set([x.def.name]);function getTools(){return [0,x.def,...[]]}n.d(t,{getTools:()=>getTools,eager:()=>eager})},' +
-  'Claim(e,t,n){async function run(){return await d.tryClaimExecution({callId:p.callId,hostId:h,threadId:th,turnId:p.turnId}),n.e(5).then(n.bind(n,"D"))}},' +
+  'Claim(e,t,n){async function run(e){if(y?.aborted||null!=p.appServices.dynamicToolCalls&&' +
+  '!await p.appServices.dynamicToolCalls.tryClaimExecution({callId:p.callId,hostId:h,threadId:th,turnId:p.turnId})||y?.aborted)return!1;' +
+  'let k=async()=>{return!1};return await async function({isCancelled:r},i){return await i()}' +
+  '({isCancelled:k},async(t,r)=>{let a;try{({executeDynamicToolCallRequest:a}=await ' +
+  'Promise.all([n.e(5)]).then(()=>n("D")))}catch(e){return!1}' +
+  'return!await k()&&a(e,{onToolResult:t,installedBundleVersion:r})})}},' +
   'Req(e,t,n){n.d(t,{post:()=>s});var i=n("fetch");async function s(...e){let[t,n]=e,{params:r,select:i,signal:a,source:l,responsePriority:u}=n??{};return o(t,r,i,a,l,u)}' +
   'async function o(e,t,n,a,s,o){let l=(await i._n.getInstance().post(`vscode://codex/${e}`,JSON.stringify(t),a,o)).body;return n?n(l):l}}');
 const execution = chunk(5,

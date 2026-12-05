@@ -75,7 +75,7 @@ function mainFixture() {
   return [
     "function Or(e){return br().ambientSuggestions&&!0===e.getEffective(n.Wi.enabled.key)}",
     "async function kr({appServerConnection:e,settingsStore:t}){",
-    "let{ambientSuggestionsFeatureDiscovery:n,ambientSuggestionsStaleTimeMs:r,computerUse:i}=br();",
+    "let{ambientSuggestionsFeatureDiscovery:n,ambientSuggestionsStaleTimeMs:r,computerUse:i}=(0,br.Ms)();",
     "if(!Or(t)||null==r)return{enabled:!1};let{account:a}=await e.getAccount();",
     "return(0,n.ie)(a)?{enabled:!0,computerUseAvailable:i,featureDiscoveryEnabled:n,staleTimeMs:r}:{enabled:!1}}",
   ].join("");
@@ -227,7 +227,7 @@ test("main patch preserves current minified aliases", () => {
   const source = [
     "async function refresh({appServerConnection:connection,settingsStore:store}){",
     "let{ambientSuggestionsFeatureDiscovery:discovery,ambientSuggestionsStaleTimeMs:stale,",
-    "computerUse:computerUse}=featureState();",
+    "computerUse:computerUse}=(0,features.state)();",
     "if(!settingsEligible(store)||null==stale)return{enabled:!1};",
     "let{account:account}=await connection.getAccount();",
     "return(0,accounts.accountEligible)(account)?{enabled:!0,computerUseAvailable:computerUse,",
@@ -236,7 +236,7 @@ test("main patch preserves current minified aliases", () => {
   const patched = applySuggestedPromptsMainPatch(source);
 
   assert.notEqual(patched, source);
-  assert.match(patched, /featureState\(\)/);
+  assert.match(patched, /\(0,features\.state\)\(\)/);
   assert.match(patched, /settingsEligible\(store\)/);
   assert.match(patched, /await connection\.getAccount\(\)/);
   assert.match(patched, /\(0,accounts\.accountEligible\)\(account\)/);

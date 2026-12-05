@@ -82,7 +82,7 @@ function rspackSetup(module) {
     if (end < 0) return null;
     const text = body.slice(start.index, end + 1);
     if (!text.includes('id:"composer.newTask.thisComputer"') || !text.includes("onLocalSelected:")) continue;
-    const selection = /\{selection:([\w$]+),presentation:([\w$]+)/.exec(text.slice(0, 1000));
+    const selection = /\{selection:([\w$]+),registerOpenCommand:[\w$]+,presentation:([\w$]+)/.exec(text.slice(0, 1000));
     if (!selection) continue;
     const disabled = /,disabled:([\w$]+),/.exec(text.slice(0, 1000)),
       hidden = /,hideExecutionSelector:([\w$]+),/.exec(text.slice(0, 1000)), tail = /,([\w$]+)\}$/.exec(text),

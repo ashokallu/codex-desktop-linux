@@ -121,7 +121,7 @@ function discoverRspackChunks(root, feature) {
   const executionOwner = rspackModules(executionSource)
     .filter(module => module.body.includes("executeDynamicToolCallRequest:()=>"));
   const executionId = executionName.split(".", 1)[0];
-  const loaders = [...initialSource.matchAll(/Promise\.all\(\[(?<imports>(?<runtime>[A-Za-z_$][\w$]*)\.e\(\d+\)(?:,\k<runtime>\.e\(\d+\)){1,7})\]\)\.then\(\k<runtime>\.bind\(\k<runtime>,"(?<module>[A-Za-z0-9_$]+)"\)\)/gu)]
+  const loaders = [...initialSource.matchAll(/Promise\.all\(\[(?<imports>(?<runtime>[A-Za-z_$][\w$]*)\.e\(\d+\)(?:,\k<runtime>\.e\(\d+\)){1,7})\]\)\.then\(\(\)=>\k<runtime>\("(?<module>[A-Za-z0-9_$]+)"\)\)/gu)]
     .map(({ groups }) => ({ moduleId: groups.module,
       chunkIds: [...groups.imports.matchAll(/\.e\((\d+)\)/g)].map(match => match[1]) }))
     .filter(loader => executionOwner.length === 1 && loader.moduleId === executionOwner[0].id &&
@@ -230,9 +230,9 @@ const INLINE_WAIT_MARKER = "/*codexLinuxNativeWaitHelperV1*/";
 // Upstream renames the minified holder of the wait timeout between releases,
 // so the lifted call and its invocation are matched by shape, not by name.
 const INLINE_WAIT_CALL_PATTERN =
-  /codexLinuxNativeWaitThreads\(\{scope:e,targets:s,signal:r,timeoutMs:[\w$]+\.data\.timeoutMs\?\?12e4\}\)/gu;
+  /codexLinuxNativeWaitThreads\(\{scope:e,targets:s,signal:r,timeoutMs:[\w$]+\.timeoutMs\?\?12e4\}\)/gu;
 const INLINE_WAIT_INVOCATION_PATTERN =
-  /^\(\{scope:e,targets:s,signal:r,timeoutMs:[\w$]+\.data\.timeoutMs\?\?12e4\}\)/u;
+  /^\(\{scope:e,targets:s,signal:r,timeoutMs:[\w$]+\.timeoutMs\?\?12e4\}\)/u;
 
 function assertRspackWaitOwner(source, anchor, map, feature) {
   const owner = rspackModuleAtAnchor(source, anchor, feature);
@@ -303,7 +303,7 @@ function rspackPersistenceOwners(source, feature) {
   const bindingSource = moduleSource(binding);
   const legacyStore = count(storeSource, "n.d(t,{A2:()=>b,") === 1;
   const reader = /TB:function\(e,t\)\{return"u"<typeof window\?t:\(([\w$]+)\(\),([\w$]+)\.has\(e\)\?\2\.get\(e\):t\)\}/g;
-  const writer = /jx:function\(e,t\)\{[\w$]+\(\),[\w$]+\(e\),[\w$]+\(e,t,!0\)\}/g;
+  const writer = /jx:function\(e,t\)\{[\w$]+\(\),[\w$]+\(e\),[\w$]+\.delete\(e\),[\w$]+\(e,t,!0\)\}/g;
   const inlineStoreVerified = count(storeSource, "n.d(t,{},") === 1 &&
     [...storeSource.matchAll(reader)].length === 1 && [...storeSource.matchAll(writer)].length === 1;
   const listenerExport = [...bindingSource.matchAll(/nu:\(\)=>([\w$]+)/gu)];
@@ -509,13 +509,13 @@ const RSPACK_DISPATCH_ANCHOR =
 const RSPACK_WAIT_ANCHOR =
   "ee=await at({scope:e,argumentsValue:er.arguments,signal:r,sourceHostId:E,sourceThreadId:en})";
 const RSPACK_INLINE_CREATE_RESULT =
-  'if("worktree-queued"===h.kind)return nI({clientThreadId:h.clientThreadId,hostId:c});let p="created"===h.result.status&&"accepted"===h.result.firstTurn.status?{threadId:h.result.conversationId,projectlessOutputDirectory:h.projectlessOutputDirectory}:h.result;return nI({...p,hostId:c})';
+  'return"worktree-queued"===h.kind?{clientThreadId:h.clientThreadId,hostId:c}:{..."created"===h.result.status&&"accepted"===h.result.firstTurn.status?{threadId:h.result.conversationId,projectlessOutputDirectory:h.projectlessOutputDirectory}:h.result,hostId:c}';
 const RSPACK_INLINE_WAIT_RESULT =
-  'try{return nI(await codexLinuxNativeWaitThreads({scope:e,targets:s,signal:r,timeoutMs:TIMEOUT_HOLDER.data.timeoutMs??12e4}))}catch(e)';
+  'return codexLinuxNativeWaitThreads({scope:e,targets:s,signal:r,timeoutMs:TIMEOUT_HOLDER.timeoutMs??12e4})';
 const RSPACK_INLINE_PATCHED_CREATE_RESULT =
-  'let codexLinuxCreatedThread="worktree-queued"===h.kind?{clientThreadId:h.clientThreadId,hostId:c}:{...("created"===h.result.status&&"accepted"===h.result.firstTurn.status?{threadId:h.result.conversationId,projectlessOutputDirectory:h.projectlessOutputDirectory}:h.result),hostId:c};return nI(await codexLinuxRecordNativeCreatedThread({scope:e,sourceHostId:s,sourceThreadId:l,result:codexLinuxCreatedThread}))';
+  'let codexLinuxCreatedThread="worktree-queued"===h.kind?{clientThreadId:h.clientThreadId,hostId:c}:{..."created"===h.result.status&&"accepted"===h.result.firstTurn.status?{threadId:h.result.conversationId,projectlessOutputDirectory:h.projectlessOutputDirectory}:h.result,hostId:c};return await codexLinuxRecordNativeCreatedThread({scope:e,sourceHostId:s,sourceThreadId:l,result:codexLinuxCreatedThread})';
 const RSPACK_INLINE_PATCHED_WAIT_RESULT =
-  'try{let codexLinuxWaitResult=await codexLinuxNativeWaitThreads({scope:e,targets:s,signal:r,timeoutMs:TIMEOUT_HOLDER.data.timeoutMs??12e4});return codexLinuxUpdateNativeCreatedThreadCursors({sourceHostId:a,sourceThreadId:o,waitResult:codexLinuxWaitResult}),nI(codexLinuxWaitResult)}catch(e)';
+  'return codexLinuxNativeWaitThreads({scope:e,targets:s,signal:r,timeoutMs:TIMEOUT_HOLDER.timeoutMs??12e4}).then(codexLinuxWaitResult=>{codexLinuxUpdateNativeCreatedThreadCursors({sourceHostId:a,sourceThreadId:o,waitResult:codexLinuxWaitResult});return codexLinuxWaitResult})';
 const RSPACK_RUNTIME_SOURCE = replaceRuntimeLine(
   replaceRuntimeLine(
     RUNTIME_SOURCE
@@ -550,12 +550,14 @@ const RSPACK_RUNTIME = RSPACK_RUNTIME_SOURCE.replace(
 // The chunk imports the thread-id helper module under a minifier-owned alias,
 // so the alias is derived from the module's own binding rather than pinned.
 function rspackThreadIdAlias(source, requireName, feature) {
-  const bindings = [...source.matchAll(new RegExp(`\\b([\\w$]+)=${escapeRegExp(requireName)}\\("DBCl"\\)`, "gu"))]
-    .map((match) => match[1]);
-  if (bindings.length !== 1) {
+  const users = [...new Set([...source.matchAll(/([\w$]+)\.JXB/g)].map((match) => match[1]))];
+  const bindings = users
+    .map((user) => [...source.matchAll(new RegExp(`\\b${escapeRegExp(user)}=${escapeRegExp(requireName)}\\(\"([^\"]+)\"\\)`, "gu"))].map((match) => match[1]))
+    .flat();
+  if (users.length !== 1 || bindings.length !== 1) {
     throw nativeChunkError(feature, "Rspack thread-id helper binding is missing or ambiguous");
   }
-  return bindings[0];
+  return users[0];
 }
 
 function rspackExecutionPreamble({ storeId, bindingId }, inline = false, requireName = "r", threadIdModule = "o") {
@@ -608,9 +610,9 @@ function inlineParentContracts(chunks, patched = false) {
   const feature = SPLIT_FEATURE;
   const initial = chunks.tools.source;
   const execution = chunks.execution.source;
-  const list = uniqueMatch(initial, /(?<ns>[\w$]+)\.K7,\k<ns>\.lO,\k<ns>\.By,\k<ns>\.Th,\(0,\k<ns>\.Sj\)\(\k<ns>\.Ll,n\),\.\.\.o\?(?:\[\]:\[\k<ns>\.O7\]|\[\k<ns>\.O7\]:\[\]),\k<ns>\.KN,\k<ns>\.CJ,\k<ns>\.gJ,\k<ns>\.yv(?:,codexLinuxNativeCreatedThreadsToolDefinition\(\))?\]\.map\(e=>a\?\{\.\.\.e,deferLoading:!0\}:e\)/gu, "inline app-tool list", feature);
+  const list = uniqueMatch(initial, /(?<ns>[\w$]+)\.K7,\k<ns>\.lO,\k<ns>\.By,\k<ns>\.Th,\(0,\k<ns>\.Sj\)\(\k<ns>\.Ll,[\w$]+\),\k<ns>\.VV,\.\.\.[\w$]+\?(?:\[\]:\[\k<ns>\.O7\]|\[\k<ns>\.O7\]:\[\]),\k<ns>\.KN,\k<ns>\.CJ,\k<ns>\.gJ,\k<ns>\.yv(?:,codexLinuxNativeCreatedThreadsToolDefinition\(\))?\]/gu, "inline app-tool list", feature);
   const toolList = list[0].replace(",codexLinuxNativeCreatedThreadsToolDefinition()", "");
-  const patchedToolList = toolList.replace("].map(", ",codexLinuxNativeCreatedThreadsToolDefinition()].map(");
+  const patchedToolList = toolList.slice(0, -1) + ",codexLinuxNativeCreatedThreadsToolDefinition()]";
   // The dispatcher used to destructure the tool name next to the thread id.
   // Upstream now reads the tool off the request params, so the tool binding
   // is optional and the thread id is destructured on its own.
@@ -619,32 +621,27 @@ function inlineParentContracts(chunks, patched = false) {
   if (exported.groups.fn !== dispatcher.groups.fn) throw nativeChunkError(feature, "native dispatcher export and signature disagree");
   const dispatch = uniqueMatch(execution, /case (?<ns>[\w$]+)\.pS:(?<result>[\w$]+)=await async function\(\{scope:e,argumentsValue:t\}\)\{/gu, "native dispatcher case", feature);
   if (dispatch.groups.result !== dispatcher.groups.result) throw nativeChunkError(feature, "native dispatcher result binding changed");
-  const formatter = uniqueMatch(execution, patched
-    ? /;return (?<name>[\w$]+)\(await codexLinuxRecordNativeCreatedThread\(\{scope:e,sourceHostId:s,sourceThreadId:l,result:codexLinuxCreatedThread\}\)\)/gu
-    : /if\("worktree-queued"===(?<source>[\w$]+)\.kind\)return (?<name>[\w$]+)\(\{clientThreadId:\k<source>\.clientThreadId,hostId:(?<host>[\w$]+)\}\);let (?<view>[\w$]+)=/gu,
-  "native creation formatter", feature).groups.name;
   const creation = uniqueMatch(execution, patched
     ? /let codexLinuxCreatedThread="worktree-queued"===(?<source>[\w$]+)\.kind\?\{clientThreadId:\k<source>\.clientThreadId,hostId:(?<host>[\w$]+)\}/gu
-    : /if\("worktree-queued"===(?<source>[\w$]+)\.kind\)return [\w$]+\(\{clientThreadId:\k<source>\.clientThreadId,hostId:(?<host>[\w$]+)\}\);let (?<view>[\w$]+)=/gu,
+    : /return"worktree-queued"===(?<source>[\w$]+)\.kind\?\{clientThreadId:\k<source>\.clientThreadId,hostId:(?<host>[\w$]+)\}/gu,
   "native creation result", feature).groups;
-  const bindCreation = value => value.replace(/\b(?:h|p|c)\b/gu, token =>
-    token === "h" ? creation.source : token === "p" ? (creation.view ?? "p") : creation.host)
-    .replaceAll("nI(", `${formatter}(`);
+  const bindCreation = value => value.replace(/\b(?:h|c)\b/gu, token =>
+    token === "h" ? creation.source : creation.host);
   const create = bindCreation(RSPACK_INLINE_CREATE_RESULT);
   const patchedCreate = bindCreation(RSPACK_INLINE_PATCHED_CREATE_RESULT);
   // Upstream renames the minified holder of the wait timeout between releases.
-  const waitCall = uniqueMatch(execution, /codexLinuxNativeWaitThreads\(\{scope:e,targets:s,signal:r,timeoutMs:(?<holder>[\w$]+)\.data\.timeoutMs\?\?12e4\}\)/gu,
+  const waitCall = uniqueMatch(execution, /codexLinuxNativeWaitThreads\(\{scope:e,targets:s,signal:r,timeoutMs:(?<holder>[\w$]+)\.timeoutMs\?\?12e4\}\)/gu,
     "native wait call", feature);
-  const wait = RSPACK_INLINE_WAIT_RESULT.replaceAll("nI(", `${formatter}(`)
+  const wait = RSPACK_INLINE_WAIT_RESULT
     .replaceAll("TIMEOUT_HOLDER", waitCall.groups.holder);
-  const waitContext = uniqueMatch(execution, /async function\(\{scope:e,argumentsValue:t,signal:r,sourceHostId:(?<host>[\w$]+),sourceThreadId:(?<thread>[\w$]+)\}\)\{/gu, "native wait context", feature);
-  const patchedWait = RSPACK_INLINE_PATCHED_WAIT_RESULT.replaceAll("nI(", `${formatter}(`)
+  const waitContext = uniqueMatch(execution, /(?:async )?function\(\{scope:e,argumentsValue:t,signal:r,sourceHostId:(?<host>[\w$]+),sourceThreadId:(?<thread>[\w$]+)\}\)\{/gu, "native wait context", feature);
+  const patchedWait = RSPACK_INLINE_PATCHED_WAIT_RESULT
     .replaceAll("TIMEOUT_HOLDER", waitCall.groups.holder)
     .replace("sourceHostId:a,sourceThreadId:o", `sourceHostId:${waitContext.groups.host},sourceThreadId:${waitContext.groups.thread}`);
   const caseAnchor = dispatch[0];
   const { result, args, signal, host, thread } = dispatcher.groups;
   const patchedCase = `case "get_created_threads":${result}=await codexLinuxGetNativeCreatedThreads({scope:e,argumentsValue:${args}.arguments,signal:${signal},sourceHostId:${host},sourceThreadId:${thread}});break;${caseAnchor}`;
-  const createContext = uniqueMatch(execution, /async function\(\{scope:e,argumentsValue:t,parentTurnId:r,rootTurnId:[\w$]+,getAvailableModels:[\w$]+,signal:[\w$]+,sourceHostId:s(?:=[\w$.]+)?,sourceThreadId:l\}\)\{/gu, "native creation context", feature);
+  const createContext = uniqueMatch(execution, /(?:async )?function\(\{scope:e,argumentsValue:t,parentTurnId:r,rootTurnId:[\w$]+,getAvailableModels:[\w$]+,signal:[\w$]+,sourceHostId:s(?:=[\w$.]+)?,sourceThreadId:l\}\)\{/gu, "native creation context", feature);
   const createEnd = findMatchingBrace(execution, createContext.index + createContext[0].length - 1);
   const createBody = execution.slice(createContext.index, createEnd + 1);
   const waitEnd = findMatchingBrace(execution, waitContext.index + waitContext[0].length - 1);
@@ -698,7 +695,7 @@ function buildRspackParentChildPatch(chunks) {
   if (state !== "current") throw nativeChunkError(SPLIT_FEATURE, "partial or duplicated Rspack patch state");
 
   const persistenceOwners = rspackPersistenceOwners(chunks.persistence?.source ?? chunks.tools.source, SPLIT_FEATURE);
-  const inline = /\.KN,[\w$]+\.CJ,[\w$]+\.gJ,[\w$]+\.yv\]\.map\(e=>a\?\{\.\.\.e,deferLoading:!0\}:e\)/u.test(chunks.tools.source);
+  const inline = /\.KN,[\w$]+\.CJ,[\w$]+\.gJ,[\w$]+\.yv\]/u.test(chunks.tools.source);
   if (inline) return buildRspackInlineParentChildPatch(chunks, persistenceOwners);
   rspackModuleAtAnchor(chunks.tools.source, RSPACK_TOOL_LIST_ANCHOR, SPLIT_FEATURE);
   const executionOwners = [
@@ -762,8 +759,9 @@ function buildRspackInlineParentChildPatch(chunks, persistenceOwners) {
   rspackModuleAtAnchor(chunks.tools.source, contract.toolList, feature);
   const owners = [contract.create, contract.caseAnchor, contract.wait, "executeDynamicToolCallRequest:()=>"]
     .map(anchor => rspackModuleAtAnchor(execution, anchor, feature));
-  const ownerEnd = findMatchingBrace(execution, owners[0].bodyStart - 1);
-  const ownerSource = execution.slice(owners[0].bodyStart, ownerEnd);
+  const ownerModules = rspackModules(execution).filter((module) => module.id === owners[0].id);
+  if (ownerModules.length !== 1) throw nativeChunkError(feature, "inline native task module is missing or ambiguous");
+  const ownerSource = ownerModules[0].body;
   const requireName = owners[0].runtime;
   const threadIdModule = rspackThreadIdAlias(ownerSource, requireName, feature);
   if (owners.some(owner => owner.id !== owners[0].id)) {

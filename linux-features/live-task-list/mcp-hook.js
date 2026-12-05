@@ -13,6 +13,23 @@ const connectionLookup = '()=>{let client=this.getLocalAppServerClient();' +
   'return typeof codexAcpMainRelay==="undefined"?client:codexAcpMainRelay.connection(client)}';
 const lookupPattern = connectionLookup.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// The native pipe callback, including upstream's request-token refusal. The
+// bind is inserted after that refusal, so the whole guard is part of the
+// anchor: a reshaped or missing guard is drift and leaves the source alone.
+const callbackPattern = new RegExp([
+  `(?<pipe>${ID})\\.setMessageCallback\\((?<raw>${ID})=>\\{var (?<request>${ID}),(?<token>${ID});`,
+  `if\\(\\k<request>=\\k<raw>,\\k<token>=${ID},`,
+  `null!=\\k<request>&&"object"==typeof \\k<request>&&"token"in \\k<request>\\?`,
+  `!\\(null!=\\k<token>&&"string"==typeof \\k<request>\\.token&&`,
+  `Buffer\\.byteLength\\(\\k<request>\\.token\\)===\\k<token>\\.length&&`,
+  `\\(0,${ID}\\.timingSafeEqual\\)\\(Buffer\\.from\\(\\k<request>\\.token\\),Buffer\\.from\\(\\k<token>\\)\\)\\):`,
+  `null!=\\k<token>\\)\\{let (?<rejected>${ID})=${ID}\\(\\k<raw>\\);`,
+  `null!=\\k<rejected>&&\\k<pipe>\\.sendMessage\\(\\{id:\\k<rejected>,jsonrpc:"2\\.0",`,
+  `error:\\{code:-32600,message:"Unauthorized app tool request"\\}\\}\\);return\\}`,
+  `!async function\\((?<input>${ID})\\)\\{let\\{message:(?<message>${ID}),`,
+  `pendingToolCalls:${ID},sendResponse:${ID}\\}=\\k<input>`,
+].join(""), "g");
+
 function applyMcpHookSource(source) {
   const present = Object.values(markers).map(marker => source.split(`/*${marker}*/`).length - 1);
   if (present.some(Boolean)) {
@@ -26,8 +43,7 @@ function applyMcpHookSource(source) {
     if (applyMcpHookSource(clean) !== source) throw Error("incomplete task-list MCP hook");
     return source;
   }
-  const callbacks = [...source.matchAll(new RegExp(
-    `(${ID})\\.setMessageCallback\\((${ID})=>\\{!async function\\((${ID})\\)\\{let\\{message:(${ID}),pendingToolCalls:(${ID}),sendResponse:(${ID})\\}=\\3`, "g"))];
+  const callbacks = [...source.matchAll(callbackPattern)];
   const dispatches = [...source.matchAll(new RegExp(`async callDynamicAppTool\\((${ID}),(${ID})\\)\\{`, "g"))];
   if (callbacks.length !== 1 || dispatches.length !== 1 ||
       !source.includes("socketsByClientId=new Map") || !source.includes("clientIdsBySocket=new Map") ||
@@ -37,7 +53,7 @@ function applyMcpHookSource(source) {
   const controllers = [...window.matchAll(new RegExp(`let (${ID})=new AbortController;`, "g"))];
   if (controllers.length !== 1 || !window.includes('"tools/call"')) return source;
   const controller = controllers[0];
-  const bind = `/*${markers.bind}*/globalThis.__codexLinuxLiveTaskListBindPipeV1?.(${controller[1]}.signal,${callback[1]},${callback[4]});`;
+  const bind = `/*${markers.bind}*/globalThis.__codexLinuxLiveTaskListBindPipeV1?.(${controller[1]}.signal,${callback.groups.pipe},${callback.groups.message});`;
   const dispatch = dispatches[0];
   const work = `/*${markers.dispatch}*/${dispatch[2]}.throwIfAborted();let codexTaskMcpWork=` +
     `globalThis.__codexLinuxLiveTaskListIngressV1?.handleMcp(${connectionLookup},${dispatch[1]},${dispatch[2]})??null;` +

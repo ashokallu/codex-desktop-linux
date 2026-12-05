@@ -145,11 +145,23 @@ function syntheticDeviceKeyProvider({ digestValidator, noncePattern, nonceValida
   const base = `${provider}Base`;
   return [
     `let ${requireVar}=(0,b.createRequire)(__filename),${provider}Schema={parse:e=>e};`,
-    `class ${base}{resourcesPath;addon=null;constructor(e){this.resourcesPath=e}createDeviceKey(e){return this.getAddon().createDeviceKey(e??"hardware_only")}deleteDeviceKey(e){return this.getAddon().deleteDeviceKey(e)}getDeviceKeyPublic(e){return this.getAddon().getDeviceKeyPublic(e)}signBytes(e,t){return this.getAddon().signDeviceKey(e,t)}`,
-    `getAddon(){if(null==this.resourcesPath)throw Error("Device keys require resourcesPath");return null==this.addon&&(this.addon=${provider}Schema.parse(${requireVar}((0,${pathAlias}.join)(this.resourcesPath,"native","remote-control-device-key.node")))),this.addon}}`,
+    `class ${base}{resourcesPath;addon=null;constructor(e){this.resourcesPath=e}createDeviceKey(e){return this.getAddon().createDeviceKey(e??"hardware_only")}deleteDeviceKey(e){return this.getAddon().deleteDeviceKey(e)}getDeviceKeyPublic(e){return this.getAddon().getDeviceKeyPublic(e)}getOrCreateMacInstallationId(e,t){let r=this.getAddon().getOrCreateMacInstallationId;if(null==r)throw Error("Mac installation ID storage is unavailable");return r(e,t)}signBytes(e,t){return this.getAddon().signDeviceKey(e,t)}`,
+    `getAddon(){return null==this.addon&&(this.addon=${provider}Schema.parse(function(e){if(null==e)throw Error("Device keys require resourcesPath");return ${requireVar}((0,${pathAlias}.join)(e,"native","remote-control-device-key.node"))}(this.resourcesPath))),this.addon}}`,
     `let ${noncePattern}=/^[A-Za-z0-9_-]+$/u;class ${provider} extends ${base}{async signDeviceKey(e,t){var r;let n=(r=t,Buffer.from(JSON.stringify({domain:"codex-device-key-sign-payload/v1",payload:function(e){switch(e.type){case"remoteControlClientConnection":if(${nonceValidator}(e.nonce),"remote_control_client_websocket"!==e.audience)throw Error("Invalid remote-control device-key connection audience");if(1!==e.scopes.length||"remote_control_controller_websocket"!==e.scopes[0])throw Error("Invalid remote-control device-key connection scopes");return ${digestValidator}(e.tokenSha256Base64url),{accountUserId:e.accountUserId,audience:e.audience,clientId:e.clientId,nonce:e.nonce,scopes:e.scopes,sessionId:e.sessionId,targetOrigin:e.targetOrigin,targetPath:e.targetPath,tokenExpiresAt:e.tokenExpiresAt,tokenSha256Base64url:e.tokenSha256Base64url,type:e.type};case"remoteControlClientEnrollment":if(${nonceValidator}(e.nonce),"remote_control_client_enrollment"!==e.audience)throw Error("Invalid remote-control device-key enrollment audience");return ${digestValidator}(e.deviceIdentitySha256Base64url),{accountUserId:e.accountUserId,audience:e.audience,challengeExpiresAt:e.challengeExpiresAt,challengeId:e.challengeId,clientId:e.clientId,deviceIdentitySha256Base64url:e.deviceIdentitySha256Base64url,nonce:e.nonce,targetOrigin:e.targetOrigin,targetPath:e.targetPath,type:e.type}}}(r)}),"utf8"));return{...await this.signBytes(e,n),signedPayloadBase64:n.toString("base64")}}}`,
     `function ${nonceValidator}(e){if(!${noncePattern}.test(e)||Buffer.from(e,"base64url").length<32)throw Error("Invalid remote-control device-key nonce")}`,
     `function ${digestValidator}(e){if(!${noncePattern}.test(e)||32!==Buffer.from(e,"base64url").length)throw Error("Invalid remote-control device-key SHA-256 digest")}`,
+  ].join("");
+}
+
+// Newer bundles moved the provider subclass far from the base class and
+// restructured getAddon() behind a path helper.
+function syntheticCurrentDeviceKeyMainBundle() {
+  return [
+    'let i=require("node:path"),o=require("node:fs"),s=require("node:crypto"),h=require("node:child_process"),fs={parse:e=>e},fr=e=>e,tb={vB9:()=>()=>({})};',
+    "class DV{resourcesPath;addon=null;constructor(e){this.resourcesPath=e}createDeviceKey(e){return this.getAddon().createDeviceKey(e??\"hardware_only\")}deleteDeviceKey(e){return this.getAddon().deleteDeviceKey(e)}getDeviceKeyPublic(e){return this.getAddon().getDeviceKeyPublic(e)}getOrCreateMacInstallationId(e,t){let r=this.getAddon().getOrCreateMacInstallationId;if(null==r)throw Error(\"Mac installation ID storage is unavailable\");return r(e,t)}signBytes(e,t){return this.getAddon().signDeviceKey(e,t)}getAddon(){return null==this.addon&&(this.addon=fs.parse(function(e){if(null==e)throw Error(\"Device keys require resourcesPath\");return fr((0,i.join)(e,\"native\",\"remote-control-device-key.node\"))}(this.resourcesPath))),this.addon}}",
+    "class Unrelated{marker(){return 1}}function v(e){return e}",
+    "class wV extends DV{async signDeviceKey(e,t){var r;let n=(r=t,Buffer.from(JSON.stringify({domain:\"codex-device-key-sign-payload/v1\",payload:{type:e.type}}),\"utf8\"));return{...await this.signBytes(e,n),signedPayloadBase64:n.toString(\"base64\")}}}",
+    "function Owner(){this.remoteControlDeviceKeyClient=new wV((0,tY.b)({resourcesPath:null})),this.executionHostRegistry={}}var tY={b:e=>e.resourcesPath};",
   ].join("");
 }
 
@@ -356,7 +368,7 @@ function syntheticAppServerHostBundle() {
 function syntheticCurrentSettingsRefreshBundle() {
   return [
     'var Jn="[remote-connections/settings]",Xn=[],Zn=[];',
-    'function Qn(){let ge=me(),et=!1,ne=B,label={id:"settings.remoteConnections.refresh"},ft=(0,Z.useEffectEvent)(async e=>{if(!et)try{await ne(e)}catch(e){if(e instanceof DOMException&&"AbortError"===e.name)return;M.debug(Jn+" auto_refresh_failed",{safe:{},sensitive:{error:e}})}});',
+    'function Qn(){let ge=me(),et=!1,ne=B,label={id:"settings.remoteConnections.refresh"},tab={id:"settings.remoteConnections.tabs.accessOtherDevices"},ft=(0,Z.useEffectEvent)(async e=>{if(!et)try{await ne(e)}catch(e){if(e instanceof DOMException&&"AbortError"===e.name)return;M.debug(Jn+" auto_refresh_failed",{safe:{},sensitive:{error:e}})}});',
     "let xn=()=>{let e=null,t=!1,n=async()=>{t||(t=!0,e=new AbortController,await (async()=>{await ft(e.signal)})().finally(()=>{e=null,t=!1}))},r=window.setInterval(()=>{n()},15e3);return()=>{e?.abort(),window.clearInterval(r)}};return xn}",
   ].join("");
 }
@@ -413,7 +425,10 @@ function loadRevokeSettings(patched, data) {
 
 // The outbound tab gate of the remote connections settings page.
 function syntheticOutboundTabGateBundle() {
-  return 'function Uo(){let l=(0,G.Zj)("782640499"),u=(0,G.Zj)(on),z=Ge(),B=!l,Se=null==f,Ce=null==p;return B&&z}';
+  return [
+    'let tabLabels={id:"settings.remoteConnections.tabs.accessOtherDevices",defaultMessage:"Control other devices"};',
+    'function Uo(){let s={available:1};let o=[];if(o.push(x("ssh",t)),s&&!e(c.P,m.K0)&&o.push(x("access-other-devices",t)))return o;return o}',
+  ].join("");
 }
 
 function syntheticCurrentAppServerManagerSignalsBundle() {
@@ -427,7 +442,7 @@ function syntheticCurrentConversationHydrationBundle() {
   return [
     "function qz(e){return e.threadId??null}function Y(e){return e}function mz(){return[]}function Jnn(e){return e}function QB(){return{}}function Ztn(){}function XO(e){return e.startsWith(`remote-control:`)}",
     "class NotificationBuffer{buffers=new Map;begin(e){this.buffers.has(e)||this.buffers.set(e,[])}buffer(e,t){let r=this.buffers.get(qz(e.notification.params));return r!=null&&(r.push({delivery:e,shouldIgnore:t}),!0)}bufferRequest(e){let r=this.buffers.get(qz(e.params));return r!=null&&(r.push({request:e}),!0)}release(e,t,n,r){let a=this.buffers.get(e);this.buffers.delete(e);for(let e of a??[])e.request?r(e.request):n(e.delivery,e.shouldIgnore)}discard(e){this.buffers.delete(e)}}",
-    "class HydrationLifecycle{manager;context;schedule;buffer=new NotificationBuffer;pending=new Map;constructor(e,t,n){this.manager=e,this.context=t,this.schedule=n}bufferNotification(e,t){let{notification:n}=e,r=qz(n.params);if(r==null)return!1;let i=Y(r),a=this.pending.get(i);return null!=a?(a.ignored.add(t),this.buffer.buffer(e,t)):(\"turn/started\"===n.method||\"turn/completed\"===n.method)&&(!!this.manager.isCloudHost||!!(0,XO)(this.manager.getHostId()))&&(this.beginDiscovery(i,t),this.buffer.buffer(e,t))}bufferRequest(e,t,n){if(e.method===`item/tool/requestSetupCodexContextPicker`||e.method===`item/tool/call`&&Jnn(e.params)?.status!==`pending`||e.method===`mcpServer/elicitation/request`&&QB(e.params,t.isOpenAIFormElicitationsEnabled?.()??!0,n.parseUrl)==null)return!1;let r=qz(e.params);if(r==null)return!1;let i=Y(r),a=this.pending.get(i);return a==null?!this.context.threadStore.conversations.has(i)&&!this.context.threadStore.isConversationSuppressed(i)&&this.beginDiscovery(i,void 0):a.ignored.add(void 0),this.buffer.bufferRequest(e)}discard(e){this.pending.get(e)?.cancelRetry?.(),this.pending.delete(e),this.buffer.discard(e)}clear(){for(let e of this.pending.keys())this.discard(e)}beginDiscovery(e,t){let n={ignored:new Set([t]),cancelRetry:null};this.pending.set(e,n),this.buffer.begin(e),this.hydrate(e,n,!1)}hydrate(e,t,n){let r=()=>this.pending.get(e)===t&&!this.context.threadStore.isConversationSuppressed(e)&&Array.from(t.ignored).some(e=>!e?.());if(this.pending.get(e)===t){if(!r()){this.discard(e);return}this.context.threadStore.hydrateActiveThread(e,r).then(i=>{if(this.pending.get(e)===t){if(!r())this.discard(e);else if(i){this.pending.delete(e);let t=this.manager.getConversationOrThrow(e);this.buffer.release(e,mz(t,this.context.turnMergePolicy),({notification:e,automationCapability:t,receivedAtMs:n},r)=>this.manager.onNotification(e.method,e.params,t,r,n),e=>this.manager.onRequest(e),t=>Ztn(this.manager,{method:`serverRequest/resolved`,params:{threadId:e,requestId:t.id}},t))}else n?this.discard(e):t.cancelRetry=this.schedule(()=>this.hydrate(e,t,!0),1e3)}}).catch(n=>{this.pending.get(e)===t&&this.discard(e),this.manager.logger.debug(\"Failed to discover thread from event\",{safe:{},sensitive:{conversationId:e,error:n}})})}}}",
+    "class HydrationLifecycle{manager;context;schedule;buffer=new NotificationBuffer;pending=new Map;constructor(e,t,n){this.manager=e,this.context=t,this.schedule=n}bufferNotification(e,t){let{notification:n}=e,r=qz(n.params);if(r==null)return!1;let i=Y(r),a=this.pending.get(i);return null!=a?(a.ignored.add(t),\"thread/started\"!==n.method&&this.buffer.buffer(e,t)&&\"thread/status/changed\"!==n.method):(\"turn/started\"===n.method||\"turn/completed\"===n.method)&&(!!this.manager.isCloudHost||!!(0,XO)(this.manager.getHostId()))&&(this.beginDiscovery(i,t),this.buffer.buffer(e,t))}bufferRequest(e,t,n){if(e.method===`item/tool/requestSetupCodexContextPicker`||e.method===`item/tool/call`&&Jnn(e.params)?.status!==`pending`||e.method===`mcpServer/elicitation/request`&&QB(e.params,t.isOpenAIFormElicitationsEnabled?.()??!0,n.parseUrl)==null)return!1;let r=qz(e.params);if(r==null)return!1;let i=Y(r),a=this.pending.get(i);return a==null?!this.context.threadStore.conversations.has(i)&&!this.context.threadStore.isConversationSuppressed(i)&&this.beginDiscovery(i,void 0):a.ignored.add(void 0),this.buffer.bufferRequest(e)}discard(e){this.pending.get(e)?.cancelRetry?.(),this.pending.delete(e),this.buffer.discard(e)}clear(){for(let e of this.pending.keys())this.discard(e)}beginDiscovery(e,t){let n={ignored:new Set([t]),cancelRetry:null};this.pending.set(e,n),this.buffer.begin(e),this.hydrate(e,n,!1)}hydrate(e,t,n){let r=()=>this.pending.get(e)===t&&!this.context.threadStore.isConversationSuppressed(e)&&Array.from(t.ignored).some(e=>!e?.());if(this.pending.get(e)===t){if(!r()){this.discard(e);return}this.context.threadStore.hydrateActiveThread(e,r).then(i=>{if(this.pending.get(e)===t){if(!r())this.discard(e);else if(i){this.pending.delete(e);let t=this.manager.getConversationOrThrow(e);this.buffer.release(e,mz(t,this.context.turnMergePolicy),({notification:e,automationCapability:t,receivedAtMs:n},r)=>this.manager.onNotification(e.method,e.params,t,r,n),e=>this.manager.onRequest(e),t=>Ztn(this.manager,{method:`serverRequest/resolved`,params:{threadId:e,requestId:t.id}},t))}else n?this.discard(e):t.cancelRetry=this.schedule(()=>this.hydrate(e,t,!0),1e3)}}).catch(n=>{this.pending.get(e)===t&&this.discard(e),this.manager.logger.debug(\"Failed to discover thread from event\",{safe:{},sensitive:{conversationId:e,error:n}})})}}}",
   ].join("");
 }
 
@@ -1194,6 +1209,29 @@ test("remote mobile control feature exposes opt-in main-bundle and webview patch
   });
 });
 
+test("retired plain hydration pending branch is rejected byte-identically", () => {
+  const source = syntheticCurrentConversationHydrationBundle().replace(
+    '"thread/started"!==n.method&&this.buffer.buffer(e,t)&&"thread/status/changed"!==n.method',
+    "this.buffer.buffer(e,t)",
+  );
+  assert.notEqual(source, syntheticCurrentConversationHydrationBundle());
+  const result = captureWarns(() => applyLinuxRemoteMobileConversationHydrationPatch(source));
+  assert.equal(result.value, source);
+  assert.match(result.warnings[0], /conversation-hydration lifecycle/);
+});
+
+test("Linux remote-mobile hydration preserves the current pending branch", () => {
+  const source = syntheticCurrentConversationHydrationBundle();
+  const patched = applyLinuxRemoteMobileConversationHydrationPatch(source);
+  assert.notEqual(patched, source);
+  assert.match(
+    patched,
+    /a\.ignored\.add\(t\),"thread\/started"!==n\.method&&this\.buffer\.buffer\(e,t\)&&"thread\/status\/changed"!==n\.method\)/,
+  );
+  assert.equal(applyLinuxRemoteMobileConversationHydrationPatch(patched), patched);
+  assert.doesNotThrow(() => new Function(patched));
+});
+
 test("Linux remote-mobile hydration buffers local turn and item notifications in order", async () => {
   const source = syntheticCurrentConversationHydrationBundle();
   const patched = applyLinuxRemoteMobileConversationHydrationPatch(source);
@@ -1413,6 +1451,55 @@ test("Linux remote-control feature patch updates the device-key provider", () =>
   assert.match(patched, /return\{\.\.\.await this\.signBytes\(e,n\),signedPayloadBase64:n\.toString\("base64"\)\}/);
   assert.equal(applyLinuxRemoteControlDeviceKeyPatch(patched), patched);
   assert.doesNotThrow(() => new Function(patched));
+});
+
+test("Linux remote-control device-key patch handles separated provider classes", () => {
+  const source = syntheticCurrentDeviceKeyMainBundle();
+  const patched = applyLinuxRemoteControlDeviceKeyPatch(source);
+  assert.notEqual(patched, source);
+  assert.match(patched, /function codexLinuxRemoteControlDeviceKeyClient\(e\)\{/);
+  assert.match(patched, /remoteControlDeviceKeyClient=process\.platform===`linux`\?codexLinuxRemoteControlDeviceKeyClient\(wV\):new wV\(/);
+  assert.match(patched, /getOrCreateMacInstallationId\(e,t\)\{let r=this\.getAddon\(\)\.getOrCreateMacInstallationId/);
+  assert.equal(applyLinuxRemoteControlDeviceKeyPatch(patched), patched);
+  assert.doesNotThrow(() => new Function(patched));
+});
+
+test("Linux remote-control device-key patch rejects the retired provider shape", () => {
+  const source = syntheticMainBundle().replace(
+    'getAddon(){return null==this.addon&&(this.addon=wVSchema.parse(function(e){if(null==e)throw Error("Device keys require resourcesPath");return bV((0,i.join)(e,"native","remote-control-device-key.node"))}(this.resourcesPath))),this.addon}}',
+    'getAddon(){if(null==this.resourcesPath)throw Error("Device keys require resourcesPath");return null==this.addon&&(this.addon=wVSchema.parse(bV((0,i.join)(this.resourcesPath,"native","remote-control-device-key.node")))),this.addon}}',
+  );
+  assert.notEqual(source, syntheticMainBundle());
+  const result = captureWarns(() => applyLinuxRemoteControlDeviceKeyPatch(source));
+  assert.equal(result.value, source);
+  assert.equal(result.warnings.length, 1);
+});
+
+test("Linux remote-control device-key patch rejects cross-factory pairing", () => {
+  const provider = syntheticDeviceKeyProvider({
+    digestValidator: "DV",
+    noncePattern: "CV",
+    nonceValidator: "NV",
+    pathAlias: "i",
+    provider: "wV",
+    requireVar: "bV",
+  });
+  const baseStart = provider.indexOf("class wVBase{");
+  const subStart = provider.indexOf("class wV extends wVBase{");
+  const base = provider.slice(baseStart, subStart);
+  const sub = provider.slice(subStart);
+  const source = [
+    'exports.modules={111(e,t,r){"use strict";',
+    base,
+    "},222(e,t,r){\"use strict\";",
+    "let CV=/^[A-Za-z0-9_-]+$/u;",
+    sub,
+    "function Owner(){this.remoteControlDeviceKeyClient=new wV((0,tY.b)({resourcesPath:null})),this.executionHostRegistry={}}var tY={b:e=>e.resourcesPath};}",
+    "};",
+  ].join("");
+  const result = captureWarns(() => applyLinuxRemoteControlDeviceKeyPatch(source));
+  assert.equal(result.value, source);
+  assert.equal(result.warnings.length, 1);
 });
 
 test("Linux remote-control device-key patch handles current minified aliases", () => {
@@ -2394,37 +2481,68 @@ test("Linux remote-control settings UX preserves the retired upstream SSH instal
   assert.equal(applyLinuxRemoteControlSettingsUxPatch(patched), patched);
 });
 
+test("Linux remote-control settings UX patch honors a module-imported outbound tab gate", () => {
+  const source = [
+    'let tabs={id:"settings.remoteConnections.tabs.accessOtherDevices",defaultMessage:"Control other devices"};',
+    "function tabsFor(c,P,m,K0){let s={available:1};let o=[];if(o.push(x(\"ssh\",t)),s&&!e(c.P,m.K0)&&o.push(x(\"access-other-devices\",t)))return o;return o}",
+  ].join("");
+  const patched = applyLinuxRemoteControlSettingsUxPatch(source);
+  assert.notEqual(patched, source);
+  assert.match(patched, /codexLinuxRemoteControlOutboundTabGate/);
+  assert.match(
+    patched,
+    /\(\/\*codexLinuxRemoteControlOutboundTabGate\*\/typeof navigator!=="undefined"&&navigator\.userAgent\.includes\("Linux"\)\|\|!e\(c\.P,m\.K0\)\)&&o\.push\(x\("access-other-devices",t\)\)/,
+  );
+  assert.equal(applyLinuxRemoteControlSettingsUxPatch(patched), patched);
+
+  const missingTabs = source.replace(
+    'id:"settings.remoteConnections.tabs.accessOtherDevices"',
+    'id:"settings.remoteConnections.tabs.ssh"',
+  );
+  const untouched = captureWarns(() => applyLinuxRemoteControlSettingsUxPatch(missingTabs));
+  assert.equal(untouched.value, missingTabs);
+  assert.match(untouched.warnings[0], /outbound tab gate/);
+
+  const retiredDirect = [
+    'let tabs={id:"settings.remoteConnections.tabs.accessOtherDevices",defaultMessage:"Control other devices"};',
+    'function Uo(){let l=(0,G.Zj)("782640499"),u=(0,G.Zj)(on),z=Ge(),B=!l,Se=null==f,Ce=null==p;return B&&z}',
+  ].join("");
+  const retired = captureWarns(() => applyLinuxRemoteControlSettingsUxPatch(retiredDirect));
+  assert.equal(retired.value, retiredDirect);
+  assert.doesNotMatch(retired.value, /codexLinuxRemoteControlOutboundTabGate/);
+});
+
 test("Linux remote-control settings UX patch bypasses outbound tab hide gate on Linux", () => {
   const source = [
-    "function $n(e,t){return e.displayName.localeCompare(t.displayName)}",
-    'function Uo(){let l=(0,G.Zj)("782640499"),u=(0,G.Zj)(on),z=Ge(),B=!l,Se=null==f,Ce=null==p,Ke=z&&!0,qe=B&&(z||!1),Je=z&&!0;return qe}',
+    'let tabLabels={id:"settings.remoteConnections.tabs.accessOtherDevices",defaultMessage:"Control other devices"};',
+    'function $n(e,t){return e.displayName.localeCompare(t.displayName)}',
+    'function Uo(){let s={available:1};let o=[];if(o.push(x("ssh",t)),s&&!e(c.P,m.K0)&&o.push(x("access-other-devices",t)))return o;return o}',
   ].join("");
   const patched = applyLinuxRemoteControlSettingsUxPatch(source);
 
   assert.notEqual(patched, source);
   assert.match(patched, /codexLinuxRemoteControlOutboundTabGate/);
-  assert.match(patched, /B=\/\*codexLinuxRemoteControlOutboundTabGate\*\/\(typeof navigator!=`undefined`&&navigator\.userAgent\.includes\(`Linux`\)\|\|!l\)/);
-  assert.doesNotMatch(patched, /B=!l/);
+  assert.match(patched, /\(\/\*codexLinuxRemoteControlOutboundTabGate\*\/typeof navigator!=="undefined"&&navigator\.userAgent\.includes\("Linux"\)\|\|!e\(c\.P,m\.K0\)\)&&o\.push\(x\("access-other-devices",t\)\)/);
   assert.equal(applyLinuxRemoteControlSettingsUxPatch(patched), patched);
 
   const context = {
-    Ge: () => true,
-    G: { Zj: () => true },
-    f: [],
+    c: { P: null },
+    e: (hook, gate) => gate !== "closed",
+    m: { K0: "782640499" },
     navigator: { userAgent: "Linux" },
-    on: "gate",
-    p: [],
+    t: null,
+    x: (tab) => tab,
   };
-  vm.runInNewContext(`${patched};globalThis.__visible=Uo();`, context);
-  assert.equal(context.__visible, true);
+  vm.runInNewContext(`${patched};globalThis.__tabs=JSON.stringify(Uo());`, context);
+  assert.equal(context.__tabs, JSON.stringify(["ssh", "access-other-devices"]));
 });
 
 test("Linux remote-control settings UX patch warns when outbound tab gate consumer drifts", () => {
-  const source = 'function Uo(){let l=(0,G.Zj)("782640499"),u=(0,G.Zj)(on),z=Ge(),B=l,Se=null==f;return B&&z}';
+  const source = 'function Uo(){let s={available:1};let o=[];if(o.push(x("ssh",t)),s&&e(c.P,m.K0)&&o.push(x("access-other-devices",t)))return o;return o}';
   const { result, warnings } = captureWarnings(() => applyLinuxRemoteControlSettingsUxPatch(source));
 
   assert.equal(result, source);
-  assert.ok(warnings.some((warning) => warning.includes("outbound tab gate consumer")));
+  assert.ok(warnings.some((warning) => warning.includes("outbound tab gate")));
 });
 
 test("Linux remote-connections refresh patch shortens polling and refreshes on resume signals", () => {
@@ -2841,6 +2959,34 @@ test("remote mobile feature patch report records feature metadata", () => {
           warning.includes("app main bundle"),
         ),
       );
+    } finally {
+      fs.rmSync(tempApp, { recursive: true, force: true });
+    }
+  });
+});
+
+test("remote-control settings UX refuses two matching settings owners", () => {
+  withTempFeatureRoot(["remote-mobile-control"], (root) => {
+    const tempApp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-two-settings-"));
+    try {
+      const { assetsDir } = writeRspackRemoteMobileApp(tempApp);
+      fs.writeFileSync(
+        path.join(assetsDir, "async/second-settings.js"),
+        syntheticOutboundTabGateBundle() + syntheticCurrentSettingsRefreshBundle(),
+      );
+      const report = createPatchReport();
+      withFeatureRootEnv(root, () => patchExtractedApp(tempApp, { report }));
+
+      const settingsPatch = report.patches.find(
+        (patch) => patch.name === "feature:remote-mobile-control:linux-remote-control-settings-ux",
+      );
+      assert.equal(settingsPatch.status, "skipped-optional");
+      assert.ok(
+        (settingsPatch.warnings ?? []).some((warning) => warning.includes("Found multiple")),
+      );
+      const read = (name) => fs.readFileSync(path.join(assetsDir, name), "utf8");
+      assert.doesNotMatch(read("async/second-settings.js"), /codexLinuxRemoteControlOutboundTabGate/);
+      assert.doesNotMatch(read(RSPACK_REMOTE_MOBILE_ASSETS.settings), /codexLinuxRemoteControlOutboundTabGate/);
     } finally {
       fs.rmSync(tempApp, { recursive: true, force: true });
     }
@@ -4040,8 +4186,23 @@ test(
     const injectedStart = patched.indexOf("const codexLinuxRemoteControlPath=");
     const providerStart = patched.indexOf(`class ${provider} extends `, injectedStart);
     assert.ok(providerStart > injectedStart);
+    const baseName = patched.slice(providerStart).match(/^class [\w$]+ extends ([\w$]+)\{/)?.[1];
+    assert.ok(baseName);
+    // The base and signing classes are no longer adjacent upstream, so
+    // select the injected declarations, the base class, and the signing
+    // subclass (with its validator expression) as separate pieces.
+    const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+    const baseStart = patched.indexOf(`class ${baseName}{`, injectedStart);
+    const baseEnd = findMatchingBrace(patched, patched.indexOf("{", baseStart));
+    assert.ok(baseStart > injectedStart && baseEnd > baseStart);
+    let subStart = providerStart;
+    const letBefore = patched.lastIndexOf("let ", providerStart);
+    if (letBefore > 0 && providerStart - letBefore < 64) subStart = letBefore;
     const sliceEnd = patched.indexOf("class ", providerStart + 1);
-    const slice = patched.slice(injectedStart, sliceEnd);
+    const slice =
+      patched.slice(injectedStart, baseStart) +
+      patched.slice(baseStart, baseEnd + 1) +
+      patched.slice(subStart, sliceEnd);
 
     const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-signed-key-"));
     try {

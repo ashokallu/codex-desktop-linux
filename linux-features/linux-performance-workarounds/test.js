@@ -60,7 +60,7 @@ function legacySidebarFixture() {
 }
 
 function currentMarkdownStylesheetFixture() {
-  return ".MarkdownRoot-rZKhxa[data-markdown-animated] :is(.FadeIn-RqQvGR,.HorizontalRule-ByOEk_,.ListItem-ncLgmg,.TableRow-ENsaGm,.Blockquote-EqEEot){opacity:1;animation:fade-in-HYTrVJ var(--duration,var(--transition-duration-basic)) var(--fade-easing,cubic-bezier(.37, .55, .86, .88)) both;animation-delay:var(--fade-delay,0s)}.MarkdownRoot-rZKhxa[data-markdown-animated] .FadeListDecoration-F9SN5z::marker{animation:fade-in-marker-re9IOT var(--duration,var(--transition-duration-basic)) var(--fade-easing,cubic-bezier(.37, .55, .86, .88)) forwards;animation-delay:var(--fade-delay,0s)}.MarkdownRoot-rZKhxa.AdaptiveStreaming-uuYOZc .FadeIn-RqQvGR,.MarkdownRoot-rZKhxa.AdaptiveStreaming-uuYOZc .FadeListDecoration-F9SN5z::marker{--duration:var(--animation-duration-streaming-text)}.MarkdownRoot-rZKhxa[data-markdown-animated] .ImageEnter-TCwnvk{transform-origin:50%;animation:.18s ease-out both image-enter-VfEUgK}";
+  return ".MarkdownRoot-rZKhxa[data-markdown-animated] :is(.FadeIn-RqQvGR,.HorizontalRule-ByOEk_),.MarkdownRoot-rZKhxa[data-markdown-animated]:where(:not(.AdaptiveStreaming-uuYOZc)) :is(.ListItem-ncLgmg,.TableRow-ENsaGm,.Blockquote-EqEEot){opacity:1;animation:var(--motion-fade-in) var(--duration,var(--transition-duration-basic)) var(--fade-easing,cubic-bezier(.37, .55, .86, .88)) both;animation-delay:var(--fade-delay,0s)}.MarkdownRoot-rZKhxa[data-markdown-animated] .FadeListDecoration-F9SN5z::marker{animation:fade-in-marker-re9IOT var(--duration,var(--transition-duration-basic)) var(--fade-easing,cubic-bezier(.37, .55, .86, .88)) forwards;animation-delay:var(--fade-delay,0s)}.MarkdownRoot-rZKhxa.AdaptiveStreaming-uuYOZc .FadeIn-RqQvGR,.MarkdownRoot-rZKhxa.AdaptiveStreaming-uuYOZc .FadeListDecoration-F9SN5z::marker{--duration:var(--animation-duration-streaming-text)}.MarkdownRoot-rZKhxa[data-markdown-animated] .ImageEnter-TCwnvk{transform-origin:50%;animation:.18s ease-out both image-enter-VfEUgK}";
 }
 
 // The attachment editor surface from the signed 26.1117.41037 rspack webview.
@@ -730,7 +730,7 @@ test("Neon threadScroller sidebar passes the guarded repeat and rejects drift", 
 // motion element. Symbols differ from upstream on purpose.
 function workedForDisclosureFixture() {
   return [
-    'function Body(p){let{activityRef:qa,animateTransition:qb,contentStore:qc,isCollapsed:qd,onAnimationComplete:qe,shouldUseReducedMotion:qf}=p,qg=qd||qf?.15:M.base.duration;',
+    'function Body(p){let{activityRef:qa,animateTransition:qb,isCollapsed:qd,onAnimationComplete:qe,shouldUseReducedMotion:qf}=p,qg=qd||qf?.15:M.base.duration;',
     'let blur=qd&&qb&&!qf?"blur(1px)":void 0,overflow=qd||qb?"hidden":"visible";',
     'let initial=!!qb&&!qd&&{height:qf?"auto":0,opacity:0};',
     'let variants={collapsed:{height:qf&&qb?"auto":0,opacity:0},expanded:{height:"auto",opacity:1}};',

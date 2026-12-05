@@ -7,8 +7,9 @@ const vm = require("node:vm");
 const { applyMcpHookSource, markers } = require("./mcp-hook.js");
 
 const source = `class Pipe { socketsByClientId=new Map; clientIdsBySocket=new Map;
-  setMessageCallback(f){this.callback=f} }
-function setup(p){return p.setMessageCallback(o=>{!async function(e){let{message:t,pendingToolCalls:r,sendResponse:n}=e;
+  setMessageCallback(f){this.callback=f} sendMessage(m){this.sent=m} }
+function dn(m){return m.id}
+function setup(p,k){return p.setMessageCallback(o=>{var l,d;if(l=o,d=k,null!=l&&"object"==typeof l&&"token"in l?!(null!=d&&"string"==typeof l.token&&Buffer.byteLength(l.token)===d.length&&(0,c.timingSafeEqual)(Buffer.from(l.token),Buffer.from(d))):null!=d){let e=dn(o);null!=e&&p.sendMessage({id:e,jsonrpc:"2.0",error:{code:-32600,message:"Unauthorized app tool request"}});return}!async function(e){let{message:t,pendingToolCalls:r,sendResponse:n}=e;
   let s=new AbortController; "tools/call"===t.method; globalThis.signal=s.signal;
 }({message:o,pendingToolCalls:new Map,sendResponse(){}})})}
 class Window { getLocalAppServerClient(){return "connection"}
@@ -32,6 +33,27 @@ test("MCP hook binds the actual pipe request and preserves other tools", async (
   const result = await window.callDynamicAppTool({ tool: "task" }, seen[0].signal);
   assert.equal(result[0], "connection"); assert.equal(result[1], seen[0].signal);
   assert.equal(await window.callDynamicAppTool({ tool: "other" }, seen[0].signal), "upstream");
+});
+
+test("MCP hook binds only after upstream's request token refusal", () => {
+  const patched = applyMcpHookSource(source);
+  const seen = [], context = { AbortController, Map, Buffer, c: require("node:crypto"),
+    __codexLinuxLiveTaskListBindPipeV1: (...bound) => seen.push(bound) };
+  vm.runInNewContext(patched + ";this.Pipe=Pipe;this.setup=setup", context);
+  const pipe = new context.Pipe(), message = { method: "tools/call", id: "request" };
+  context.setup(pipe, "expected");
+  for (const refused of [message, { ...message, token: "mismatch" }]) {
+    pipe.sent = null; pipe.callback(refused);
+    assert.equal(pipe.sent.error.code, -32600); assert.equal(seen.length, 0);
+  }
+  pipe.callback({ ...message, token: "expected" });
+  assert.equal(seen.length, 1);
+  for (const drifted of [source.replace(/var l,d;if\(.*?return\}(?=!async)/, ""),
+    source.replace("return}!async", "}!async"), source.replace("null!=d){let", "false){let"),
+    source.replace("p.sendMessage({id:e", "q.sendMessage({id:e")]) {
+    assert.notEqual(drifted, source);
+    assert.equal(applyMcpHookSource(drifted), drifted);
+  }
 });
 
 test("MCP hook resolves the app-server facade through the native relay", async () => {

@@ -2,6 +2,7 @@
 
 const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js");
 const { rspackModules } = require("../../scripts/patches/lib/rspack-modules.js");
+const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
 
 const THREAD_TOOLS_GATE = "2395575782";
 // Official 26.924 exposes the thread tools as a direct app-tool group and no
@@ -47,6 +48,72 @@ function hasNativeThreadTools(source, groupSource = source, resolve = name => na
     withModels(definitions.send_message_to_thread);
 }
 
+// True while the bracket stack opened at `open` is still the only open level at
+// `end`. String literals are skipped; template literals and regex-capable slashes
+// fail closed.
+function stillOpenAt(source, open, end) {
+  const closers = { "]": "[", ")": "(", "}": "{" };
+  const stack = [];
+  for (let i = open; i < end; i += 1) {
+    const char = source[i];
+    if (char === '"' || char === "'") {
+      let close = i + 1;
+      while (close < end && source[close] !== char) close += source[close] === "\\" ? 2 : 1;
+      if (close >= end) return false;
+      i = close;
+    } else if (char === "`" || char === "/") {
+      return false;
+    } else if (char === "[" || char === "(" || char === "{") {
+      stack.push(char);
+    } else if (closers[char] != null && stack.pop() !== closers[char]) {
+      return false;
+    }
+  }
+  return stack.length === 1;
+}
+
+// The group's spread must sit directly in a local array binding of the nearest
+// enclosing function body that takes a single (plain or destructured) parameter,
+// and that binding must be the `tools` option of the function's returned registrar
+// call, `(0,X.Y)({...})`, reached by a return sequence. Extra uses are limited to
+// `.push(...)` calls in the same function.
+function isRegisteredGroupArray(source, spreadIndex) {
+  let fnOpen = -1;
+  for (let i = spreadIndex - 1; i >= 0 && fnOpen < 0; i -= 1) {
+    if (source[i] !== "{" || findMatchingBrace(source, i) <= spreadIndex) continue;
+    if (/function\((?:\{[^{}]*\}|[A-Za-z_$][\w$]*)\)\s*$/.test(source.slice(Math.max(0, i - 400), i))) fnOpen = i;
+  }
+  if (fnOpen < 0) return false;
+  const fnClose = findMatchingBrace(source, fnOpen);
+  if (fnClose < 0) return false;
+  const candidates = [...source.slice(fnOpen + 1, spreadIndex).matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)=\[/g)]
+    .map(match => ({ name: match[1], open: fnOpen + 1 + match.index + match[0].length - 1 }))
+    .filter(candidate => stillOpenAt(source, candidate.open, spreadIndex));
+  if (candidates.length !== 1) return false;
+  const { name } = candidates[0];
+  const usage = source.slice(fnOpen + 1, fnClose);
+  const refs = [...usage.matchAll(new RegExp(`(?<![\\w$.])${escapeIdent(name)}(?![\\w$])`, "g"))].length;
+  const pushes = [...usage.matchAll(new RegExp(`(?<![\\w$.])${escapeIdent(name)}\\.push\\(`, "g"))].length;
+  const tools = [...usage.matchAll(new RegExp(`(?<![\\w$.])tools:${escapeIdent(name)}(?=[,}])`, "g"))];
+  if (pushes > 2 || tools.length !== 1 || refs !== 1 + pushes + tools.length) return false;
+  const toolsAt = fnOpen + 1 + tools[0].index;
+  let objOpen = -1;
+  for (let i = toolsAt - 1; i > fnOpen && objOpen < 0; i -= 1) {
+    if (source[i] === "{" && findMatchingBrace(source, i) > toolsAt) objOpen = i;
+  }
+  const objClose = objOpen < 0 ? -1 : findMatchingBrace(source, objOpen);
+  if (objClose < 0 || source[objClose + 1] !== ")") return false;
+  const object = source.slice(objOpen, objClose + 1);
+  if (!["eagerToolNames", "deferredToolNames", "additionalNamespaces"].every(key =>
+    new RegExp(`(?<![\\w$.])${key}:`).test(object))) return false;
+  const callee = source.slice(Math.max(fnOpen, objOpen - 40), objOpen).match(/\(0,[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\)\($/);
+  if (callee == null) return false;
+  const calleeStart = objOpen - callee[0].length;
+  const returnAt = source.lastIndexOf("return", calleeStart);
+  if (returnAt <= fnOpen || /[;{}]/.test(source.slice(returnAt + "return".length, calleeStart))) return false;
+  return true;
+}
+
 function hasRspackNativeThreadTools(definition, group) {
   const id = definition?.id;
   const source = definition?.body;
@@ -72,10 +139,19 @@ function hasRspackNativeThreadTools(definition, group) {
   const imports = [...body.matchAll(new RegExp(`(?<![\\w$])(${IDENT})=${escapeIdent(requireName)}\\(${JSON.stringify(id)}\\)`, "g"))];
   if (imports.length !== 1) return false;
   const alias = imports[0][1];
+  // Official 26.1201 emits the app-tool group as an immediately invoked function:
+  // one destructured parameter whose body returns the array directly, called with
+  // the host-services object. The signature must carry both the handoff-host and
+  // fork-thread options, and the call must pass the same handoff-host option.
+  // The IIFE must be a spread element of the enclosing array literal and its
+  // call must be the consequent of a `cond ? group : []` spread. That array must
+  // be a local binding passed as `tools` to the registrar (see
+  // isRegisteredGroupArray), so a discarded array cannot prove registration.
   const groups = [...body.matchAll(new RegExp(
-    `function(?: ${IDENT})?\\(${IDENT},\\{availableHandoffHosts:[^}]*forkThreadEnabled:[^}]*\\}=\\{\\}\\)\\{return ${IDENT}\\?\\[([\\s\\S]{0,5000}?)\\]\\.map\\(`, "g",
+    `(?<=\\.\\.\\.${IDENT}\\?)function\\(\\{(?=[\\s\\S]{0,6000}?availableHandoffHosts:)[\\s\\S]{0,6000}?forkThreadEnabled:[^,}]*,pinThreadEnabled:[^}]*\\}\\)\\{return\\[([\\s\\S]{0,5000}?)\\]\\}\\(\\{availableHandoffHosts:[^}]*\\}\\):\\[\\]`, "g",
   ))];
   if (groups.length !== 1) return false;
+  if (!isRegisteredGroupArray(body, groups[0].index)) return false;
   const members = groups[0][1];
   return ["create_thread", "read_thread", "send_message_to_thread", "list_projects"].every(tool =>
     new RegExp(`(?<![\\w$])${escapeIdent(alias)}\\.${escapeIdent(refs[tool])}(?![\\w$])`).test(members));

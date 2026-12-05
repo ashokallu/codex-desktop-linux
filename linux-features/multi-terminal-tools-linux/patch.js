@@ -994,6 +994,35 @@ function patchWorkbenchTerminalModules(managerBody, workbenchBody, managerRef) {
   };
 }
 
+// Official 26.1201 no longer writes the reverse thread mapping directly beside
+// the early return. It writes from a nested request function that receives the
+// client id on an options object: `fn(e,t,C)` with `C={clientThreadId:<client>,...}`
+// and destructures `{clientThreadId:<alias>}` back out. Prove that chain, so the
+// written client is the same value the early return checked.
+function rspackReverseWriteProved(body, { scope, reverse, client, server }) {
+  const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+  const writes = [...body.matchAll(new RegExp(
+    `${escapeRegExp(scope)}\\.set\\(${escapeRegExp(reverse)},(${RSPACK_IDENT}),${escapeRegExp(server)}\\)`, "g"))];
+  if (writes.length !== 1) return false;
+  const alias = writes[0][1];
+  const headers = [...body.matchAll(new RegExp(
+    `function\\((${RSPACK_IDENT}),(${RSPACK_IDENT}),(${RSPACK_IDENT})\\)\\{let\\{clientThreadId:${escapeRegExp(alias)},[\\w$:,]*\\}=\\3,`, "g"))];
+  if (headers.length !== 1) return false;
+  const holders = [...body.matchAll(new RegExp(
+    `(?<![\\w$])(${RSPACK_IDENT})=\\{clientThreadId:${escapeRegExp(client)},`, "g"))];
+  if (holders.length !== 1) return false;
+  const holder = holders[0][1];
+  // The write and the holder invocation must belong to the same function: the
+  // write sits inside the header function's body and the call to the checked
+  // holder directly follows that function's closing brace.
+  const open = headers[0].index + headers[0][0].indexOf("){") + 1;
+  const close = findMatchingBrace(body, open);
+  if (typeof close !== "number" || close <= open) return false;
+  if (writes[0].index <= open || writes[0].index >= close) return false;
+  const invocation = new RegExp(`^\\}\\(${RSPACK_IDENT},${RSPACK_IDENT},${escapeRegExp(holder)}\\)`);
+  return invocation.test(body.slice(close));
+}
+
 function applyMultiTerminalRspackAssets(extractedDir) {
   const { findMainProcessChunks, listWebviewScriptAssets } = require("../../scripts/patches/lib/assets.js");
   const { javascriptSourceParses } = require("../../scripts/patches/lib/javascript-syntax.js");
@@ -1085,7 +1114,7 @@ function applyMultiTerminalRspackAssets(extractedDir) {
     /(?<linked>[\w$]+)=[\w$]+\((?<route>[\w$]+),(?<host>[\w$]+)\)\?\.clientThreadId===(?<client>[\w$]+)\|\|null==\k<host>&&\k<route>\?\.byHost!=null&&null!=[\w$]+\((?<scope>[\w$]+)\.get,(?<server>[\w$]+),\k<client>\);if\(\k<scope>\.get\((?<reverse>[\w$]+),\k<client>\)===\k<server>&&\k<linked>\)return;/g));
   if (reverseMatches.length !== 1) return fail("Rspack reverse thread mapping unavailable");
   const reverse = reverseMatches[0].groups;
-  if (!mapping.body.includes(`${reverse.scope}.set(${reverse.reverse},${reverse.client},${reverse.server})`))
+  if (!rspackReverseWriteProved(mapping.body, reverse))
     return fail("Rspack reverse thread mapping changed");
   const reverseExport = rspackExport(mapping.body, reverse.reverse);
   if (!reverseExport) return fail("Rspack reverse thread mapping is not exported");
@@ -1122,7 +1151,12 @@ function applyMultiTerminalRspackAssets(extractedDir) {
   const capacityLiteral = `(?:16e3|${TERMINAL_SNAPSHOT_CAPACITY})`;
   const bufferedClearOffsets = new RegExp(String.raw`Math\.max\(0,Math\.min\(${capacityLiteral},[\w$]+\.buffer\.length\+\([\w$]+\?\.length\?\?0\)\)\+[\w$]+\.length-${capacityLiteral}\);if\([\w$]+>0&&this\.shiftClearOffsets\(`);
   const replacedSnapshot = new RegExp(String.raw`truncated:[\w$]+\.length>${capacityLiteral}\}\),this\.notifySessionSnapshotListeners\(`);
-  const capacityCount = bufferedClearOffsets.test(manager.body) && replacedSnapshot.test(manager.body) ? 8 : 5;
+  // 26.1201 reads pending output through `let r=n.length>=16e3?"":t.buffer`, a
+  // copied-output threshold that the replaceAll below also rewrites. Count it
+  // only when that exact shape is present, so any other extra literal still fails closed.
+  const pendingReadCapacity = new RegExp(String.raw`let [\w$]+=[\w$]+\.length>=${capacityLiteral}\?"":[\w$]+\.buffer,`).test(manager.body);
+  const capacityCount = (bufferedClearOffsets.test(manager.body) && replacedSnapshot.test(manager.body) ? 8 : 5) +
+    (pendingReadCapacity ? 1 : 0);
   const marked = [initial.body.includes(PATCH_MARKER), execution.body.includes(PATCH_MARKER),
     manager.body.includes(SNAPSHOT_CAPACITY_MARKER)];
   if (marked.every(Boolean)) {
@@ -1302,5 +1336,6 @@ module.exports = {
   applyMultiTerminalToolsLinuxSplitPatch,
   descriptors,
   preserveWorkbenchTerminalAttachment,
+  rspackReverseWriteProved,
   runtimeSource,
 };

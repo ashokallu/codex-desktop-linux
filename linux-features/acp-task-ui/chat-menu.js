@@ -1,17 +1,63 @@
 "use strict";
 
+const { braceDepthAt, findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+
 const ID = "[A-Za-z_$][\\w$]*";
 
 // Mark only the thread menu's onBeforeOpen callback. The shared action-menu
 // repair below must leave other menus' refresh semantics untouched.
 const THREAD_REFRESH_MARKER = "codexLinuxThreadMenuRefreshOptInV1";
 const THREAD_REFRESH_FLAG = "__codexLinuxKeepMenuItems";
-const THREAD_REFRESH_CALLBACK = /onBeforeOpen:(\(\)=>\{[^{}]{1,500}\}),shortcuts:\{"archive-thread":/g;
+const THREAD_REFRESH_CALLBACK = /onBeforeOpen:(\(\)=>\{[^{}]{1,500}\}),shortcuts:([A-Za-z_$][\w$]*),trigger:"click"/g;
+
+// Find the innermost function body that declares at `declaration` and still
+// encloses `use`. Brace depth is tokenized, so closed sibling scopes never count.
+function enclosingFunctionBody(source, declaration, use) {
+  for (let open = source.lastIndexOf("{", declaration - 1); open > 0; open = source.lastIndexOf("{", open - 1)) {
+    if (braceDepthAt(source, open, declaration) !== 1) continue;
+    if (!/(?:\)|=>)$/.test(source.slice(open - 2, open)) || braceDepthAt(source, open, use) < 1) return null;
+    const close = findMatchingBrace(source, open);
+    return close < 0 ? null : source.slice(open, close + 1);
+  }
+  return null;
+}
+
+// True only when `local` is bound once in `body`, by its `let`. Any other
+// declaration, assignment or parameter of that name makes ownership unprovable.
+function boundOnlyOnce(body, local) {
+  const name = `(?<![\\w$.])${local.replaceAll("$", "\\$")}(?![\\w$])`;
+  const count = pattern => [...body.matchAll(new RegExp(pattern, "g"))].length;
+  return count(`${name}\\s*=(?![=>])`) === 1 &&
+    count(`\\b(?:let|const|var|function|class)\\s+${name}`) === 1 &&
+    count(`\\b(?:let|const|var)\\s[^;{}()=]*,\\s*${name}\\s*(?=[,;])`) === 0 &&
+    count(`${name}\\s*(?:\\+\\+|--|(?:[-+*/%^]|\\*\\*|<<|>>>?|&&?|\\|\\|?|\\?\\?)=(?!=))`) === 0 &&
+    count(`(?:\\+\\+|--)\\s*${name}`) === 0 &&
+    count(`[\\[{][^\\[\\]{}()]*${name}[^\\[\\]{}()]*[\\]}]\\s*=(?![=>])`) === 0 &&
+    count(`${name}\\s*=>`) === 0 &&
+    count(`(?<!\\b(?:if|while|switch))\\([^()]*${name}[^()]*\\)\\s*(?:=>|\\{)`) === 0 &&
+    count(`[(,]\\s*${name}\\s*\\)\\s*(?:=>|\\{)`) === 0;
+}
+
+// The thread menu memoizes its shortcut map into a temporary, binds one local to
+// it, and reads that local in the same function. All three links must hold.
+function readsThreadShortcuts(source, match) {
+  const name = value => value.replaceAll("$", "\\$");
+  const declarations = [...source.slice(0, match.index)
+    .matchAll(new RegExp(`(?<=[;{}])let ${name(match[2])}=(${ID})(?=[,;])`, "g"))];
+  const owners = declarations.flatMap(declaration => {
+    const temporary = name(declaration[1]);
+    const memo = new RegExp(`\\(${temporary}=\\{"archive-thread":[^{}]{0,600}"copy-working-directory":[^{}]{0,300}\\}` +
+      `(?:,${ID}\\[\\d+\\]=${ID})*,(${ID})\\[(\\d+)\\]=${temporary}\\):${temporary}=\\1\\[\\2\\];$`);
+    if (!memo.test(source.slice(Math.max(0, declaration.index - 2000), declaration.index))) return [];
+    const body = enclosingFunctionBody(source, declaration.index, match.index);
+    return body === null ? [] : [body];
+  });
+  return owners.length === 1 && boundOnlyOnce(owners[0], match[2]);
+}
 
 function threadRefreshMatches(source) {
   if (typeof source !== "string") return [];
-  return [...source.matchAll(THREAD_REFRESH_CALLBACK)].filter(match =>
-    source.slice(match.index, match.index + 800).includes('"copy-working-directory":'));
+  return [...source.matchAll(THREAD_REFRESH_CALLBACK)].filter(match => readsThreadShortcuts(source, match));
 }
 
 function matchesThreadMenuRefreshOptIn(source) {

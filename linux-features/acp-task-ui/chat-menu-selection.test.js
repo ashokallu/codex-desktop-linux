@@ -15,8 +15,8 @@ const descriptor = {
   sourceKind: "feature",
   featureId: "acp-task-ui",
 };
-const threadMenu = 'onBeforeOpen:()=>{reload()},shortcuts:{"archive-thread":null,"copy-working-directory":null}';
-const otherMenu = 'onBeforeOpen:()=>{reload()},shortcuts:{"other":null},"archive-thread":null,"copy-working-directory":null';
+const threadMenu = 'function view(c){let x;c[0]!==c?(x={"archive-thread":null,"copy-working-directory":null},c[0]=c,c[1]=x):x=c[1];let y=x;menu({onBeforeOpen:()=>{reload()},shortcuts:y,trigger:"click"})}';
+const otherMenu = 'function view(c){let x;c[0]!==c?(x={"other":null,"archive-thread":null,"copy-working-directory":null},c[0]=c,c[1]=x):x=c[1];let y=x;menu({onBeforeOpen:()=>{reload()},shortcuts:y,trigger:"click"})}';
 
 function withAssets(sources, check) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-menu-selection-"));

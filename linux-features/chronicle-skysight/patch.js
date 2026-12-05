@@ -251,10 +251,16 @@ function chronicleArchiveDependencyMatches(source, patched) {
   });
 }
 
+// The feature flag is read through an indirect import call
+// `(0,tq.Ms)().skysight`; the getter and the service gate must read the
+// identical text so the coherent contract holds.
+const CHRONICLE_FEATURE_ACCESSOR =
+  `\\(0,${IDENTIFIER}(?:\\.${IDENTIFIER})*\\)`;
+
 function chronicleControllerGetterMatches(source, patched) {
   const pattern = patched
-    ? `getSkysightRecorderController:\\(\\)=>${LINUX_PLATFORM_PATTERN}\\|\\|(${IDENTIFIER})\\(\\)\\.skysight\\?(${IDENTIFIER}):null,artifactSessionHostLifecycle:`
-    : `getSkysightRecorderController:\\(\\)=>(${IDENTIFIER})\\(\\)\\.skysight\\?(${IDENTIFIER}):null,artifactSessionHostLifecycle:`;
+    ? `getSkysightRecorderController:\\(\\)=>${LINUX_PLATFORM_PATTERN}\\|\\|(${CHRONICLE_FEATURE_ACCESSOR})\\(\\)\\.skysight\\?(${IDENTIFIER}):null,artifactSessionHostLifecycle:`
+    : `getSkysightRecorderController:\\(\\)=>(${CHRONICLE_FEATURE_ACCESSOR})\\(\\)\\.skysight\\?(${IDENTIFIER}):null,artifactSessionHostLifecycle:`;
   return matchAll(source, new RegExp(pattern, "g"));
 }
 
@@ -264,7 +270,7 @@ function chronicleServiceGateMatches(source) {
   return matchAll(
     source,
     new RegExp(
-      `chronicle:"darwin"===process\\.platform&&null!=this\\.options\\.getSkysightRecorderController\\?new (${IDENTIFIER})\\((${IDENTIFIER}),this\\.options\\.getSkysightRecorderController,\\(\\)=>(${IDENTIFIER})\\(\\)\\.skysight,`,
+      `chronicle:"darwin"===process\\.platform&&null!=this\\.options\\.getSkysightRecorderController\\?new (${IDENTIFIER})\\((${IDENTIFIER}),this\\.options\\.getSkysightRecorderController,\\(\\)=>(${CHRONICLE_FEATURE_ACCESSOR})\\(\\)\\.skysight,`,
       "g",
     ),
   );

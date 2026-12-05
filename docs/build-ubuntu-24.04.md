@@ -320,7 +320,7 @@ original are both present:
 ./codex-app/.codex-linux/features/structured-user-decisions/codex.upstream --version
 ```
 
-Expect `codex-cli 0.171.0` from the first and `codex-cli 0.173.0-alpha.4.1` from
+Expect `codex-cli 0.171.0` from the first and `codex-cli 0.174.0-alpha.17` from
 the second. The app runs the first. The second is the CLI from OpenAI's package,
 kept for rollback.
 

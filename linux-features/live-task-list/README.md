@@ -130,6 +130,12 @@ app-server process. The observed active tool item and its arguments must also
 match. Calls are refused if either witness is unavailable or retires. The
 list is distinct from upstream `update_plan` and neveroverrides an explicit upstream off setting.
 
+The bind sits after upstream's request-token refusal on that pipe callback, and
+the MCP hook requires the refusal's exact shape. Upstream can also serve app
+tools to a Desktop-owned MCP socket behind its own gate. That route does not
+pass through the bound callback, so task-list calls arriving on it are refused
+as unverified rather than trusted.
+
 Patch wiring: `live-task-list-native-tools` (order 20771) advertises the
 catalog via the shared rspack native-tools patch; `live-task-list-core-hook`
 (order 20772, after the ACP core hook at 20769) intercepts

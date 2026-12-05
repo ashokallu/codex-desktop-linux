@@ -23,7 +23,7 @@ function pickerState(source) {
       `(?<selected>${IDENT})=/\\*${MARKER}\\*/\\(\\(\\)=>\\{if\\("local"!==${escape(c.host)}\\|\\|` +
       `null==${escape(c.config)}\\?\\.model\\)return ${escape(c.models)}\\?\\.find\\(${IDENT}\\);`, "g"))];
     const select = [...source.matchAll(new RegExp(
-      `function ${escape(c.select)}\\(${IDENT},${IDENT},(?<options>${IDENT})\\)\\{/\\*${MARKER}\\*/` +
+      `(?<![\\w$])${escape(c.select)}=function\\(${IDENT},${IDENT},(?<options>${IDENT})\\)\\{/\\*${MARKER}\\*/` +
       `if\\("local"===${escape(c.host)}&&null==${escape(c.conversation)}\\)` +
       `\\k<options>=\\{persistAsDefault:!1,\\.\\.\\.\\k<options>\\};`, "g"))];
     if (source.split(MARKER).length !== 3 || wrapped.length !== 1 || select.length !== 1) return null;
@@ -44,7 +44,7 @@ function pickerState(source) {
     `(?<selected>${IDENT})=${escape(c.models)}\\?\\.find\\((?<predicate>${IDENT})\\),` +
     `(?<powers>${IDENT})=\\(0,(?<module>${IDENT})\\.Qv\\)\\(`, "g"))];
   const selections = [...source.matchAll(new RegExp(
-    `function ${escape(c.select)}\\((?<model>${IDENT}),(?<effort>${IDENT}),(?<options>${IDENT})\\)` +
+    `(?<![\\w$])${escape(c.select)}=function\\((?<model>${IDENT}),(?<effort>${IDENT}),(?<options>${IDENT})\\)` +
     `\\{if\\("auto"===\\k<model>`, "g"))];
   if (defaults.length !== 1 || selections.length !== 1) return null;
   const d = defaults[0].groups;

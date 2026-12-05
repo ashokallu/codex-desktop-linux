@@ -288,15 +288,15 @@ function inlineAutomationMainFixture() {
     '"Automation already does not exist in the app."},' +
     '...null==e?[]:[{type:"inputText",text:JSON.stringify(e)}]],success:!0}}' +
     'function L2(e){return{response:{contentItems:[{type:"inputText",text:e}],success:!1}}}' +
-    'var sp={n:"local"};class Handler extends em.Ef{' +
+    'class Handler extends em.Ef{' +
     'async create(){return{item:{id:"created",status:"ACTIVE"}}}' +
     'async delete({id:e}){return this.#n(e,null)}' +
     'async #n(e,t){t?.assertCurrent();let{item:r,status:n}=this.habitatAutomationsService?' +
     'await this.habitatAutomationsService.delete(e):{item:(0,em.OeD)(e),status:(0,em.lgR)(e)},' +
     'i="deleted"===n||"not_found"===n;return{item:r,status:n,success:i}}' +
     'executeUpdateTool(e){return this.#re(e,this)}' +
-    '#re(e,t){return e.hostId!==sp.n?Promise.resolve({response:{success:!1,contentItems:[{type:"inputText",text:"Automations are only supported for local threads."}]}}):' +
-    'this.habitatAutomationsService?.isLocalMigrationActive()?Promise.resolve({response:{success:!1,contentItems:[{type:"inputText",text:"Local automation changes must use the Automations app after migration consent."}]}}):' +
+    '#re(e,t){return"local"!==e.hostId?Promise.resolve({response:{success:!1,contentItems:[{type:"inputText",text:"Automations are only supported for local threads."}]}}):' +
+    'this.habitatAutomationsService?.isLocalMigrationActive()?Promise.resolve({response:{success:!1,contentItems:[{type:"inputText",text:null!=this.habitatAutomationsService.getMigrationOwner()?"Sync complete":"Sync pending"}]}}):' +
     'async function(e,{threadId:t,argumentsValue:r},n){let i=bP.safeParse(r);if(!i.success)return L2("invalid");let s=i.data;' +
     'if("create"===s.mode){let{item:t}=await e.create(s);return{response:LZ({automationId:t.id,mode:"create",status:t.status})}}' +
     'if("delete"===s.mode){let t=s.id??"";let{item:r,status:n,success:i}=await e.delete({id:t});' +
@@ -688,7 +688,7 @@ test("inline automation view reads remain inside the upstream host and migration
 
   const readsBeforeGuard = linux.readCount();
   assert.equal((await call("remote", { mode: "view", id: "a1" })).response.success, false);
-  linux.service.habitatAutomationsService = { isLocalMigrationActive: () => true };
+  linux.service.habitatAutomationsService = { isLocalMigrationActive: () => true, getMigrationOwner: () => null };
   assert.equal((await call("local", { mode: "view", id: "a1" })).response.success, false);
   assert.equal(linux.readCount(), readsBeforeGuard);
 });
@@ -817,11 +817,13 @@ const DYNAMIC_TOOLS =
   'mjAH(e,t,n){var r=n("x1"),i="codex_app";function a({tools:e,eagerToolNames:t,deferredToolNames:n,supportsDynamicToolNamespaces:s,additionalNamespaces:o}){let l=e.map(e=>({type:"function",...e,...s&&(!t.has(e.name)||n.includes(e.name))?{deferLoading:!0}:{}}));return s?[{type:"namespace",name:i,description:r.l2,tools:l},...o]:l}n.d(t,{Nz:()=>a})}';
 
 test("automation_update remains eager in the current dynamic tool catalog", () => {
-  const source = chunk(DYNAMIC_TOOLS);
+  const source = chunk(
+    'mjAH(e,t,n){var r=n("x1"),i="codex_app";function a({tools:e,eagerToolNames:t,deferredToolNames:n,additionalNamespaces:o}){let l=e.map(e=>({type:"function",...e,...!t.has(e.name)||n.includes(e.name)?{deferLoading:!0}:{}}));return[{type:"namespace",name:i,description:r.l2,tools:l},...o]}n.d(t,{Nz:()=>a})}',
+  );
   assert.equal(matchesAutomationUpdateEagerToolContract(source), true);
   const patched = applyAutomationUpdateEagerToolPatch(source);
   assert.notEqual(patched, source);
-  assert.match(patched, /e\.name!=="automation_update"&&s&&\(!t\.has\(e\.name\)\|\|n\.includes\(e\.name\)\)/);
+  assert.match(patched, /e\.name!=="automation_update"&&\(!t\.has\(e\.name\)\|\|n\.includes\(e\.name\)\)/);
   assert.equal(matchesAutomationUpdateEagerToolContract(patched), true);
   assert.equal(applyAutomationUpdateEagerToolPatch(patched), patched);
 
@@ -833,13 +835,33 @@ test("automation_update remains eager in the current dynamic tool catalog", () =
     tools: [{ name: "automation_update" }, { name: "other" }],
     eagerToolNames: new Set(),
     deferredToolNames: [],
-    supportsDynamicToolNamespaces: true,
     additionalNamespaces: [],
   })[0].tools;
   assert.deepEqual(tools.map((tool) => [tool.name, tool.deferLoading ?? false]), [
     ["automation_update", false],
     ["other", true],
   ]);
+});
+
+test("retired flagged dynamic tool catalog is rejected byte-identically", () => {
+  const source = chunk(DYNAMIC_TOOLS);
+  assert.equal(matchesAutomationUpdateEagerToolContract(source), false);
+  assert.equal(applyAutomationUpdateEagerToolPatch(source), source);
+});
+
+test("retired inline host and migration guard spellings are rejected byte-identically", () => {
+  const fixture = inlineAutomationMainFixture();
+  const retiredHost = fixture.replace('#re(e,t){return"local"!==e.hostId?', "#re(e,t){return e.hostId!==zz.n?");
+  assert.notEqual(retiredHost, fixture);
+  assert.equal(matchesAutomationReadViewContract(retiredHost), false);
+  assert.equal(applyAutomationReadViewPatch(retiredHost), retiredHost);
+  const retiredMigration = fixture.replace(
+    'text:null!=this.habitatAutomationsService.getMigrationOwner()?"Sync complete":"Sync pending"',
+    'text:"Local automation changes must use the Automations app after migration consent."',
+  );
+  assert.notEqual(retiredMigration, fixture);
+  assert.equal(matchesAutomationReadViewContract(retiredMigration), false);
+  assert.equal(applyAutomationReadViewPatch(retiredMigration), retiredMigration);
 });
 
 test("duplicate or changed dynamic tool catalogs are left unchanged", () => {

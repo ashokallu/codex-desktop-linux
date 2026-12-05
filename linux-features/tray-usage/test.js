@@ -27,6 +27,15 @@ function officialMainFixture(alias = "i") {
   ].join("");
 }
 
+// The signed 26.1201 tray builder: threads only, New Chat inside the return.
+function countOnlyFixture(runningAlias = "r") {
+  return [
+    "getNativeTrayMenuItems(){let{pinnedThreads:e,recentThreads:t,runningThreads:" + runningAlias + ",unreadThreads:n}=this.trayMenuThreads,",
+    "i=this.nativeIntl.formatMessage({messageId:cw,defaultMessage:\"Chats\"}),a=cc({sections:[{label:this.nativeIntl.formatMessage({messageId:ch,defaultMessage:cp}),threads:" + runningAlias + "}],moreLabel:i});",
+    "return[...a,...a.length>0?[{type:\"separator\"}]:[],{label:this.nativeIntl.formatMessage({messageId:\"trayMenu.newChat\",defaultMessage:\"New Chat\"}),click:()=>{this.onTrayMenuOpenNewThread()}}]}",
+  ].join("");
+}
+
 function officialActivityFixture({ badgeFirst = true, dispatch = "switch" } = {}) {
   const badge =
     "switch(t.type){case`electron-set-badge-count`:this.windowManager.setAppBadgeCount(e,t.count);break}";
@@ -367,43 +376,73 @@ test("task-activity patch rejects a syntactically invalid current bundle byte-id
   assert.match(result.warnings[0], /invalid JavaScript/);
 });
 
-test("main-process patch enables usage labels on Linux and is idempotent", () => {
-  const source = officialMainFixture();
+test("main-process patch adds the count row and stays idempotent", () => {
+  const source = countOnlyFixture();
   assert.equal(trayUsageMainContract(source), "current");
   const patched = applyTrayUsageMainPatch(source);
   assert.notEqual(patched, source);
   assert.equal(trayUsageMainContract(patched), "patched");
-  assert.match(patched, /"darwin"!==process\.platform&&"linux"!==process\.platform\|\|0===i\.length\?\[\]:/);
-  assert.match(patched, /return\[codexLinuxTrayActiveCountItem\(r\),/);
+  assert.match(patched, /return\[codexLinuxTrayActiveCountItem\(r\),\.\.\.a,/);
+  assert.doesNotMatch(patched, /trayMenu\.usage/);
   assert.equal(applyTrayUsageMainPatch(patched), patched);
 });
 
+test("main-process patch rejects a sibling return and a nested return", () => {
+  // The return lives in a sibling method, not in getNativeTrayMenuItems.
+  const sibling =
+    "class Tray{getNativeTrayMenuItems(){let{pinnedThreads:e,recentThreads:t,runningThreads:r,unreadThreads:n}=this.trayMenuThreads,x=1}" +
+    "other(){let q;return[{label:this.nativeIntl.formatMessage({messageId:\"trayMenu.newChat\",defaultMessage:\"New Chat\"})}];}}";
+  // The return is nested inside a callback, so the running-thread alias is
+  // out of scope at the splice point.
+  const nested =
+    "class Tray{getNativeTrayMenuItems(){let{pinnedThreads:e,recentThreads:t,runningThreads:r,unreadThreads:n}=this.trayMenuThreads," +
+    "h=()=>{;return[{label:this.nativeIntl.formatMessage({messageId:\"trayMenu.newChat\",defaultMessage:\"New Chat\"})}]}}}";
+  // New Chat sits after the returned array, not inside it.
+  const afterArray =
+    "class Tray{getNativeTrayMenuItems(){let{pinnedThreads:e,recentThreads:t,runningThreads:r,unreadThreads:n}=this.trayMenuThreads," +
+    "x=[{label:\"a\"}];return[...x];liveAgain=1;storeRef({messageId:\"trayMenu.newChat\"});}}";
+  for (const source of [sibling, nested, afterArray]) {
+    assert.equal(trayUsageMainContract(source), "drifted", source.slice(0, 60));
+    const result = captureWarnings(() => applyTrayUsageMainPatch(source));
+    assert.equal(result.value, source);
+    assert.equal(result.warnings.length, 1);
+  }
+});
+
+test("main-process patch rejects the retired usage-bearing tray shape", () => {
+  for (const source of [officialMainFixture(), officialMainFixture("usage")]) {
+    assert.equal(trayUsageMainContract(source), "drifted");
+    const result = captureWarnings(() => applyTrayUsageMainPatch(source));
+    assert.equal(result.value, source);
+    assert.equal(result.warnings.length, 1);
+  }
+});
+
+test("main-process count-only patch fails closed for lookalikes", () => {
+  const unrelated =
+    "function other(){let{pinnedThreads:e,recentThreads:t,runningThreads:r,unreadThreads:n}=this.trayMenuThreads;return[...r]}";
+  const result = captureWarnings(() => applyTrayUsageMainPatch(unrelated));
+  assert.equal(result.value, unrelated);
+  assert.match(result.warnings[0], /current Linux tray-usage main-process contract/);
+});
+
 test("main-process patch preserves minified aliases", () => {
-  const patched = applyTrayUsageMainPatch(officialMainFixture("usage"));
+  const patched = applyTrayUsageMainPatch(countOnlyFixture("usage"));
   assert.equal(trayUsageMainContract(patched), "patched");
-  assert.match(patched, /"darwin"!==process\.platform&&"linux"!==process\.platform\|\|0===usage\.length/);
+  assert.match(patched, /return\[codexLinuxTrayActiveCountItem\(usage\),/);
   assert.equal(applyTrayUsageMainPatch(patched), patched);
 });
 
 test("drifted, duplicate, and mixed contracts remain byte-identical", () => {
-  const current = officialMainFixture();
+  const current = countOnlyFixture();
   const patched = applyTrayUsageMainPatch(current);
-  const drifted = current.replace('"darwin"!==process.platform', '"darwin"===process.platform');
-  const unrelatedLookalike =
-    'function unrelated(){let x=["darwin"!==process.platform||0===i.length?[]:[...i.map(({label:e})=>({label:e,enabled:!1}))]];return[x]}';
-  const retiredTemplateShape = current.replace(
-    '"darwin"!==process.platform||0===i.length',
-    "process.platform!==`darwin`||i.length===0",
-  );
   const unrelatedChunk = rspackChunk("getTrayIcon(){return null}");
   const sources = [
-    drifted,
-    retiredTemplateShape,
+    officialMainFixture(),
     unrelatedChunk,
     current + current,
     patched + patched,
     current + patched,
-    drifted + unrelatedLookalike,
   ];
 
   for (const source of sources) {
@@ -425,7 +464,7 @@ test("the tray activity patch accepts the if-dispatched handler of official 26.9
 });
 
 test("main-process patch applies only to the rspack chunk that owns the tray menu", () => {
-  const owner = rspackChunk(officialMainFixture());
+  const owner = rspackChunk(countOnlyFixture());
   const patched = applyTrayUsageMainPatch(owner);
   assert.notEqual(patched, owner);
   assert.equal(trayUsageMainContract(patched), "patched");

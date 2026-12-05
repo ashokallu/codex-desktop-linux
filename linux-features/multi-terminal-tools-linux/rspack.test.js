@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
-const { applyMultiTerminalToolsLinuxAssets } = require("./patch.js");
+const { applyMultiTerminalToolsLinuxAssets, rspackReverseWriteProved } = require("./patch.js");
 const { applyLinuxComputerUseDesktopContextMarkerPatch } = require("../../scripts/patches/impl/computer-use.js");
 const { applyAcpNativeAgentToolsPatch } = require("../acp-task-ui/host-agent-tools.js");
 const { applyNativeToolsPatch: applyTaskListToolsPatch } = require("../live-task-list/native-tools.js");
@@ -14,7 +14,7 @@ const { applyNativeToolsPatch: applyTaskListToolsPatch } = require("../live-task
 const base = `export const __webpack_modules__={
 ugrQ(e,t,n){let i="read_thread_terminal";n.d(t,{},{QO:async function(){return{sensitive:{tool:i}}},kq:{name:i,description:"Read the current app terminal output",inputSchema:{}},mI:i})},
 DbKI(e,t,n){let eq=n("ugrQ");let eager=new Set([eq.kq.name]);function tools(){return [0,eq.kq,...[]]}},
-V3rO(e,t,n){n.d(t,{oB:()=>z,Tl:()=>L});let z={},L={};function bind(e,n,t,i,D){if(e.get(L,n)!==t||e.get(D).get(i)?.clientThreadId!==n){e.set(L,n,t)}}},
+V3rO(e,t,n){n.d(t,{oB:()=>z,Tl:()=>L});let z={},L={};function bind(e,n,t,i,D){let x=e.get(D).get(i),u=i??x?.z,p=F(x,u)?.clientThreadId===n||null==u&&x?.byHost!=null&&null!=H(e.get,t,n);if(e.get(L,n)===t&&p)return;let C={clientThreadId:n,hostId:u};(0,X.run)(e,()=>{!function(e,t,n){let{clientThreadId:r,hostId:i}=n,o=1;e.set(L,r,t)}(e,t,C)})}},
 sa2M(e,t,n){n.d(t,{A:()=>g});function h(e){if(e.length<=16e3)return e;let t=e.slice(-16e3);return e.length<=32e3?t:structuredClone(t)}let g=new class{
 sessionSnapshots;conversationSessions;activeSessionId;sessionIds;tabTitlesBySessionId;cwdBySessionId;attachedSessionIds;
 getConversationSnapshot(){}getSnapshotForConversation(){}getSnapshot(){}addSessionForConversation(){}closeSessionForConversation(){}
@@ -39,7 +39,14 @@ test("terminal, ACP and task-list tool families compose without changing existin
   const request = 'Req(e,t,n){n.d(t,{post:()=>s});var i=n("fetch");async function s(...e){let[t,n]=e,' +
     '{params:r,select:i,signal:a,source:l,responsePriority:u}=n??{};return o(t,r,i,a,l,u)}' +
     'async function o(e,t,n,a,s,o){let l=(await i._n.getInstance().post(`vscode://codex/${e}`,JSON.stringify(t),a,o)).body;return n?n(l):l}}';
-  const claim = 'Claim(e,t,n){async function run(){return await d.tryClaimExecution({callId:p.callId,hostId:h,threadId:th,turnId:p.turnId}),n.e(2).then(n.bind(n,"rUmy"))}}';
+  // Current signed claim: guarded tryClaimExecution, cancel closure, wrapper call, then the
+  // callback whose head loads the dispatcher through its own chunk and id.
+  const claim = 'Claim(e,t,n){async function run(e){if(y?.aborted||null!=d.appServices.dynamicToolCalls&&' +
+    '!await d.appServices.dynamicToolCalls.tryClaimExecution({callId:p.callId,hostId:h,threadId:th,turnId:p.turnId})||y?.aborted)return!1;' +
+    'let k=async()=>{return!1};return await async function({isCancelled:r},i){return await i()}' +
+    '({isCancelled:k},async(t,r)=>{let a;try{({executeDynamicToolCallRequest:a}=await ' +
+    'Promise.all([n.e(2)]).then(()=>n("rUmy")))}catch(e){return!1}' +
+    'return!await k()&&a(e,{onToolResult:t,installedBundleVersion:r})})}}';
   const combinedBase = 'export const __rspack_esm_id=1;export const __rspack_esm_ids=[1];' + base.slice(0, -2) + `,${claim},${request}};`;
   const combinedExecution = execution.replace('var M=r("ugrQ"),', 'var req=r("Req"),M=r("ugrQ"),')
     .replace('async function aW({scope:e,serverRequest:t}){let ee,{params:er}=t,',
@@ -157,13 +164,43 @@ test("Rspack patch composes with the earlier Computer Use desktop-context patch"
 });
 
 test("Rspack patch leaves the bundle unchanged when reverse mapping is missing", t => {
-  const { root, dir } = fixture(t, base.replace("e.set(L,n,t)", "e.set(L,n,i)"));
+  const { root, dir } = fixture(t, base.replace("e.set(L,r,t)", "e.set(L,r,i)"));
   const before = fs.readFileSync(path.join(dir, "1.abc.js"), "utf8");
   const result = applyMultiTerminalToolsLinuxAssets(root);
   assert.equal(result.changed, 0);
   assert.match(result.reason, /reverse thread mapping/);
   assert.equal(fs.readFileSync(path.join(dir, "1.abc.js"), "utf8"), before);
   assert.equal(fs.readFileSync(path.join(dir, "2.def.js"), "utf8"), execution);
+});
+
+// 26.1201.41126 reverse-mapping write: the early return is followed by a nested
+// request function that receives `{clientThreadId:client}` and destructures it.
+const reverseChain = (writeClient = "r", holderClient = "n") =>
+  `function bind(e,n,t,i,D){let C={clientThreadId:${holderClient},hostId:i};` +
+  `if(e.get(L,n)===t)return;` +
+  `(0,X.run)(e,()=>{!function(e,t,n){let{clientThreadId:r,hostId:i}=n,o=1;e.set(L,${writeClient},t)}(e,t,C)})}`;
+const reverseGroups = { scope: "e", reverse: "L", client: "n", server: "t" };
+
+test("Rspack reverse write proves the nested request function's client binding", () => {
+  assert.equal(rspackReverseWriteProved(reverseChain(), reverseGroups), true);
+});
+
+test("Rspack reverse write refuses a nested client that is not the checked client", () => {
+  assert.equal(rspackReverseWriteProved(reverseChain("q"), reverseGroups), false);
+  assert.equal(rspackReverseWriteProved(reverseChain("r", "m"), reverseGroups), false);
+  assert.equal(rspackReverseWriteProved(reverseChain().replace("}(e,t,C)", "}(e,t,{})"), reverseGroups), false);
+});
+
+test("Rspack reverse write rejects a write split away from the holder-invoked function", () => {
+  // The header function closes before the write, so the write is a sibling
+  // rather than part of the function that receives the checked holder.
+  const siblingWrite = "function bind(e,n,t,i,D){let C={clientThreadId:n,hostId:i};" +
+    "(0,X.run)(e,()=>{!function(e,t,n){let{clientThreadId:r,hostId:i}=n,o=1}(e,t,C),function(){e.set(L,r,t)}})}";
+  assert.equal(rspackReverseWriteProved(siblingWrite, reverseGroups), false);
+  // The write follows the holder call, so the call is not at the function's closing brace.
+  const writeAfterCall = "function bind(e,n,t,i,D){let C={clientThreadId:n,hostId:i};" +
+    "(0,X.run)(e,()=>{!function(e,t,n){let{clientThreadId:r,hostId:i}=n,o=1}(e,t,C),e.set(L,r,t)})}";
+  assert.equal(rspackReverseWriteProved(writeAfterCall, reverseGroups), false);
 });
 
 test("Rspack patch rejects missing or ambiguous top-level terminal exports", t => {

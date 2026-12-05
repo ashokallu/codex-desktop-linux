@@ -7,13 +7,14 @@ const { recordStrategy } = require("../../scripts/patches/strategy-telemetry.js"
 // automation without first discovering the tool.
 const IDENT = "[A-Za-z_$][\\w$]*";
 const AUTOMATION_UPDATE_EAGER_TOOL_ASSET_NEEDLES = ["deferLoading:!0", "eagerToolNames:", "deferredToolNames:"];
+// The eager guard always parenthesizes its test after the rewrite.
 const EAGER = new RegExp(
-  `${IDENT}\\.name!=="automation_update"&&${IDENT}&&\\(!${IDENT}\\.has\\(${IDENT}\\.name\\)\\|\\|${IDENT}\\.includes\\(${IDENT}\\.name\\)\\)`,
+  `${IDENT}\\.name!=="automation_update"&&\\(!${IDENT}\\.has\\(${IDENT}\\.name\\)\\|\\|${IDENT}\\.includes\\(${IDENT}\\.name\\)\\)`,
   "gu",
 );
 const DYNAMIC = new RegExp(
   `\\.map\\((${IDENT})=>\\(\\{type:"function",\\.\\.\\.\\1,\\.\\.\\.(` +
-    `${IDENT}&&\\(!${IDENT}\\.has\\(\\1\\.name\\)\\|\\|${IDENT}\\.includes\\(\\1\\.name\\)\\)` +
+    `!${IDENT}\\.has\\(\\1\\.name\\)\\|\\|${IDENT}\\.includes\\(\\1\\.name\\)` +
     `)\\?\\{deferLoading:!0\\}:\\{\\}\\}\\)\\)`,
   "gu",
 );
@@ -45,7 +46,7 @@ function applyAutomationUpdateEagerToolPatch(source) {
   const patched = source.replace(
     DYNAMIC,
     (_match, tool, deferCondition) =>
-      `.map(${tool}=>({type:"function",...${tool},...${tool}.name!=="automation_update"&&${deferCondition}?{deferLoading:!0}:{}}))`,
+      `.map(${tool}=>({type:"function",...${tool},...${tool}.name!=="automation_update"&&(${deferCondition})?{deferLoading:!0}:{}}))`,
   );
   if (count(patched, EAGER) !== 1 || count(patched, DYNAMIC) !== 0) {
     // The rewrite did not produce the eager contract this patch owns, so the

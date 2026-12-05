@@ -23,7 +23,7 @@ function picker({host,config,models,powers,conversation=null}) {
   const eN=e=>e.isDefault, oy=[], eM={Qv:()=>powers,Pd:(values,id)=>values.find(x=>x.id===id)??values[0]};
   let oC=nH?.find(eN),oT=(0,eM.Qv)(oy);
   let nP=(model,effort,callback,options)=>{calls.push({model,effort,options});return true}, nR=()=>{};
-  function oY(e,l,n){if("auto"===e&&!0!==true)return false;return nP(e,l,()=>{},n)}
+  let oY;oY=function(e,l,n){if("auto"===e&&!0!==true)return false;return nP(e,l,()=>{},n)};
   const context={hostId:nt,cwd:nl.cwd,config:nf,models:nH,currentModel:{model:nX,reasoningEffort:oS},conversationId:lB,selectModel:oY,setDefaultModel:nR};
   let oJ=()=>true,lY={set:(key,value)=>modes.push(value)},q={EZ:'selection'};
   let lk=0===oT.length?void 0:()=>{let e=(0,eM.Pd)(oT,null==oC?void 0:\x60\${oC.model}:\${oC.defaultReasoningEffort}\x60);(null==e||oJ(e.model))&&(lY.set(q.EZ,"default"),null!=e&&oY(e.model,e.reasoningEffort))};
@@ -163,7 +163,7 @@ test("the signed composer callback selects the configured default and keeps the 
   vm.createContext(context);
   vm.runInContext(defaultAssignment, context); vm.runInContext(handler, context); context[h.handler]();
   assert.equal(calls[0].model, "gpt-6.1-terra"); assert.equal(calls[0].effort, "max");
-  const selectStart = patched.indexOf(`function ${c.select}(`);
+  const selectStart = patched.indexOf(`${c.select}=function(`);
   const preludeStart = patched.indexOf(`/*${marker}*/`, selectStart) + marker.length + 4;
   const preludeEnd = patched.indexOf('if("auto"===', preludeStart);
   assert.ok(selectStart >= 0 && preludeEnd > preludeStart);

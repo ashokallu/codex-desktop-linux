@@ -15291,6 +15291,46 @@ export function createAcpChildTaskHost(options = {}) {
     }
   }
 
+  // The exact live owner one prompt is written to. Its result may advance only
+  // that entry, from the job that prompt used.
+  function captureDispatchOwner(adapter, request, childId, { sessionId, connectionId, jobId }) {
+    request.dispatchOwner = { entry: liveChildren.get(childId) ?? null, adapter, sessionId,
+      connectionId: connectionId ?? null, jobId, reportedJobId: null, adoptedJobId: null };
+  }
+
+  function dispatchOwnsLiveEntry(childId, owner) {
+    const live = liveChildren.get(childId);
+    return live != null && live === owner.entry && adapterFor(live.agentKind).adapter === owner.adapter &&
+      live.sessionId === owner.sessionId && (live.connectionId ?? null) === owner.connectionId &&
+      live.jobId === (owner.adoptedJobId ?? owner.jobId);
+  }
+
+  // Adapters advance their job before this host persists the result. Bind that
+  // job first, so a later persistence failure leaves cancellation addressing the
+  // job that exists. This settles nothing and releases no fence or replay guard.
+  function adoptReturnedJobIdentity(childId, result, request) {
+    const owner = request?.dispatchOwner;
+    const nextJobId = trimmed(result.nextJobId);
+    const continues = result.sessionClosed !== true && (result.turnComplete === true ||
+      (result.cancelled !== true && result.sessionRetained === true));
+    if (!owner || nextJobId === null || !continues || !dispatchOwnsLiveEntry(childId, owner)) return;
+    // A superseded prompt only reports its successor to an overlapping cancellation.
+    owner.reportedJobId = nextJobId;
+    if (request.promptOperationGeneration !== (childOperationGeneration.get(childId) ?? 0)) return;
+    owner.entry.jobId = nextJobId;
+    owner.adoptedJobId = nextJobId;
+  }
+
+  // Only for a cancellation that overlapped this exact dispatch. It rebinds the
+  // identity used to stop the job and nothing else.
+  function claimCancelledSuccessor(childId, owner, requestedJobId) {
+    if (!owner || owner.reportedJobId === null || owner.adoptedJobId !== null ||
+        owner.jobId !== requestedJobId || !dispatchOwnsLiveEntry(childId, owner)) return null;
+    owner.entry.jobId = owner.reportedJobId;
+    owner.adoptedJobId = owner.reportedJobId;
+    return owner.reportedJobId;
+  }
+
   async function persistAdapterResult(childId, messageId, result, request) {
     // The turn has settled. The in-progress measurement retires here and the
     // settled measurement takes its place.
@@ -15302,6 +15342,7 @@ export function createAcpChildTaskHost(options = {}) {
     if (result === null || typeof result !== "object" || Array.isArray(result)) {
       return await markReconciliationRequired(childId, "the agent adapter returned no usable result");
     }
+    adoptReturnedJobIdentity(childId, result, request);
     const adapterReportedCancellation = result.cancelled === true;
     const claudeUsageLimit = request?.agentKind === "claude-code"
       ? claudeUsageLimitNotice(result.terminalSummary?.claudeUsageLimit) : null;
@@ -15342,7 +15383,11 @@ export function createAcpChildTaskHost(options = {}) {
           : { scope: "owned-process-group", ownedProcessGroupEmpty: groupEmpty,
             completeHostScope: false, descendantsOutsideScope: "not-observed" } };
     }
-    const completedJobId = liveChildren.get(childId)?.jobId ?? null;
+    // Evidence for this turn names the job that ran it, not the adopted successor.
+    const completedEntry = liveChildren.get(childId);
+    const completedJobId = (request?.dispatchOwner?.adoptedJobId != null &&
+      completedEntry === request.dispatchOwner.entry
+      ? request.dispatchOwner.jobId : completedEntry?.jobId) ?? null;
     let messages = normalizeAdapterMessages(result.messages ?? []);
     if (messages === null) {
       return await markReconciliationRequired(
@@ -15490,6 +15535,10 @@ export function createAcpChildTaskHost(options = {}) {
       const live = liveChildren.get(childId);
       if (nextJobId === null || live == null) {
         return await markReconciliationRequired(childId, "the continued ACP child did not return its next exact job identity");
+      }
+      if (request?.dispatchOwner && !dispatchOwnsLiveEntry(childId, request.dispatchOwner)) {
+        return await markReconciliationRequired(childId,
+          "the live ACP session no longer belongs to this prompt; its returned job was not bound");
       }
       live.jobId = nextJobId;
       live.cleanupComplete = result.cleanupComplete === true;
@@ -17219,6 +17268,8 @@ export function createAcpChildTaskHost(options = {}) {
       }
       request.dispatchState.attempted = true;
       const promptWriteStartedAt = Date.now();
+      captureDispatchOwner(adapter, request, child.childId,
+        { sessionId: binding.sessionId, connectionId: binding.connectionId, jobId: live.jobId });
       operation = adapter.sendMessage({
         childId: child.childId,
         verifyRuntimeUpdate: async observedRevision => {
@@ -19436,7 +19487,8 @@ export function createAcpChildTaskHost(options = {}) {
     }
 
     if (outputBinding) liveOutputBindings.set(childId, outputBinding);
-    liveChildren.set(childId, { sessionId, jobId, parentTaskId: request.parentTaskId,
+    liveChildren.set(childId, { sessionId, connectionId: trimmed(session?.connectionId), jobId,
+      parentTaskId: request.parentTaskId,
       agentKind: request.agentKind, modelId: request.agentConfig?.modelId, effortId: request.agentConfig?.effortId,
       projectRoot: request.projectRoot ?? null, targetMode: request.targetMode,
       trustedFullHost: accessMode === 'trusted-full-host', toolNetworkDisabled: request.agentConfig?.toolNetworkDisabled === true,
@@ -19743,6 +19795,8 @@ export function createAcpChildTaskHost(options = {}) {
         bumpCheckoutMutationEpoch();
       }
       const promptDeliveryStartedAt = Date.now();
+      captureDispatchOwner(adapter, request, childId,
+        { sessionId, connectionId: trimmed(session?.connectionId), jobId });
       operation = adapter.sendMessage({
         childId,
         parentTaskId: request.parentTaskId,
@@ -27688,6 +27742,7 @@ export function createAcpChildTaskHost(options = {}) {
     const recoveryWasPreparing = autoResume.status(childId)?.status === "preparing";
     const stoppedRecovery = autoResume.stop(childId, "owner-cancelled");
     childOperationGeneration.set(childId,(childOperationGeneration.get(childId)??0)+1);
+    const cancelledDispatch = activePromptRequests.get(childId)?.dispatchOwner ?? null;
     // Cancellation retires the ordered tail before the active prompt is
     // stopped. A queued follow-up is already owner-authorized, but sending it
     // after a cancellation request would contradict that exact decision.
@@ -27841,6 +27896,25 @@ export function createAcpChildTaskHost(options = {}) {
     // reconcile. Anything else leaves the child needing reconciliation.
     let reconciled = await cancellationStoppedLocally(result, requestedJobId, child);
 
+    // The overlapped result may fail to persist after its adapter advanced.
+    // Stop that successor, but leave the unpersisted output and its fence alone.
+    // A receipt is returned only when trusted-host retirement produced one.
+    const stopUnpersistedSuccessor = async () => {
+      if (!reconciliationRequired.has(childId)) return null;
+      const successor = claimCancelledSuccessor(childId, cancelledDispatch, requestedJobId);
+      if (successor === null) return null;
+      let stopped;
+      try {
+        authorize?.({ allowCancelling: true });
+        stopped = await resolved.adapter.cancel({ childId, parentTaskId,
+          sessionId: binding.sessionId, jobId: successor });
+      } catch { return null; }
+      return await retireStoppedTrustedHost(child, stopped, successor)
+        ? fail("the owned host process group stopped; descendants outside it remain unconfirmed", {
+          childId, status: STATUS_RECONCILIATION_REQUIRED, transportStopped: true,
+        }) : null;
+    };
+
     // The adapter's terminal precedes the host's result persistence. Join that
     // owner before making the store terminal; otherwise its final progress
     // races this cancellation and incorrectly requires reconciliation. If the
@@ -27855,6 +27929,8 @@ export function createAcpChildTaskHost(options = {}) {
           childId, status: STATUS_RECONCILIATION_REQUIRED, transportStopped: true,
         });
       if (settled.timedOut || settled.error || (!wasFenced && reconciliationRequired.has(childId))) {
+        const retired = await stopUnpersistedSuccessor();
+        if (retired) return retired;
         const why = await markReconciliationRequired(childId,
           "the cancelled prompt's durable result did not settle; cancellation is not confirmed");
         return fail(why, { childId, status: STATUS_RECONCILIATION_REQUIRED });
@@ -27901,6 +27977,8 @@ export function createAcpChildTaskHost(options = {}) {
       }
     }
     if (!reconciled) {
+      const retired = await stopUnpersistedSuccessor();
+      if (retired) return retired;
       if (await retireStoppedTrustedHost(child, result, stoppedJobId))
         return fail("the owned host process group stopped; descendants outside it remain unconfirmed", {
           childId, status: STATUS_RECONCILIATION_REQUIRED, transportStopped: true,

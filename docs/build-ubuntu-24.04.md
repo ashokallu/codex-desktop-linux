@@ -105,12 +105,12 @@ Use the reviewed tag or full commit announced by the maintainer. The tag or
 commit selects the exact source used for release verification.
 
 **Option A. Clone the current preview tag.** This checks out the source for
-`v0.1.0-preview.6` at commit `6b399ac5`.
+`v0.1.0-preview.7` at commit `4ca2f57a`.
 
 ```bash
 sudo apt update
 sudo apt install git
-git clone --branch v0.1.0-preview.6 --single-branch https://github.com/ashokallu/rosterloom.git
+git clone --branch v0.1.0-preview.7 --single-branch https://github.com/ashokallu/rosterloom.git
 cd rosterloom
 ```
 
@@ -125,7 +125,7 @@ git status --short
 ls linux-features/features.release.json scripts/record-release-helpers.mjs
 ```
 
-For `v0.1.0-preview.6`, the first line should start with `6b399ac5`. If you are
+For `v0.1.0-preview.7`, the first line should start with `4ca2f57a`. If you are
 building a different published preview, compare it with that preview's commit.
 `git status --short` should print nothing,
 and both files must exist. Write down the commit: it identifies what you built.
@@ -190,6 +190,56 @@ mkdir -p "$TMPDIR"
 Exports last only for the current terminal. If you open a new one, return to
 the checkout and repeat the exports from the build you are doing.
 
+## Build preview.7 with the archived OpenAI package
+
+The preview.7 release profile was verified on Ubuntu 24.04 amd64 with
+OpenAI desktop package `26.1123.101703`. Use this input for both inspection
+and assembly. The newer stable desktop bundle changes hooks that the release
+profile requires, so inspection can stop on patch drift with the live index.
+
+You need these three original files from the same archived OpenAI release:
+
+- `chatgpt_26.1123.101703_amd64.deb`
+- `InRelease`
+- `Packages.amd64`, the uncompressed amd64 `Packages` index
+
+The GitHub prerelease supplies Rosterloom source archives. This documented
+build requires an existing copy of the OpenAI package and the matching signed
+index. A saved package alone is insufficient once OpenAI's live index no
+longer lists it. The expected package SHA-256 is
+`96e9fe1a07d7d818fba7fd01645a5ff8ec4a9bc717cb72028cdf586d98ffa731`.
+The installer also authenticates that digest through the signed index.
+
+In a separate terminal, set `archive_dir` to the directory with the three
+files. Serve just the two metadata files on loopback. Keep this terminal open
+through the build.
+
+```bash
+archive_dir=/absolute/path/to/openai-26.1123.101703
+mirror_dir="$(mktemp -d)"
+mkdir -p "$mirror_dir/dists/stable/main/binary-amd64"
+cp "$archive_dir/InRelease" "$mirror_dir/dists/stable/InRelease"
+cp "$archive_dir/Packages.amd64" "$mirror_dir/dists/stable/main/binary-amd64/Packages"
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "$mirror_dir"
+```
+
+In your build terminal, from the root of the preview.7 checkout, set the
+same archive path and export both inputs.
+
+```bash
+archive_dir=/absolute/path/to/openai-26.1123.101703
+export UPSTREAM_DEB="$archive_dir/chatgpt_26.1123.101703_amd64.deb"
+export CODEX_UPSTREAM_LINUX_REPOSITORY=http://127.0.0.1:8765
+```
+
+Continue with the [release profile build](#release-profile-build).
+`make inspect-upstream` and `make build-app` inherit both exports. The
+installer verifies `InRelease` with the pinned OpenAI key, authenticates
+`Packages` against that signed file, and checks the local package's size and
+SHA-256. Stop if any of these checks or patch inspection fails.
+After packaging, press **Ctrl+C** in the metadata-server terminal and run
+`unset UPSTREAM_DEB CODEX_UPSTREAM_LINUX_REPOSITORY` in the build terminal.
+
 ## First build: no optional features
 
 ### 5. Confirm the configuration
@@ -208,7 +258,9 @@ The second command should print nothing. Without this variable the build uses
 make inspect-upstream
 ```
 
-This downloads the current official package and checks the whole trust chain:
+With the default repository, this downloads the current official package.
+With the preview.7 archive exports, it verifies the local package against
+the archived index. Both paths check the whole trust chain:
 
 1. the pinned OpenAI repository key verifies `InRelease`;
 2. `InRelease` vouches for the `Packages` index;
@@ -219,7 +271,7 @@ writes `dist-next/rebuild/patch-report.json`. It does not create or replace
 `codex-app/`. Stop here if it reports an error.
 
 To reuse an official package that you already downloaded, pass its path. It
-must still match the current signed index:
+must match the signed index being used for the build:
 
 ```bash
 make inspect-upstream UPSTREAM_DEB=/path/to/chatgpt.deb
